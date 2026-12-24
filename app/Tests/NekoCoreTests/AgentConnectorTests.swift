@@ -1,0 +1,126 @@
+import Foundation
+import Testing
+@testable import NekoCore
+
+@Suite("一键接入 AI 工具")
+struct AgentConnectorTests {
+    /// 临时用户目录 + 仓库里真正随包发布的接入脚本
+    private func makeSandbox() throws -> (home: URL, kit: URL, connector: AgentConnector) {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("neko-agent-\(UUID().uuidString)")
+        let kit = home.appendingPathComponent("Library/Application Support/GeminiNekoPet/connect")
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        try fm.createDirectory(at: kit.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+        try fm.copyItem(at: repo.appendingPathComponent("plugin"), to: kit.appendingPathComponent("plugin"))
+        for name in ["install_claude_hook.sh", "install_codex_hook.sh"] {
+            try fm.copyItem(at: repo.appendingPathComponent("scripts/\(name)"), to: kit.appendingPathComponent("scripts/\(name)"))
+        }
+        return (home, kit, AgentConnector(home: home, kit: kit))
+    }
+
+    @Test("Claude Code 与 Codex：没装时不动；接入保留别人的设置；脚本丢了能认出来；取消后还原", arguments: [
+        (AgentKind.claudeCode, ".claude", "settings.json"), (.codex, ".codex", "hooks.json")
+    ])
+    func hookTools(agent: AgentKind, directory: String, file: String) throws {
+        let fm = FileManager.default
+        let (home, kit, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+
+        #expect(connector.status(of: agent) == .toolMissing)
+        guard case .failed = connector.connect(agent) else { Issue.record("没装工具时应当失败"); return }
+        #expect(!fm.fileExists(atPath: home.appendingPathComponent(directory).path))
+
+        let settings = home.appendingPathComponent("\(directory)/\(file)")
+        try fm.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original = #"{"keep":"我的","hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}"#
+        try Data(original.utf8).write(to: settings)
+        #expect(connector.status(of: agent) == .disconnected)
+
+        #expect(connector.connect(agent) == .done)
+        #expect(connector.status(of: agent) == .connected)
+        let text = try String(contentsOf: settings, encoding: .utf8)
+        #expect(text.contains("我的") && text.contains("/usr/bin/true"))
+
+        let script = kit.appendingPathComponent("plugin/hooks/dispatch.sh")
+        let parked = kit.appendingPathComponent("parked.sh")
+        try fm.moveItem(at: script, to: parked)
+        #expect(connector.status(of: agent) == .broken)
+        try fm.moveItem(at: parked, to: script)
+
+        #expect(connector.disconnect(agent) == .done)
+        #expect(connector.status(of: agent) == .disconnected)
+        let restored = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? NSDictionary
+        #expect(restored == (try JSONSerialization.jsonObject(with: Data(original.utf8)) as? NSDictionary))
+    }
+
+    @Test("设置文件写坏时不覆盖，并给出看得懂的原因")
+    func refusesBrokenSettings() throws {
+        let (home, _, connector) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let settings = home.appendingPathComponent(".claude/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{坏的".utf8).write(to: settings)
+        guard case .failed(let reason) = connector.connect(.claudeCode) else { Issue.record("坏文件应当拒绝"); return }
+        #expect(reason.hasPrefix("目标文件不是合法 JSON"))
+        #expect(try String(contentsOf: settings, encoding: .utf8) == "{坏的")
+    }
+
+    @Test("设置文件是软链接时改真实文件、链接还在；链接失效时不动")
+    func keepsSymlinkedSettings() throws {
+        let fm = FileManager.default
+        let (home, _, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+        let link = home.appendingPathComponent(".claude/settings.json")
+        let real = home.appendingPathComponent("dotfiles/claude.json")
+        for dir in [link, real] { try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+
+        guard case .failed(let reason) = connector.connect(.claudeCode) else { Issue.record("失效的链接应当拒绝"); return }
+        #expect(reason.contains("失效的软链接"))
+        #expect(!fm.fileExists(atPath: real.path))
+
+        try Data(#"{"keep":1}"#.utf8).write(to: real)
+        #expect(connector.connect(.claudeCode) == .done)
+        #expect(connector.status(of: .claudeCode) == .connected)
+        #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == real.path)
+        #expect(try String(contentsOf: real, encoding: .utf8).contains("dispatch.sh"))
+        #expect(connector.disconnect(.claudeCode) == .done)
+        #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == real.path)
+        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: real)) as? NSDictionary
+        #expect(after == ["keep": 1])
+    }
+
+    @Test("Antigravity：只有 Gemini CLI 不算装了；失效链接能重接；取消只删链接；不认识的同名文件夹不碰")
+    func antigravityPlugin() throws {
+        let fm = FileManager.default
+        let (home, kit, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+        try fm.createDirectory(at: home.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
+        #expect(connector.status(of: .antigravity) == .toolMissing)
+        try fm.createDirectory(at: home.appendingPathComponent(".gemini/antigravity"), withIntermediateDirectories: true)
+        #expect(connector.status(of: .antigravity) == .disconnected)
+
+        #expect(connector.connect(.antigravity) == .done)
+        #expect(connector.status(of: .antigravity) == .connected)
+        #expect(connector.disconnect(.antigravity) == .done)
+        #expect(fm.isExecutableFile(atPath: kit.appendingPathComponent("plugin/hooks/dispatch.sh").path))
+
+        let plugin = home.appendingPathComponent(".gemini/config/plugins/gemini-neko-pet")
+        try fm.createSymbolicLink(at: plugin, withDestinationURL: home.appendingPathComponent("没了"))
+        #expect(connector.status(of: .antigravity) == .broken)
+        #expect(connector.connect(.antigravity) == .done)
+        #expect(connector.status(of: .antigravity) == .connected)
+
+        // 早期说明让人用 cp 复制的真实文件夹，也能取消
+        try fm.removeItem(at: plugin)
+        try fm.copyItem(at: kit.appendingPathComponent("plugin"), to: plugin)
+        #expect(connector.disconnect(.antigravity) == .done)
+        #expect(connector.status(of: .antigravity) == .disconnected)
+
+        try fm.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try Data("别人的".utf8).write(to: plugin.appendingPathComponent("a.txt"))
+        guard case .failed = connector.disconnect(.antigravity) else { Issue.record("不认识的文件夹不该删"); return }
+        #expect(fm.fileExists(atPath: plugin.appendingPathComponent("a.txt").path))
+    }
+}

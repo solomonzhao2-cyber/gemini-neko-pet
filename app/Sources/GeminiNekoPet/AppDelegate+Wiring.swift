@@ -143,9 +143,9 @@ extension AppDelegate {
             guard let self else { return }
             guard self.ensureBedroomUnlockedOrExplain() else { return }
             if let switched = self.windowController?.toggleRoomScene() {
-                let title = switched == .bedroom ? "欢迎来到我的专属卧室 ✨" : "回到温馨客厅啦 🛋️"
+                let title = switched == .bedroom ? "欢迎来我的卧室 ✨" : "回到温馨客厅啦 🛋️"
                 let body = switched == .bedroom
-                    ? "这间星空卧室只对最亲密的你开放喵～想歇会儿就陪我在床边坐坐吧！"
+                    ? "这是我打游戏和睡觉的地方喵～想歇会儿就陪我坐坐吧！"
                     : "客厅的书桌和窗景随时待命，随时可以再推门回卧室哦！"
                 let snap = self.stateStore.showCustomBubble(
                     title: title,

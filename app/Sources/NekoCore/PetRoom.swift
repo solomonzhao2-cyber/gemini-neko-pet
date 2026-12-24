@@ -506,8 +506,8 @@ public struct PetRoomDirector: Sendable {
     public static let bedWakeSeconds: TimeInterval = 1.2
     /// 卧室躺床睡觉至少持续多久才自主换活动（秒）；含换睡衣过场，太短会不停换衣服
     public static let bedSleepHoldSeconds: TimeInterval = 150.0
-    /// P8 专属卧室解锁所需好感度（对应亲密等级 Lv.3）
-    public static let bedroomUnlockIntimacy: Int = 100
+    /// 进卧室所需好感度。测试版设为 0，一开始就能进；以后想恢复门槛改这一个数（原来是 100，对应亲密 Lv.3）
+    public static let bedroomUnlockIntimacy: Int = 0
 
     public static func isBedroomUnlocked(intimacy: Int) -> Bool {
         intimacy >= bedroomUnlockIntimacy

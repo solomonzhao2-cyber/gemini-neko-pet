@@ -119,7 +119,7 @@ struct QuickActionPanelView: View {
                  help: "带猫娘去客厅") { callbacks.onGoToPlace(.livingRoom) }
             pill("place_bedroom", bedroomUnlocked ? "bed.double.fill" : "lock.fill", "卧室",
                  highlighted: inRoom && viewModel.roomScene == .bedroom,
-                 help: bedroomUnlocked ? "带猫娘去卧室" : "好感度满 100 点解锁") { callbacks.onGoToPlace(.bedroom) }
+                 help: bedroomUnlocked ? "带猫娘去卧室" : "好感度满 \(PetRoomDirector.bedroomUnlockIntimacy) 点解锁") { callbacks.onGoToPlace(.bedroom) }
             pill("place_desktop", "macwindow", "桌面", highlighted: !inRoom,
                  help: "回到桌面，变回透明桌宠") { callbacks.onGoToPlace(nil) }
         }

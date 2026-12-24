@@ -10,17 +10,17 @@
 
 **AI 跑完来叫你。** 支持 Claude Code、Codex 和 Antigravity。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
 
-<img src="docs/images/alert.jpg" width="420" alt="完成提醒气泡">
+<img src="docs/images/alert.png" width="420" alt="完成提醒气泡">
 
-**有自己的家。** 客厅和卧室两个 3D 房间。在客厅，AI 干活时她也坐到书桌前，闲下来就窝沙发、伸懒腰；在卧室，她坐在电竞桌前打游戏，输了还会捶桌，困了就换睡衣上床。卧室要陪她玩到好感度满 100 才开门。
+**有自己的家。** 客厅和卧室两个 3D 房间。在客厅，AI 干活时她也坐到书桌前，闲下来就窝沙发、伸懒腰；在卧室，她坐在电竞桌前打游戏，输了还会捶桌，困了就换睡衣上床。
 
 | 客厅书桌 | 卧室电竞桌 | 睡觉 |
 |---|---|---|
 | ![书桌](docs/images/liv_desk.jpg) | ![电竞桌](docs/images/bed_game.jpg) | ![睡觉](docs/images/bed_sleep.jpg) |
 
-**能陪你玩。** 右键点她：喂小鱼干、逗猫棒、毛线球、番茄钟、待办。也可以走出房间，直接待在桌面上或坐在窗口边。
+**能陪你玩。** 右键点她就能逗猫、让她休息、去别的房间；点「更多」还有小鱼干、毛线球、番茄钟和待办。也可以走出房间，直接待在桌面上或坐在窗口边。
 
-<img src="docs/images/panel.png" width="300" alt="右键面板">
+<img src="docs/images/panel.png" width="560" alt="右键面板">
 
 **能聊天（可选）。** 用你自己的 AI 密钥，支持 Gemini、DeepSeek、OpenAI 和本地模型。密钥只存在你电脑上。
 
@@ -31,34 +31,35 @@
 需要 macOS 14 或更新。
 
 1. 到 [Releases](../../releases) 下载 `mac.zip`，解压后把「双子猫娘」拖进「应用程序」。
-2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」，再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
+2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」（有的系统上叫「取消」，总之别点「移到废纸篓」），再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
 3. 右键点她，打开功能面板。
 
 不放心的话，代码都在这里，可以自己编译（见下文）。
 
 ## 接上你的 AI 工具
 
-先打开一次双子猫娘，再运行对应的命令。脚本会先备份你原来的设置。
+右键点她 → 设置 → 伴侣与 AI，在 Claude Code、Codex 或 Antigravity 旁边点「接入」。会先备份你原来的设置，同一个按钮可以取消。
 
-**Claude Code**
+<img src="docs/images/connect.png" width="440" alt="设置里的接入按钮">
+
+- Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
+- Claude Code 和 Codex 的接入需要苹果的命令行工具，缺的话按钮会带你安装。
+- **卸载 App 前请先取消接入**；开过「开机自动启动」的，也先在设置里关掉。
+
+<details>
+<summary>想用命令行接入</summary>
+
+先打开一次双子猫娘，再运行（取消接入：把 `--apply` 换成 `--uninstall`）：
 
 ```bash
 ~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh --apply
 ```
 
-**Codex**（装完要在 Codex 里输入 `/hooks`，把新加的几条设为信任）
-
 ```bash
 ~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh --apply
 ```
 
-**Antigravity**
-
-```bash
-mkdir -p ~/.gemini/config/plugins && cp -R ~/Library/Application\ Support/GeminiNekoPet/connect/plugin ~/.gemini/config/plugins/gemini-neko-pet
-```
-
-取消接入：前两个把 `--apply` 换成 `--uninstall`；Antigravity 删掉 `~/.gemini/config/plugins/gemini-neko-pet`。**卸载 App 前请先取消接入。**
+</details>
 
 ## 隐私
 
@@ -71,7 +72,7 @@ mkdir -p ~/.gemini/config/plugins && cp -R ~/Library/Application\ Support/Gemini
 
 - Intel 版已经打包，但没在真机上试过。
 - Codex 只做过模拟测试，欢迎反馈真实情况。
-- 房间开着时大约占 380 MB 内存。
+- 房间开着时大约占 600 多 MB 内存。
 - 目前只有 Mac 版。想要 Windows 版的话，请在 issue 里说一声。
 
 ## 自己编译

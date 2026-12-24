@@ -111,6 +111,8 @@ struct CompanionSettingsTab: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        AgentConnectCard(model: viewModel.agentConnect)
+
         QuickChatSettingsCard(viewModel: viewModel, callbacks: callbacks)
 
         ChatMemoryCard(

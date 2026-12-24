@@ -62,6 +62,7 @@ final class SettingsViewModel {
     var isTestingQuickChat: Bool = false
     var quickChatTestResult: QuickChatTestResult?
     let chatMemory: ChatMemoryModel
+    let agentConnect = AgentConnectModel()
     var draftPetScale: Double
     var draftPetOpacity: Double
     var draftVRMStudio: VRMStudioConfig
@@ -307,6 +308,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         viewModel.accessibilityTrusted = TypingPulseMonitor.isAccessibilityTrusted
         viewModel.launchAtLoginStatus = LaunchAtLoginManager.currentStatus()
+        viewModel.agentConnect.refresh()
         // 正在换另一家、还没保存时，别把填到一半的内容冲掉
         if viewModel.quickChatProvider == QuickChatProvider.detect(baseURL: viewModel.config.quickChatBaseURL) {
             viewModel.resetQuickChatDraft()

@@ -179,6 +179,12 @@ def strip_our_entries(event_list: list) -> list:
     return cleaned
 
 
+# 有人用软链接把设置放在别处统一管理：要改链接指向的真实文件，不能把链接本身换掉
+if os.path.islink(settings_path) and not os.path.exists(settings_path):
+    print(f"[{tag}] 错误：设置文件是一个失效的软链接，已拒绝修改（{settings_path}）", file=sys.stderr)
+    sys.exit(1)
+real_path = os.path.realpath(settings_path)
+
 existed = os.path.exists(settings_path)
 if existed:
     try:
@@ -263,7 +269,7 @@ if not changed:
     print(f"[{tag}] 已是目标状态，无需修改：{settings_path}")
     sys.exit(0)
 
-parent_dir = os.path.dirname(os.path.abspath(settings_path))
+parent_dir = os.path.dirname(real_path)
 os.makedirs(parent_dir, exist_ok=True)
 
 backup_path = None
@@ -283,7 +289,7 @@ try:
     if existed:
         st = os.stat(settings_path)
         os.chmod(tmp_path, st.st_mode & 0o777)
-    os.replace(tmp_path, settings_path)
+    os.replace(tmp_path, real_path)
 except Exception:
     if os.path.exists(tmp_path):
         os.unlink(tmp_path)

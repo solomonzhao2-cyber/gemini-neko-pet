@@ -719,6 +719,14 @@ window.nekoBridge = {
     lastRoomSnapshotSig = sig;
     markActive();
   },
+  // 立刻画一帧并等显卡真正画完；原生端据此决定何时撤掉加载画面
+  renderRoomNow() {
+    const { renderer, scene, camera } = rendererCtx;
+    renderer.render(scene, camera);
+    const gl = renderer.getContext();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    return true;
+  },
   roomOrbitDelta(dx, dy) {
     roomCtrl.adjustOrbit(Number(dx) || 0, Number(dy) || 0);
     markActive();

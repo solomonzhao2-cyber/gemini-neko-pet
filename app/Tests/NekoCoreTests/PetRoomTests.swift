@@ -322,11 +322,11 @@ struct PetRoomTests {
         ) == .left)
     }
 
-    @Test("P8 专属卧室好感度 Lv.3 解锁门槛、客厅↔卧室切换及未解锁回退保护")
+    @Test("卧室新用户直接能进、客厅↔卧室切换及未解锁回退保护")
     func testBedroomUnlockAndSceneSwitching() throws {
-        // 1. 门槛边界：99 锁 / 100 解锁
-        #expect(PetRoomDirector.isBedroomUnlocked(intimacy: 99) == false)
-        #expect(PetRoomDirector.isBedroomUnlocked(intimacy: 100) == true)
+        // 1. 测试版不设门槛：好感度为 0 的新用户也能进；门槛判断本身仍有效
+        #expect(PetRoomDirector.isBedroomUnlocked(intimacy: 0) == true)
+        #expect(PetRoomDirector.isBedroomUnlocked(intimacy: PetRoomDirector.bedroomUnlockIntimacy - 1) == false)
 
         // 2. 未解锁初始化或强切卧室均安全拦截并保持客厅
         var director = PetRoomDirector(roomScene: .bedroom, bedroomUnlocked: false)

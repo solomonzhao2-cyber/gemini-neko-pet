@@ -49,6 +49,10 @@ fi
 if [[ -d "$ROOT_DIR/assets/vrm_web" ]]; then
   cp -R "$ROOT_DIR/assets/vrm_web/." "$APP_BUNDLE/Contents/Resources/vrm_web/"
 fi
+# AI 工具接入脚本；启动时会放到数据目录，设置里的「接入」按钮用的就是它
+mkdir -p "$APP_BUNDLE/Contents/Resources/connect/scripts"
+cp "$ROOT_DIR/scripts/install_claude_hook.sh" "$ROOT_DIR/scripts/install_codex_hook.sh" "$APP_BUNDLE/Contents/Resources/connect/scripts/"
+cp -R "$ROOT_DIR/plugin" "$APP_BUNDLE/Contents/Resources/connect/plugin"
 cp "$ROOT_DIR/assets/CREDITS.txt" "$APP_BUNDLE/Contents/Resources/CREDITS.txt"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'

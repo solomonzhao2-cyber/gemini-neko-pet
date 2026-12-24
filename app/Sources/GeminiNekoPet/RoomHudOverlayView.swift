@@ -143,8 +143,8 @@ struct RoomHudOverlayView: View {
                                 help: (room?.roomScene == .bedroom)
                                     ? "回到客厅"
                                     : ((room?.bedroomUnlocked ?? false)
-                                        ? "前往专属卧室（已解锁）"
-                                        : "专属卧室（好感度 Lv.3 · 100 点解锁，点击查看当前进度）"),
+                                        ? "前往卧室"
+                                        : "卧室还锁着，点击查看还差多少好感度"),
                                 action: callbacks.onToggleRoomScene
                             )
 

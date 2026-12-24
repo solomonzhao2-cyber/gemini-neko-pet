@@ -48,6 +48,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     private var isEngineActive = false
     private var pendingTarget: RenderTarget?
     private var activeTarget: RenderTarget?
+    private var roomRevealWorkItem: DispatchWorkItem?
     private var pendingVRMURL: String?
     private var pendingLive2DURL: String?
     private var pendingFacingLeft = false
@@ -408,6 +409,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             if forceReloadPage, let url = URL(string: targetURLString) {
                 isPageReady = false
                 isEngineActive = false
+                scheduleLoadTimeout(seconds: 8.0, reason: "渲染引擎重新加载超时，已自动回退 2D 精灵")
                 existing.load(URLRequest(url: url))
             }
             return
@@ -469,6 +471,29 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
                 "window.nekoBridge && window.nekoBridge.loadVRM('\(escapedURL)', \(pendingFacingLeft ? "true" : "false"), { chibiHead: \(chibiHead ? "true" : "false"), showStarClip: \(showStarClip ? "true" : "false"), qualityMode: '\(qualityMode.rawValue)' });"
             )
         }
+    }
+
+    /// 刚装好的第一次，房间材质要现场准备；等第一帧画完再撤加载画面，不然会露出只有人、没有房间的空窗口。
+    /// 画不出来或迟迟没回音时，最多等 8 秒也要撤，不能让用户一直看着加载画面
+    private func revealRoomWhenDrawn(model: VRMModelDescriptor, reveal: @escaping () -> Void) {
+        let startedAt = Date()
+        roomRevealWorkItem?.cancel()
+        var note = "等待超时，直接显示"
+        let item = DispatchWorkItem { [weak self] in
+            // 等的时候可能已经换了模型或停掉了引擎，过期的结果不算
+            guard let self, self.isEngineActive, case let .vrm(current, _, _, _) = self.activeTarget,
+                  current.relativePath == model.relativePath else { return }
+            fputs(String(format: "[Live2DHostView] 房间首帧：%@，用时 %.1f 秒\n", note, Date().timeIntervalSince(startedAt)), stderr)
+            reveal()
+        }
+        roomRevealWorkItem = item
+        webView?.evaluateJavaScript("window.nekoBridge.renderRoomNow()") { _, error in
+            guard !item.isCancelled else { return }
+            note = error.map { "出错（\($0.localizedDescription)），直接显示" } ?? "就绪"
+            item.perform()
+            item.cancel()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: item)
     }
 
     private func cancelLoadTimeout() {
@@ -603,7 +628,11 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
                 }
                 let ver = metaVersion ?? "?"
                 fputs("[Live2DHostView] 3D VRM 加载成功: \(model.displayName) (VRM \(ver), triangles=\(triangles))\n", stderr)
-                onVRMReady?(model, ver, triangles)
+                guard lastDisplayMode == .cozyRoom else {
+                    onVRMReady?(model, ver, triangles)
+                    return
+                }
+                revealRoomWhenDrawn(model: model) { [weak self] in self?.onVRMReady?(model, ver, triangles) }
             }
         case "vrmLoadFailed":
             if let expected = pendingVRMURL, let actual = callbackURL, expected != actual {

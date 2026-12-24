@@ -107,6 +107,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installSignalHandlers()
         startPeriodicTimer()
         startIPCServer()
+        if isFirstLaunch { scheduleFirstLaunchHint() }
+    }
+
+    /// 新用户多半不知道提醒要先接上 AI 工具，等房间加载好了说一句
+    private func scheduleFirstLaunchHint() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self else { return }
+            self.refreshUI(with: self.stateStore.showCustomBubble(
+                title: "我住下啦喵～",
+                body: "右键点我能打开面板。想让我在 AI 跑完时叫你，去「设置 → 伴侣与 AI」点一下「接入」就好！",
+                mood: .celebrating,
+                duration: 15
+            ))
+        }
     }
 
 

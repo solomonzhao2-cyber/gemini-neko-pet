@@ -46,11 +46,6 @@ done
 echo "[build_release] 去掉不能分发的预合成语音（会自动改用系统语音）..."
 rm -f "$RES"/tts/cache/*.mp3
 
-echo "[build_release] 放入 Claude Code / Codex 接入脚本..."
-mkdir -p "$RES/connect/scripts"
-cp "$ROOT_DIR/scripts/install_claude_hook.sh" "$ROOT_DIR/scripts/install_codex_hook.sh" "$RES/connect/scripts/"
-cp -R "$ROOT_DIR/plugin" "$RES/connect/plugin"
-
 # 调试信息里有本机用户名路径，发给别人前去掉
 strip -S -x "$APP/Contents/MacOS/GeminiNekoPet" 2>/dev/null
 xattr -cr "$APP"

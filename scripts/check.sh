@@ -91,6 +91,12 @@ for clip in stop_ok stop_error approval_wait headpat_1 headpat_2 sedentary; do
     exit 1
   fi
 done
+for connect_file in scripts/install_claude_hook.sh scripts/install_codex_hook.sh plugin/hooks.json plugin/hooks/dispatch.sh; do
+  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/connect/${connect_file}" ]]; then
+    echo "[check] 失败：.app Bundle 缺少 AI 工具接入文件 ${connect_file}" >&2
+    exit 1
+  fi
+done
 for web_file in index.html viewer.js vendor/pixi.min.js vendor/pixi-live2d-display.min.js vendor/pixi-live2d-display-cubism4.min.js; do
   if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/live2d_web/${web_file}" ]]; then
     echo "[check] 失败：.app Bundle 缺少离线 Live2D 前端资源 ${web_file}" >&2
