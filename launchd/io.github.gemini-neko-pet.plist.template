@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Gemini 猫娘桌宠 LaunchAgent 模板（仅存仓库，不自动安装到 ~/Library/LaunchAgents/）
+  安装方式（需用户显式确认后执行）：
+    1. 将 __APP_BINARY_PATH__ 替换为实际 .app/Contents/MacOS/GeminiNekoPet 绝对路径
+    2. 将 __HOME_DIR__ 替换为当前用户主目录路径
+    3. 复制至 ~/Library/LaunchAgents/io.github.gemini-neko-pet.plist 并 launchctl bootstrap gui/$(id -u) ...
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.github.gemini-neko-pet</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__APP_BINARY_PATH__</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- WHY-NOT: 仅在异常崩溃（非 0 退出）时重启，严禁设为无条件 KeepAlive=true，否则菜单栏退出会被无限复活 -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+
+    <key>StandardOutPath</key>
+    <string>__HOME_DIR__/Library/Logs/GeminiNekoPet.stdout.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__HOME_DIR__/Library/Logs/GeminiNekoPet.stderr.log</string>
+</dict>
+</plist>

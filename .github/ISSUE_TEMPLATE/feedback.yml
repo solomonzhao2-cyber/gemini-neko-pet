@@ -1,0 +1,27 @@
+name: 反馈问题或想法
+description: 一句话加一张截图就很有用
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么，或者你想要什么
+      description: 可以直接把截图拖进来（注意遮住隐私内容）
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Mac 型号和系统版本
+      placeholder: 例如 MacBook Air M2，macOS 15.2
+  - type: dropdown
+    id: agent
+    attributes:
+      label: 接了哪些 AI 工具
+      multiple: true
+      options: [Claude Code, Codex, Antigravity, 没接]
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志（不提醒、乱提醒时再填）
+      description: 在 ~/Library/Application Support/GeminiNekoPet/events.log，只记时间和事件类型，贴最后几十行即可
+      render: text

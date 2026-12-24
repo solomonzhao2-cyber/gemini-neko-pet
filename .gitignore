@@ -1,0 +1,51 @@
+# 敏感凭证、签名文件与本地环境配置
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.keystore
+*.jks
+
+# Claude Code 个人本地配置
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Swift / macOS 构建与打包产物
+.build/
+.swiftpm/
+build/
+dist/
+*.app/
+*.dSYM/
+*.xcodeproj/
+*.xcworkspace/
+Package.resolved
+
+# Python / TTS 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# 本地运行时产物与临时文件
+*.sock
+*.log
+.DS_Store
+
+# 3D VRM 大体积模型与动捕资产（仅存 ~/Library/Application Support/GeminiNekoPet/vrm/）
+*.vrm
+*.vrma
+*.glb
+models_3d/
+
+# IDE 个人状态
+.idea/workspace.xml
+.idea/tasks.xml
+.vscode/settings.json

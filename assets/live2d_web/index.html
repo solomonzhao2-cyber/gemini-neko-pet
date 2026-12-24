@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeminiNekoPet Renderer</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent !important;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #stage {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: transparent !important;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <!-- 本地用户可选放置的 Live2D Core（不进仓库；缺失时仍完全支持内置 Gemini 三阶成长 PixiJS 微动引擎） -->
+  <script src="neko-live2d://local/runtime/live2dcubismcore.min.js" onerror="window.__NEKO_CUBISM4_MISSING = true"></script>
+  <script src="neko-live2d://local/runtime/live2d.min.js" onerror="window.__NEKO_CUBISM2_MISSING = true"></script>
+
+  <!-- 随 App 离线打包的 MIT 开源 PixiJS v6 -->
+  <script src="neko-live2d://app/vendor/pixi.min.js"></script>
+  <script>
+    // WHY-NOT: pixi-live2d-display 全量包在缺少 Cubism 2 Core (live2d.min.js) 时会拒绝挂载 PIXI.live2d；
+    // 仅当存在对应本地 Core 时才按需加载 Live2D 适配器，无论 Core 是否存在都保证加载 viewer.js 驱动三阶成长引擎。
+    (function bootstrapRenderer() {
+      const hasC4 = !window.__NEKO_CUBISM4_MISSING && typeof window.Live2DCubismCore !== 'undefined';
+      const hasC2 = !window.__NEKO_CUBISM2_MISSING && typeof window.Live2D !== 'undefined';
+
+      function loadScript(src, done) {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = () => done(true);
+        s.onerror = () => done(false);
+        document.body.appendChild(s);
+      }
+
+      if (hasC4 || hasC2) {
+        const displaySrc = hasC2
+          ? 'neko-live2d://app/vendor/pixi-live2d-display.min.js'
+          : 'neko-live2d://app/vendor/pixi-live2d-display-cubism4.min.js';
+        loadScript(displaySrc, () => {
+          loadScript('neko-live2d://app/viewer.js', () => {});
+        });
+      } else {
+        loadScript('neko-live2d://app/viewer.js', () => {});
+      }
+    })();
+  </script>
+</body>
+</html>

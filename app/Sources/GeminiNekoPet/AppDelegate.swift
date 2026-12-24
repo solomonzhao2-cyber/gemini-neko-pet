@@ -1,0 +1,272 @@
+import AppKit
+import Darwin
+import NekoCore
+import NekoIPC
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let configStore = AppConfigStore()
+    let careStateStore = CareStateStore()
+    let todoStore = TodoStore()
+    let wardrobeStore = WardrobeStore()
+    lazy var chatMemory = ChatMemoryModel()
+    let live2DCatalog = Live2DModelCatalog()
+    let vrmCatalog = VRMModelCatalog()
+    lazy var config = configStore.load()
+    lazy var todoState = todoStore.load()
+    lazy var wardrobeState = wardrobeStore.load()
+    lazy var stateStore = PetStateStore(config: config, careState: careStateStore.load())
+    lazy var audioManager = AudioManager(config: config)
+    lazy var voiceEngine = VoiceEngine(config: config, audioManager: audioManager)
+    lazy var assetLoader = PetAssetLoader()
+    let typingPulseMonitor = TypingPulseMonitor()
+    let globalHotKeyManager = GlobalHotKeyManager()
+
+    var windowController: PetWindowController?
+    var fullscreenMonitor: FullscreenMonitor?
+    var statusBarController: StatusBarController?
+    var settingsWindowController: SettingsWindowController?
+    var quickActionController: QuickActionOverlayController?
+    let conversationRecordReader = ConversationRecordReader()
+    var conversationRecords: [String: ConversationRecord] = [:]
+    var conversationRecordsReadAt = Date.distantPast
+    var quickChatController: QuickChatWindowController?
+    var todoController: TodoWindowController?
+    var socketServer: UnixSocketServer?
+    var periodicCheckTimer: Timer?
+    var appNapActivityToken: NSObjectProtocol?
+    var signalSources: [DispatchSourceSignal] = []
+    var renderStatusText: String = "2D 精灵动画"
+    var lastNonMutedSoundMode: SoundMode = .all
+    var hotKeyStatus: HotKeyRegistrationStatus = .disabled
+    var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
+    var lastScalePreviewAt: TimeInterval = 0
+    var pendingScaleThrottleItem: DispatchWorkItem?
+    var pendingScalePreviewValue: Double?
+    var lastStudioPreviewAt: TimeInterval = 0
+    var pendingStudioThrottleItem: DispatchWorkItem?
+    var pendingStudioPreviewValue: VRMStudioConfig?
+    var pendingCompletionSoundItems: [String: DispatchWorkItem] = [:]
+    var appearanceObservation: NSKeyValueObservation?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // 无 Dock 图标后台常驻双保险（配合 Info.plist LSUIElement=YES）
+        NSApp.setActivationPolicy(.accessory)
+
+        // 禁用 macOS App Nap，避免长时间待机后本地 IPC 延迟或定时提醒停摆
+        appNapActivityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Keep GeminiNekoPet local Unix Socket and floating overlay responsive"
+        )
+
+        // 启动时同步落盘 persona_enabled 标记与本地 Live2D / VRM 目录结构
+        let isFirstLaunch = !FileManager.default.fileExists(atPath: configStore.fileURL.path)
+        vrmCatalog.ensureDirectoriesExist()
+        // 只有发布版安装包里有 vrm_bundle；自己编译的版本没有，这里什么也不做
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("vrm_bundle", isDirectory: true) {
+            vrmCatalog.installBundledAssets(from: bundled)
+        }
+        if let connect = Bundle.main.resourceURL?.appendingPathComponent("connect", isDirectory: true) {
+            ConnectKitInstaller.install(from: connect, to: NekoIPCDefaults.socketDirectoryURL.appendingPathComponent("connect", isDirectory: true))
+        }
+        if isFirstLaunch, let filename = PetCharacter.gemini.modelFilename,
+           vrmCatalog.scanModels().contains(where: { $0.relativePath == filename }) {
+            config.renderMode = .vrm
+            config.selectedVRMModel = filename
+        }
+        configStore.save(config)
+        lastNonMutedSoundMode = (config.soundMode == .muted) ? .all : config.soundMode
+        launchAtLoginStatus = LaunchAtLoginManager.currentStatus()
+        live2DCatalog.ensureDirectoriesExist()
+
+        let initialSnapshot = stateStore.snapshot()
+        let initialPack = assetLoader.spritePack(for: initialSnapshot.growth.effectiveStage)
+        let viewModel = PetViewModel(
+            snapshot: initialSnapshot,
+            soundMode: config.soundMode,
+            renderMode: config.renderMode,
+            spritePack: initialPack
+        )
+
+
+        let windowController = makePetWindowController(viewModel: viewModel)
+        self.windowController = windowController
+        self.statusBarController = makeStatusBarController()
+        self.settingsWindowController = makeSettingsWindowController(initialSnapshot: initialSnapshot)
+        self.quickActionController = makeQuickActionController(initialSnapshot: initialSnapshot)
+
+        windowController.show()
+        syncCurrentVRMWardrobe()
+        setupTypingMonitor()
+        setupGlobalHotKey()
+        setupFullscreenMonitor()
+        setupAppearanceObserver()
+        refreshSettingsCatalogs()
+        refreshUI(with: initialSnapshot)
+
+        installSignalHandlers()
+        startPeriodicTimer()
+        startIPCServer()
+    }
+
+
+    func applicationWillTerminate(_ notification: Notification) {
+        periodicCheckTimer?.invalidate()
+        periodicCheckTimer = nil
+        pendingScaleThrottleItem?.cancel()
+        pendingScaleThrottleItem = nil
+        pendingStudioThrottleItem?.cancel()
+        pendingStudioThrottleItem = nil
+        cancelAllPendingCompletionSounds(reason: "app_terminate")
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
+        fullscreenMonitor?.stop()
+        fullscreenMonitor = nil
+        globalHotKeyManager.teardown()
+        typingPulseMonitor.stop()
+        quickActionController?.hide()
+        settingsWindowController?.close()
+        quickChatController?.close()
+        todoController?.close()
+        voiceEngine.stopSpeaking()
+        socketServer?.stop()
+        socketServer = nil
+        windowController?.closeAll()
+        if let token = appNapActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            appNapActivityToken = nil
+        }
+        for source in signalSources {
+            source.cancel()
+        }
+        signalSources.removeAll()
+    }
+
+
+    func refreshSettingsCatalogs() {
+        settingsWindowController?.refreshCatalogs(
+            availableVRMModels: vrmCatalog.scanModels(),
+            availableVRMAnimations: vrmCatalog.scanAnimations(),
+            availableCustomAccessories: vrmCatalog.scanCustomAccessories(),
+            availableModels: live2DCatalog.scanModels(),
+            catalog: live2DCatalog
+        )
+    }
+
+
+    func mutateConfig(reloadRenderer: Bool = false, _ update: (inout AppConfig) -> Void) {
+        update(&config)
+        if config.soundMode == .muted {
+            cancelAllPendingCompletionSounds(reason: "sound_muted")
+            voiceEngine.stopSpeaking()
+        } else {
+            lastNonMutedSoundMode = config.soundMode
+        }
+        configStore.save(config)
+        stateStore.updateConfig(config)
+        audioManager.updateConfig(config)
+        voiceEngine.updateConfig(config)
+        windowController?.updateConfig(config, reloadRenderer: reloadRenderer)
+        quickChatController?.updateConfig(config)
+        fullscreenMonitor?.setEnabled(config.autoHideInFullscreen)
+        if reloadRenderer {
+            refreshSettingsCatalogs()
+        }
+        refreshUI(with: stateStore.snapshot())
+    }
+
+    func copySocketPathToPasteboard() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(NekoIPCDefaults.socketPath, forType: .string)
+    }
+
+    func refreshUI(
+        with snapshot: PetSnapshot,
+        headpatTriggered: Bool = false,
+        evolved: Bool = false
+    ) {
+        windowController?.syncBedroomUnlock(intimacy: snapshot.care.intimacy)
+        windowController?.update(
+            snapshot: snapshot,
+            soundMode: config.soundMode,
+            headpatTriggered: headpatTriggered,
+            evolved: evolved
+        )
+        let activeToy = windowController?.activeToyMode ?? .none
+        let sitting = windowController?.isSittingOnWindow ?? false
+        let aerialSeat = windowController?.activeAerialSeat ?? .none
+        let hiddenByUser = windowController?.isHiddenByUser ?? false
+        let hiddenByFullscreen = windowController?.isHiddenByFullscreen ?? false
+        let isMuted = (config.soundMode == .muted)
+        let isCozyRoom = (config.displayMode == .cozyRoom && config.renderMode == .vrm)
+        statusBarController?.update(
+            snapshot: snapshot,
+            renderStatus: renderStatusText,
+            isCozyRoomActive: isCozyRoom,
+            roomScene: config.roomScene,
+            activeToyMode: activeToy,
+            isSittingOnWindow: sitting,
+            activeAerialSeat: aerialSeat,
+            isHiddenByUser: hiddenByUser,
+            isHiddenByFullscreen: hiddenByFullscreen,
+            isMuted: isMuted,
+            isInteractionLocked: config.interactionLocked,
+            pomodoroFocusMinutes: config.pomodoroFocusMinutes,
+            pendingTodoCount: todoState.pendingCount,
+            bossKeyEnabled: config.bossKeyEnabled,
+            bossKeyShortcut: config.bossKeyShortcut,
+            hotKeyStatus: hotKeyStatus
+        )
+        quickActionController?.update(
+            snapshot: snapshot,
+            renderMode: config.renderMode,
+            displayMode: config.displayMode,
+            roomScene: config.roomScene,
+            renderStatus: renderStatusText,
+            activeToyMode: activeToy,
+            activeAerialSeat: aerialSeat,
+            isLoungingOnSofa: windowController?.isLoungingOnSofa ?? false,
+            isNappingOnSofa: windowController?.isNappingOnSofa ?? false,
+            pomodoroFocusMinutes: config.pomodoroFocusMinutes,
+            pendingTodoCount: todoState.pendingCount,
+            isCloseUp: windowController?.isCloseUp ?? false
+        )
+        todoController?.update(
+            todoState: todoState,
+            snapshot: snapshot,
+            avatarImage: assetLoader.image(for: snapshot.growth.effectiveStage, mood: .idle),
+            avatarStage: snapshot.growth.effectiveStage
+        )
+        let activeModelID = activeWardrobeModelID()
+        let activeModelLabel = activeModelID.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "默认模型"
+        settingsWindowController?.update(
+            snapshot: snapshot,
+            config: config,
+            wardrobeOutfit: wardrobeState.outfit(for: activeModelID),
+            activeVRMModelDisplayName: activeModelLabel,
+            renderStatus: renderStatusText,
+            activeToyMode: activeToy,
+            isSittingOnWindow: sitting,
+            isHiddenByUser: hiddenByUser,
+            isHiddenByFullscreen: hiddenByFullscreen,
+            hotKeyStatus: hotKeyStatus,
+            launchAtLoginStatus: launchAtLoginStatus,
+            avatarProvider: { [weak self] stage in
+                self?.assetLoader.image(for: stage, mood: .idle)
+            }
+        )
+    }
+
+    func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                NSApp.terminate(nil)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+}

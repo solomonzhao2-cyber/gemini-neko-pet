@@ -1,0 +1,107 @@
+# 双子猫娘
+
+住在 Mac 桌面上的猫娘。AI 写完代码，她会来叫你。
+
+![在客厅沙发上](docs/images/liv_sofa.jpg)
+
+> **这是测试版。** 功能能用，但还没在很多电脑上试过。遇到问题请[提个 issue](../../issues/new/choose)，一句话加一张截图就行。
+
+## 她会做什么
+
+**AI 跑完来叫你。** 支持 Claude Code、Codex 和 Antigravity。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
+
+<img src="docs/images/alert.jpg" width="420" alt="完成提醒气泡">
+
+**有自己的家。** 客厅和卧室两个 3D 房间。在客厅，AI 干活时她也坐到书桌前，闲下来就窝沙发、伸懒腰；在卧室，她坐在电竞桌前打游戏，输了还会捶桌，困了就换睡衣上床。卧室要陪她玩到好感度满 100 才开门。
+
+| 客厅书桌 | 卧室电竞桌 | 睡觉 |
+|---|---|---|
+| ![书桌](docs/images/liv_desk.jpg) | ![电竞桌](docs/images/bed_game.jpg) | ![睡觉](docs/images/bed_sleep.jpg) |
+
+**能陪你玩。** 右键点她：喂小鱼干、逗猫棒、毛线球、番茄钟、待办。也可以走出房间，直接待在桌面上或坐在窗口边。
+
+<img src="docs/images/panel.png" width="300" alt="右键面板">
+
+**能聊天（可选）。** 用你自己的 AI 密钥，支持 Gemini、DeepSeek、OpenAI 和本地模型。密钥只存在你电脑上。
+
+不收费，没有广告，没有账号。
+
+## 安装
+
+需要 macOS 14 或更新。
+
+1. 到 [Releases](../../releases) 下载 `mac.zip`，解压后把「双子猫娘」拖进「应用程序」。
+2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」，再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
+3. 右键点她，打开功能面板。
+
+不放心的话，代码都在这里，可以自己编译（见下文）。
+
+## 接上你的 AI 工具
+
+先打开一次双子猫娘，再运行对应的命令。脚本会先备份你原来的设置。
+
+**Claude Code**
+
+```bash
+~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh --apply
+```
+
+**Codex**（装完要在 Codex 里输入 `/hooks`，把新加的几条设为信任）
+
+```bash
+~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh --apply
+```
+
+**Antigravity**
+
+```bash
+mkdir -p ~/.gemini/config/plugins && cp -R ~/Library/Application\ Support/GeminiNekoPet/connect/plugin ~/.gemini/config/plugins/gemini-neko-pet
+```
+
+取消接入：前两个把 `--apply` 换成 `--uninstall`；Antigravity 删掉 `~/.gemini/config/plugins/gemini-neko-pet`。**卸载 App 前请先取消接入。**
+
+## 隐私
+
+- AI 工具的事件只在本机传递，不联网、不上传。
+- 只有你主动聊天时，内容才会发给你自己选的那家 AI。
+- 日志只记时间和事件类型，不记聊天和代码内容。
+- 设置、记忆和密钥都在 `~/Library/Application Support/GeminiNekoPet`，不想留就删掉这个文件夹。
+
+## 已知问题
+
+- Intel 版已经打包，但没在真机上试过。
+- Codex 只做过模拟测试，欢迎反馈真实情况。
+- 房间开着时大约占 380 MB 内存。
+- 目前只有 Mac 版。想要 Windows 版的话，请在 issue 里说一声。
+
+## 自己编译
+
+只需要命令行工具，不用装完整的 Xcode：
+
+```bash
+xcode-select --install   # 装过可跳过
+./scripts/build_app.sh
+open dist/GeminiNekoPet.app
+```
+
+3D 模型和动作文件较大，不在仓库里。先打开一次 Releases 里的安装包，它会自动放好；没有模型时会显示 2D 立绘。
+
+改完代码跑 `./scripts/check.sh`，会检查语法、单元测试和打包。
+
+| 目录 | 内容 |
+|---|---|
+| `app/` | Swift 程序，只负责窗口、状态和提醒 |
+| `assets/vrm_web/` | 3D 人物、动作和房间（Three.js） |
+| `plugin/`、`scripts/install_*` | 与 AI 工具的接入 |
+| `scripts/` | 编译、检查和打包 |
+
+## 许可与致谢
+
+**免费的非官方同人作品，与 Google 没有任何关系。**「Gemini」是 Google LLC 的商标。
+
+- **代码**：[MIT](LICENSE)。
+- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 ZipZipPipe，骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)。安装包里含这些素材，所以**整个安装包也不能商用**。
+- 身体网格、2D 立绘和窗景由 AI 生成；代码也大量借助 AI 编写。
+- 动作与开源组件的完整署名见 [CREDITS](assets/CREDITS.txt)。
+
+如果你是素材的权利人，觉得哪里不妥，请提 issue，会尽快处理。

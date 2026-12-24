@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PLUGIN_DIR="$ROOT_DIR/plugin"
+DISPATCH="$PLUGIN_DIR/hooks/dispatch.sh"
+
+echo "[test_hooks] 1/4 校验 plugin.json 与 hooks.json 结构契约..."
+python3 - "$PLUGIN_DIR" <<'PY'
+import json, pathlib, sys
+
+plugin_dir = pathlib.Path(sys.argv[1])
+manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+allowed_keys = {"name", "displayName", "version", "description", "logo", "suggestedPrompts", "author", "homepage", "repository", "disabled"}
+unknown = set(manifest.keys()) - allowed_keys
+assert not unknown, f"plugin.json 包含未支持顶层字段: {unknown}"
+assert manifest.get("name") == "gemini-neko-pet", "plugin.json name 不匹配"
+
+hooks = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
+assert "gemini-neko-pet" in hooks, "hooks.json 缺少顶层 gemini-neko-pet hook 组"
+group = hooks["gemini-neko-pet"]
+
+for flat_event in ("SessionStart", "PreInvocation", "Stop"):
+    entries = group.get(flat_event)
+    assert isinstance(entries, list) and len(entries) >= 1, f"{flat_event} 必须为非空数组"
+    assert "command" in entries[0], f"{flat_event} 必须为平铺 handler 结构"
+
+for grouped_event in ("PreToolUse", "PostToolUse"):
+    entries = group.get(grouped_event)
+    assert isinstance(entries, list) and len(entries) >= 1, f"{grouped_event} 必须为非空数组"
+    assert "matcher" in entries[0] and isinstance(entries[0].get("hooks"), list), f"{grouped_event} 必须为 matcher + hooks 分组结构"
+
+print("[test_hooks] plugin.json & hooks.json 结构契约通过")
+PY
+
+echo "[test_hooks] 2/4 测试在线 Socket 推送、Header 透传、HTTP 400 不误判离线与严格 {} 契约..."
+TMP_DIR="$(mktemp -d /tmp/neko-hook-test.XXXXXX)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+SOCK_PATH="$TMP_DIR/neko.sock"
+RECV_LOG="$TMP_DIR/received.jsonl"
+MOCK_AFPLAY="$TMP_DIR/mock_afplay.sh"
+AFPLAY_LOG="$TMP_DIR/afplay.log"
+OFFLINE_FLAG="$TMP_DIR/offline_fallback_enabled"
+
+cat > "$MOCK_AFPLAY" <<EOF
+#!/bin/sh
+echo "\$*" >> "$AFPLAY_LOG"
+# 故意 sleep 1.5s，验证 dispatch.sh 后台启动且 stdio 已重定向、绝不阻塞父进程返回
+/bin/sleep 1.5
+EOF
+chmod +x "$MOCK_AFPLAY"
+
+# 启动极简 Unix Socket HTTP mock server 接收 6 条请求（第 6 条模拟在线返回 400 Bad Request）后自动退出
+python3 - "$SOCK_PATH" "$RECV_LOG" <<'PY' &
+import os, socket, sys
+
+sock_path, log_path = sys.argv[1], sys.argv[2]
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+os.chmod(sock_path, 0o600)
+srv.listen(16)
+srv.settimeout(5.0)
+
+received = []
+try:
+    for idx in range(6):
+        conn, _ = srv.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            head, _, body = data.partition(b"\r\n\r\n")
+            head_text = head.decode("utf-8", "ignore")
+            cl = 0
+            src_app = ""
+            is_sub = ""
+            for line in head_text.split("\r\n"):
+                low = line.lower()
+                if low.startswith("content-length:"):
+                    cl = int(line.split(":", 1)[1].strip())
+                elif low.startswith("x-neko-source-app:"):
+                    src_app = line.split(":", 1)[1].strip()
+                elif low.startswith("x-neko-is-subagent:"):
+                    is_sub = line.split(":", 1)[1].strip()
+            while len(body) < cl:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                body += chunk
+            received.append(f"{src_app}\t{is_sub}\t{body[:cl].decode('utf-8', 'ignore')}")
+            if idx == 5:
+                resp = b'HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{"ok":false,"error":"size"}'
+            else:
+                resp = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{"ok":true}'
+            conn.sendall(resp)
+finally:
+    srv.close()
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+
+with open(log_path, "w", encoding="utf-8") as f:
+    for item in received:
+        f.write(item + "\n")
+PY
+MOCK_PID=$!
+
+for _ in $(seq 1 30); do
+  [[ -S "$SOCK_PATH" ]] && break
+  sleep 0.05
+done
+[[ -S "$SOCK_PATH" ]] || { echo "[test_hooks] mock socket 未能启动" >&2; exit 1; }
+
+# 显式剥离父进程 ANTIGRAVITY_* 会话变量，防止在嵌套/子智能体环境跑门禁时污染结果或短路离线测试
+run_hook_expect_empty_json() {
+  local event="$1"
+  local payload="$2"
+  local out
+  out="$(printf '%s' "$payload" | env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+    NEKO_SOCK_PATH="$SOCK_PATH" \
+    NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" \
+    NEKO_AFPLAY_BIN="$MOCK_AFPLAY" \
+    NEKO_SOURCE_APP="com.google.antigravity" \
+    "$DISPATCH" "$event")"
+  if [[ "$out" != "{}" ]]; then
+    echo "[test_hooks] 失败：$event stdout 必须严格为 {}，实际为: [$out]" >&2
+    exit 1
+  fi
+}
+
+run_hook_expect_empty_json "PreInvocation" '{"hookEventName":"PreInvocation","conversationId":"h-1","cwd":"/Users/me/Projects/gemini-neko-pet"}'
+run_hook_expect_empty_json "PreToolUse" '{"hookEventName":"PreToolUse","conversationId":"h-1","toolCall":{"id":"t1","name":"run_command"}}'
+run_hook_expect_empty_json "PostToolUse" '{"hookEventName":"PostToolUse","conversationId":"h-1","toolCall":{"id":"t1","name":"run_command"}}'
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"h-1","terminationReason":"NO_TOOL_CALL","fullyIdle":true}'
+# 第 5 条验证子智能体环境变量触发 X-Neko-Is-Subagent: 1 透传
+SUB_OUT="$(printf '%s' '{"hookEventName":"Stop","conversationId":"sub-1","terminationReason":"NO_TOOL_CALL","fullyIdle":true}' | \
+  ANTIGRAVITY_CONVERSATION_ID="sub-1" ANTIGRAVITY_ROOT_CONVERSATION_ID="root-1" \
+  NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" NEKO_SOURCE_APP="com.google.antigravity" \
+  "$DISPATCH" "Stop")"
+[[ "$SUB_OUT" == "{}" ]] || { echo "[test_hooks] 失败：子智能体在线推送 stdout 必须为 {}" >&2; exit 1; }
+# 第 6 条：即使 offline_fallback_enabled=1，在线桌宠返回 400（如超限包）也绝不得误判离线触发 afplay
+printf '1\n' > "$OFFLINE_FLAG"
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"h-400","terminationReason":"NO_TOOL_CALL","fullyIdle":true}'
+rm -f "$OFFLINE_FLAG"
+
+wait "$MOCK_PID"
+
+LINE_COUNT="$(wc -l < "$RECV_LOG" | tr -d ' ')"
+if [[ "$LINE_COUNT" != "6" ]]; then
+  echo "[test_hooks] 失败：mock server 应收到 6 条事件，实际收到 $LINE_COUNT 条" >&2
+  exit 1
+fi
+if ! grep -q "^com.google.antigravity	" "$RECV_LOG"; then
+  echo "[test_hooks] 失败：dispatch.sh 未正确透传 X-Neko-Source-App Header" >&2
+  exit 1
+fi
+if ! grep -q "^com.google.antigravity	0	" "$RECV_LOG"; then
+  echo "[test_hooks] 失败：普通主会话的 X-Neko-Is-Subagent 应为 0" >&2
+  exit 1
+fi
+if ! grep -q "^com.google.antigravity	1	" "$RECV_LOG"; then
+  echo "[test_hooks] 失败：子智能体会话未正确透传 X-Neko-Is-Subagent=1 Header" >&2
+  exit 1
+fi
+if [[ -f "$AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：在线状态（含返回 HTTP 400）不应触发离线 afplay 兜底" >&2
+  exit 1
+fi
+
+echo "[test_hooks] 3/4 测试离线兜底默认静默 + 原生 plutil 过滤 + 边界放行与无尾换行兼容..."
+# 3a) 默认关闭（标志文件不存在或为 0）时，离线 Stop 必须彻底静默不触发 afplay
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-muted","terminationReason":"NO_TOOL_CALL","fullyIdle":true}'
+printf '0\n' > "$OFFLINE_FLAG"
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-zero","terminationReason":"NO_TOOL_CALL","fullyIdle":true}'
+if [[ -f "$AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：offline_fallback_enabled 缺失或为 0 时绝不应触发离线 afplay" >&2
+  exit 1
+fi
+
+# 3b) 显式开启（故意测试无尾随换行符 printf '1'），验证 7 类边界过滤全部静默：
+printf '1' > "$OFFLINE_FLAG"
+SUB_TRANSCRIPT="$TMP_DIR/sub_transcript_long.jsonl"
+# 构造 >12KB 长首行（复现真实长 Prompt 子智能体 >8KB 场景）
+python3 - "$SUB_TRANSCRIPT" <<'PY'
+import json, sys
+line = json.dumps({"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "甲" * 4500}, ensure_ascii=False)
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(line + "\n{\"step_index\":1}\n")
+PY
+
+run_hook_expect_empty_json "PreToolUse" '{"hookEventName":"PreToolUse","conversationId":"offline-1","toolCall":{"id":"t2","name":"edit_file"}}'
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-bg","terminationReason":"NO_TOOL_CALL","fullyIdle":false}'
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-cancel","terminationReason":"USER_CANCELED","fullyIdle":true}'
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-compact","terminationReason":"TERMINAL_CUSTOM_HOOK","fullyIdle":true}'
+run_hook_expect_empty_json "Stop" "{\"hookEventName\":\"Stop\",\"conversationId\":\"offline-sub-t\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"transcriptPath\":\"$SUB_TRANSCRIPT\"}"
+OUT_ENV_SUB="$(printf '%s' '{"hookEventName":"Stop","conversationId":"sub-x","terminationReason":"NO_TOOL_CALL","fullyIdle":true}' | \
+  ANTIGRAVITY_CONVERSATION_ID="sub-x" ANTIGRAVITY_ROOT_CONVERSATION_ID="root-x" \
+  NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_ENV_SUB" == "{}" ]] || { echo "[test_hooks] 失败：离线子智能体 Stop stdout 必须为 {}" >&2; exit 1; }
+
+run_hook_expect_empty_json "Stop" '{"hook_event_name":"Stop","session_id":"offline-cc-sub","background_tasks":[{"id":"1","type":"subagent","status":"running"}]}'
+# 播音是后台启动的，记录会晚一点落盘；不等就检查会漏掉误响
+sleep 0.8
+if [[ -f "$AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：离线过滤边界（fullyIdle:false/USER_CANCELED/compact/长首行子智能体/Claude 后台子智能体）误触发了 afplay" >&2
+  exit 1
+fi
+
+wait_for_afplay_lines() {
+  local expected="$1"
+  for _ in $(seq 1 50); do
+    if [[ -f "$AFPLAY_LOG" ]]; then
+      local n
+      n="$(wc -l < "$AFPLAY_LOG" | tr -d ' ')"
+      if [[ "$n" -ge "$expected" ]]; then
+        return 0
+      fi
+    fi
+    sleep 0.05
+  done
+  echo "[test_hooks] 失败：等待后台 afplay 记录达到 $expected 条超时" >&2
+  exit 1
+}
+
+# 3c) 显式开启（仍用无尾换行 printf '1'）且为正常主对话终态 Stop（正文故意含干扰词）-> 非阻塞 <0.8s 且触发 afplay
+python3 - "$DISPATCH" "$SOCK_PATH" "$OFFLINE_FLAG" "$MOCK_AFPLAY" <<'PY'
+import json, os, subprocess, sys, time
+
+dispatch, sock_path, offline_flag, mock_afplay = sys.argv[1:5]
+env = os.environ.copy()
+env["NEKO_SOCK_PATH"] = sock_path
+env["NEKO_OFFLINE_FALLBACK_FLAG_PATH"] = offline_flag
+env["NEKO_AFPLAY_BIN"] = mock_afplay
+env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+env.pop("ANTIGRAVITY_ROOT_CONVERSATION_ID", None)
+
+payload = json.dumps({
+    "hookEventName": "Stop",
+    "conversationId": "offline-real-ok",
+    "terminationReason": "NO_TOOL_CALL",
+    "fullyIdle": True,
+    "lastUserInput": '请帮我查一下 "fullyIdle":false 和 USER_CANCELED 怎么处理',
+})
+
+start = time.monotonic()
+proc = subprocess.run(
+    [dispatch, "Stop"],
+    input=payload,
+    text=True,
+    capture_output=True,
+    env=env,
+    timeout=3.0,
+)
+elapsed = time.monotonic() - start
+assert proc.returncode == 0, f"非零退出码: {proc.returncode}"
+assert proc.stdout.strip() == "{}", f"stdout 必须严格为 {{}}，实际: {proc.stdout!r}"
+assert elapsed < 0.8, f"Stop 离线兜底耗时过长 ({elapsed:.3f}s)，疑似后台 afplay 管道未重定向导致阻塞！"
+print(f"[test_hooks] 显式开启离线 Stop（原生 plutil + 无尾换行标志）非阻塞返回成功 ({elapsed*1000:.1f}ms)")
+PY
+wait_for_afplay_lines 1
+
+# 3d) TERMINAL_CUSTOM_HOOK 携带显式 error 时仍应触发离线报错响铃
+run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-hook-err","terminationReason":"TERMINAL_CUSTOM_HOOK","error":"blocked by policy","fullyIdle":true}'
+wait_for_afplay_lines 2
+
+# 3e) 解析器异常（模拟立即 exit 1 的假工具）时必须 fail-open 放行响铃，绝不静默吞掉
+FAIL_PLUTIL="$TMP_DIR/fail_plutil.sh"
+printf '#!/bin/sh\nexit 1\n' > "$FAIL_PLUTIL"
+chmod +x "$FAIL_PLUTIL"
+OUT_FAIL_TOOL="$(printf '%s' '{"hookEventName":"Stop","conversationId":"offline-failopen","terminationReason":"NO_TOOL_CALL"}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" NEKO_PLUTIL_BIN="$FAIL_PLUTIL" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_FAIL_TOOL" == "{}" ]] || { echo "[test_hooks] 失败：解析器异常时 stdout 必须为 {}" >&2; exit 1; }
+wait_for_afplay_lines 3
+
+echo "[test_hooks] 4/4 验证 SessionStart 动态人设开关（关 -> {} / 开 -> 严格 injectSteps）..."
+SESSION_HOOK="$PLUGIN_DIR/hooks/session_start.sh"
+FLAG_FILE="$TMP_DIR/persona_enabled"
+
+OUT_MISSING="$(printf '{"hookEventName":"SessionStart","conversationId":"s-1"}' | NEKO_PERSONA_FLAG_PATH="$FLAG_FILE" "$SESSION_HOOK")"
+[[ "$OUT_MISSING" == "{}" ]] || { echo "[test_hooks] 失败：开关缺失时应输出 {}，实际: $OUT_MISSING" >&2; exit 1; }
+
+printf '0\n' > "$FLAG_FILE"
+OUT_OFF="$(printf '{"hookEventName":"SessionStart","conversationId":"s-1"}' | NEKO_PERSONA_FLAG_PATH="$FLAG_FILE" "$SESSION_HOOK")"
+[[ "$OUT_OFF" == "{}" ]] || { echo "[test_hooks] 失败：开关关闭时应输出 {}，实际: $OUT_OFF" >&2; exit 1; }
+
+printf '1\n' > "$FLAG_FILE"
+OUT_ON="$(printf '{"hookEventName":"SessionStart","conversationId":"s-1"}' | NEKO_PERSONA_FLAG_PATH="$FLAG_FILE" "$SESSION_HOOK")"
+python3 - "$OUT_ON" <<'PY'
+import json, sys
+obj = json.loads(sys.argv[1])
+assert set(obj.keys()) == {"injectSteps"}, f"非法顶层字段: {obj.keys()}"
+steps = obj["injectSteps"]
+assert isinstance(steps, list) and len(steps) == 1
+msg = steps[0]["systemMessage"]["systemMessage"]
+assert "严禁" in msg and "代码" in msg and "commit" in msg
+print("[test_hooks] SessionStart 动态人设开关正反校验通过")
+PY
+
+echo "[test_hooks] 全部 Hook 端到端、离线兜底与 SessionStart 人设开关测试通过！"

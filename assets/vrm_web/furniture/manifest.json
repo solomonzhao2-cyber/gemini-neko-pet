@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "note": "可选外置日系风格化 .glb 家具外壳清单（支持 surfaceTopY / seatTopY / authoredOBB 约束；覆写 Toon 材质时继承原 map / vertexColors / color；缺失或越界自动降级内置精装家具）",
+  "schema": {
+    "desk": {
+      "file": "study_desk.glb",
+      "surfaceTopY": 0.68,
+      "authoredOBB": { "halfW": 0.56, "halfD": 0.27 }
+    },
+    "coffee_table": {
+      "file": "coffee_table.glb",
+      "surfaceTopY": 0.372,
+      "authoredOBB": { "halfW": 0.44, "halfD": 0.21 }
+    }
+  },
+  "items": {}
+}

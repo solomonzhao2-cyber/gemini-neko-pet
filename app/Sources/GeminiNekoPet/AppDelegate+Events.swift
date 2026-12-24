@@ -1,0 +1,448 @@
+import AppKit
+import NekoCore
+import NekoIPC
+
+/// 定时巡检、本地 IPC 事件派发、审计日志与桌面交互反馈
+extension AppDelegate {
+    private static let auditDateFormatter = ISO8601DateFormatter()
+
+    func startPeriodicTimer() {
+        periodicCheckTimer?.invalidate()
+        let interval = max(0.5, config.approvalCheckIntervalSeconds)
+        periodicCheckTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.runPeriodicChecks()
+            }
+        }
+    }
+
+    func runPeriodicChecks() {
+        if let decayedSnap = stateStore.evaluateMoodDecay() {
+            refreshUI(with: decayedSnap)
+        }
+        let beforeActivity = stateStore.snapshot().activity
+        let afterActivitySnap = stateStore.expireTransientActivityIfNeeded()
+        if afterActivitySnap.activity != beforeActivity {
+            refreshUI(with: afterActivitySnap)
+        }
+        if let pomoEffect = stateStore.evaluatePomodoroTick() {
+            appendPeriodicAuditLog(source: "pomodoro", effect: pomoEffect)
+            applyEffect(pomoEffect)
+        } else if afterActivitySnap.pomodoro.isRunning {
+            refreshUI(with: stateStore.snapshot())
+        }
+        for stop in stateStore.takeDueDeferredStops() {
+            handleIncomingEvent(stop)
+        }
+        let current = stateStore.snapshot()
+        // 有未读时每次都读，好及时消掉；平时只是补标题，隔一会儿读一次就够
+        let titlesDue = Date().timeIntervalSince(conversationRecordsReadAt) >= config.conversationTitleRefreshSeconds
+        if current.hasUnreadAlert || (titlesDue && !current.conversations.isEmpty),
+           let renamed = stateStore.updateConversationTitles(readConversationRecords().compactMapValues(\.title)) {
+            refreshUI(with: renamed)
+        }
+        if current.hasUnreadAlert,
+           let seen = stateStore.acknowledgeSeenAlerts(
+               lastInputAt: IDEFocusSwitcher.lastUserInputDate(),
+               views: conversationRecords.compactMapValues(\.view),
+               isFrontmost: { IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: $0) }
+           ) {
+            appendAuditLine("\(Self.auditDateFormatter.string(from: Date())) kind=alert_seen unread=\(seen.unreadCount)\n")
+            refreshUI(with: seen)
+        }
+        if let approvalEffect = stateStore.evaluatePendingApprovals() {
+            appendPeriodicAuditLog(source: "approval_timeout", effect: approvalEffect)
+            applyEffect(approvalEffect)
+        }
+        if let sedentaryEffect = stateStore.evaluateSedentaryReminder() {
+            appendPeriodicAuditLog(source: "sedentary", effect: sedentaryEffect)
+            applyEffect(sedentaryEffect)
+        }
+        if let growthEffect = stateStore.evaluateCompanionGrowth() {
+            if growthEffect.soundCue != nil || growthEffect.bubble != nil {
+                appendPeriodicAuditLog(source: "companion_growth", effect: growthEffect)
+            }
+            applyEffect(growthEffect)
+        }
+        evaluateTodoReminders()
+    }
+
+    @discardableResult
+    func readConversationRecords() -> [String: ConversationRecord] {
+        conversationRecords = conversationRecordReader.records()
+        conversationRecordsReadAt = Date()
+        return conversationRecords
+    }
+
+    func startIPCServer() {
+        let server = UnixSocketServer(
+            socketPath: NekoIPCDefaults.socketPath,
+            dispatchQueue: .main,
+            onEvent: { [weak self] event in
+                Task { @MainActor in
+                    self?.handleIncomingEvent(event)
+                }
+            }
+        )
+        do {
+            try server.start()
+            self.socketServer = server
+            fputs("[GeminiNekoPet] IPC 监听已就绪: \(server.socketPath)\n", stderr)
+        } catch {
+            fputs("[GeminiNekoPet] 启动 Unix Socket 服务失败: \(error)\n", stderr)
+        }
+    }
+
+    func handleIncomingEvent(_ event: PetEvent, bypassAudioGate: Bool = false) {
+        if event.kind == .wake {
+            handleWakeFromSecondaryLaunch()
+            return
+        }
+
+        let workDurationBeforeEvent = (event.kind == .stop)
+            ? stateStore.activeWorkDuration(for: event.conversationId, now: event.timestamp)
+            : 0.0
+        var event = event
+        if event.agent != nil, event.kind == .stop || event.kind == .notification {
+            // 马上要弹气泡，先拿到最新标题；拿不到就沿用 Hook 带来的或项目名
+            event.title = readConversationRecords()[event.conversationId]?.title ?? event.title
+        }
+        let effect = stateStore.handle(event)
+        if effect.debounced {
+            appendEventAuditLog(event: event, effect: effect, gate: "debounced")
+            return
+        }
+
+        // 小房间模式下：将任务完成/报错作为一次性事件消费（按任务时长分级庆祝，不被 10s 回落截断）
+        if !event.isSubagent && event.kind == .stop && event.fullyIdle != false {
+            if effect.soundCue == .completion {
+                windowController?.notifyRoomTaskCompleted(durationSeconds: workDurationBeforeEvent)
+            } else if effect.soundCue == .apology {
+                windowController?.notifyRoomTaskFailed()
+            }
+        }
+
+        // 同会话收到任何非防抖的新事件（含新回合、工具结束、报错/取消/后台 Stop、idle、或后置判为子智能体）时，
+        // 统一先取消该会话旧的延迟完成音，杜绝在报错/取消/续跑后 1.2s 播报过期的“任务完成”。
+        let cancelReason = event.isSubagent ? "subagent_detected" : "superseded_by_\(event.kind.rawValue)"
+        cancelPendingCompletionSound(for: event.conversationId, reason: cancelReason)
+
+        if event.isSubagent {
+            appendEventAuditLog(event: event, effect: effect, gate: "subagent_silenced")
+            applyEffect(effect, suppressAudio: true)
+            return
+        }
+
+        // 仅对外部真实 Stop 的普通完成音做前台静默与短延迟取消门控；报错音 .apology 与预览试播绝不拦截
+        if !bypassAudioGate && event.kind == .stop && effect.soundCue == .completion {
+            if !config.shouldPlaySound(for: .completion) {
+                appendEventAuditLog(event: event, effect: effect, gate: "sound_muted")
+                applyEffect(effect, suppressAudio: true)
+                return
+            }
+            if config.muteWhenSourceAppActive && IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: event.sourceApp) {
+                appendEventAuditLog(event: event, effect: effect, gate: "frontmost_muted")
+                applyEffect(effect, suppressAudio: true)
+                return
+            }
+            let delay = config.stopSoundDebounceSeconds
+            if delay > 0.01 {
+                appendEventAuditLog(event: event, effect: effect, gate: String(format: "deferred_%.1fs", delay))
+                applyEffect(effect, suppressAudio: true)
+                scheduleDeferredCompletionSound(
+                    conversationId: event.conversationId,
+                    sourceApp: event.sourceApp,
+                    effect: effect,
+                    delay: delay
+                )
+                return
+            }
+        }
+
+        let gateLabel: String = {
+            guard let cue = effect.soundCue else { return "silent" }
+            return config.shouldPlaySound(for: cue) ? "ok" : "sound_muted"
+        }()
+        appendEventAuditLog(event: event, effect: effect, gate: gateLabel)
+        applyEffect(effect)
+    }
+
+    func scheduleDeferredCompletionSound(
+        conversationId: String,
+        sourceApp: String?,
+        effect: EventEffect,
+        delay: TimeInterval
+    ) {
+        pendingCompletionSoundItems[conversationId]?.cancel()
+        let phraseKey = effect.voicePhraseKey
+        let voiceText = effect.voiceText
+        let convPrefix = String(conversationId.prefix(8))
+        var workItem: DispatchWorkItem!
+        workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard let active = self.pendingCompletionSoundItems[conversationId], active === workItem else {
+                return
+            }
+            self.pendingCompletionSoundItems.removeValue(forKey: conversationId)
+
+            let ts = Self.auditDateFormatter.string(from: Date())
+            guard self.stateStore.sessionState(for: conversationId)?.mood == .celebrating else {
+                self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_stale_skipped\n")
+                return
+            }
+            guard self.config.shouldPlaySound(for: .completion) else {
+                self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_sound_muted\n")
+                return
+            }
+            if self.config.muteWhenSourceAppActive && IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: sourceApp) {
+                self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_frontmost_muted\n")
+                return
+            }
+            self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_played cue=completion\n")
+            self.voiceEngine.playEffect(cue: .completion, phraseKey: phraseKey, text: voiceText)
+        }
+        pendingCompletionSoundItems[conversationId] = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    func cancelPendingCompletionSound(for conversationId: String, reason: String) {
+        guard let item = pendingCompletionSoundItems.removeValue(forKey: conversationId) else {
+            return
+        }
+        item.cancel()
+        let convPrefix = String(conversationId.prefix(8))
+        let line = "\(Self.auditDateFormatter.string(from: Date())) kind=audio_gate conv=\(convPrefix) gate=deferred_cancelled reason=\(reason)\n"
+        appendAuditLine(line)
+    }
+
+    func cancelAllPendingCompletionSounds(reason: String) {
+        guard !pendingCompletionSoundItems.isEmpty else { return }
+        for item in pendingCompletionSoundItems.values {
+            item.cancel()
+        }
+        let count = pendingCompletionSoundItems.count
+        pendingCompletionSoundItems.removeAll()
+        let line = "\(Self.auditDateFormatter.string(from: Date())) kind=audio_gate conv=- gate=deferred_cancelled_all count=\(count) reason=\(reason)\n"
+        appendAuditLine(line)
+    }
+
+    func handleWakeFromSecondaryLaunch() {
+        let wasHiddenByUser = windowController?.isHiddenByUser ?? false
+        windowController?.wakeFromUser()
+        if windowController?.isEffectivelyHidden == false {
+            let snap = stateStore.showCustomBubble(
+                title: wasHiddenByUser ? "我回来啦 ♪" : "我在这里喵 ✦",
+                body: wasHiddenByUser ? "已从隐藏态唤醒，继续陪你写代码喵～" : "桌宠已经在运行中啦，右键我可以打开快捷面板喵！",
+                mood: .idle,
+                duration: 2.8
+            )
+            refreshUI(with: snap)
+        } else {
+            refreshUI(with: stateStore.snapshot())
+        }
+    }
+
+    /// 脱敏事件元数据审计日志（仅记事件类型、门控与触发状态，不记正文/代码，超过 200KB 自动截断）
+    func appendEventAuditLog(event: PetEvent, effect: EventEffect, gate: String) {
+        let convPrefix = String(event.conversationId.prefix(8))
+        let idleStr = event.fullyIdle.map { $0 ? "true" : "false" } ?? "nil"
+        let reasonStr = event.terminationReason ?? "-"
+        let toolStr = event.toolName ?? "-"
+        let cueStr = effect.soundCue?.rawValue ?? "none"
+        let line = "\(Self.auditDateFormatter.string(from: Date())) kind=\(event.kind.rawValue) conv=\(convPrefix) subagent=\(event.isSubagent) fullyIdle=\(idleStr) reason=\(reasonStr) tool=\(toolStr) debounced=\(effect.debounced) cue=\(cueStr) gate=\(gate) unread=\(effect.snapshot.unreadCount)\n"
+        appendAuditLine(line)
+    }
+
+    /// 定时巡检类发声审计日志（消除 1Hz 定时提醒在 events.log 中的盲区）
+    func appendPeriodicAuditLog(source: String, effect: EventEffect) {
+        let cueStr = effect.soundCue?.rawValue ?? "none"
+        let gateStr: String = {
+            guard let cue = effect.soundCue else { return "silent" }
+            return config.shouldPlaySound(for: cue) ? "ok" : "sound_muted"
+        }()
+        let line = "\(Self.auditDateFormatter.string(from: Date())) kind=periodic source=\(source) cue=\(cueStr) gate=\(gateStr) unread=\(effect.snapshot.unreadCount)\n"
+        appendAuditLine(line)
+    }
+
+    func appendAuditLine(_ line: String) {
+        let logURL = configStore.fileURL.deletingLastPathComponent().appendingPathComponent("events.log")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+           let size = attrs[.size] as? UInt64, size > 200_000 {
+            try? Data(line.utf8).write(to: logURL, options: .atomic)
+            return
+        }
+
+        if FileManager.default.fileExists(atPath: logURL.path),
+           let handle = try? FileHandle(forWritingTo: logURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: logURL, options: .atomic)
+        }
+    }
+
+    func applyEffect(_ effect: EventEffect, headpatTriggered: Bool = false, suppressAudio: Bool = false) {
+        if let newXP = effect.updatedGrowthXP, newXP != config.growthXP {
+            config.growthXP = newXP
+            configStore.save(config)
+        }
+        if let updatedCare = effect.updatedCareState {
+            careStateStore.save(updatedCare)
+        }
+        refreshUI(
+            with: effect.snapshot,
+            headpatTriggered: headpatTriggered,
+            evolved: effect.evolvedToStage != nil
+        )
+        if !suppressAudio, let cue = effect.soundCue {
+            voiceEngine.playEffect(
+                cue: cue,
+                phraseKey: effect.voicePhraseKey,
+                text: effect.voiceText
+            )
+        }
+    }
+
+    /// 原生立绘或有未读时的点击路由：优先消未读，无未读按垂直部位触发 head/face/body/tail 差异互动
+    func handlePetTap(nx: Double, nyTopDown: Double, isDoubleClick: Bool) {
+        let current = stateStore.snapshot()
+        if current.hasUnreadAlert {
+            acknowledgeAlerts()
+            return
+        }
+        if isDoubleClick || nyTopDown < 0.34 {
+            triggerPoke(region: "head")
+        } else if nyTopDown < 0.48 {
+            triggerPoke(region: "face")
+        } else if nx > 0.68 && nyTopDown > 0.56 {
+            triggerPoke(region: "tail")
+        } else {
+            triggerPoke(region: "body")
+        }
+    }
+
+    func triggerPoke(region: String) {
+        let effect = stateStore.handlePoke(region: region)
+        guard !effect.debounced else { return }
+        windowController?.triggerNativePoke(region: region)
+        applyEffect(effect, headpatTriggered: true)
+    }
+
+    func previewSleepy() {
+        acknowledgeAlerts()
+        let idleEffect = stateStore.handle(PetEvent(kind: .idle, conversationId: "preview"))
+        refreshUI(with: idleEffect.snapshot)
+        windowController?.previewSleepy()
+    }
+
+    func triggerSedentaryNow() {
+        let effect = stateStore.triggerSedentaryReminderNow()
+        applyEffect(effect)
+    }
+
+    func previewMood(_ mood: PetMood) {
+        switch mood {
+        case .idle:
+            acknowledgeAlerts()
+            let idleEffect = stateStore.handle(PetEvent(kind: .idle, conversationId: "preview"))
+            refreshUI(with: idleEffect.snapshot)
+        case .thinking:
+            handleIncomingEvent(PetEvent(
+                kind: .preInvocation,
+                conversationId: "preview",
+                message: "正在努力思考最优方案中喵…",
+                project: "gemini-neko-pet"
+            ))
+        case .coding:
+            handleIncomingEvent(PetEvent(
+                kind: .preToolUse,
+                conversationId: "preview",
+                message: "全速敲代码执行工具中 ✦",
+                project: "gemini-neko-pet",
+                toolName: "edit_file"
+            ))
+        case .celebrating:
+            handleIncomingEvent(PetEvent(
+                kind: .stop,
+                conversationId: "preview",
+                status: "ok",
+                message: "任务完成啦！主人快来看看喵 ★",
+                project: "gemini-neko-pet"
+            ), bypassAudioGate: true)
+        case .apologizing:
+            handleIncomingEvent(PetEvent(
+                kind: .stop,
+                conversationId: "preview",
+                status: "error",
+                message: "呜呜出错啦，需要主人确认一下喵…",
+                project: "gemini-neko-pet"
+            ), bypassAudioGate: true)
+        }
+    }
+
+    func acknowledgeAlerts() {
+        cancelAllPendingCompletionSounds(reason: "acknowledged")
+        let snapshot = stateStore.acknowledgeAlerts()
+        refreshUI(with: snapshot)
+    }
+
+    func handleBubbleTap() {
+        let snap = stateStore.snapshot()
+        let targetSource = snap.bubble?.sourceApp ?? (snap.hasUnreadAlert ? snap.lastSourceApp : nil)
+        if let sourceApp = targetSource {
+            switchToConversation(snap.bubble?.conversationId, agent: snap.bubble?.agent, sourceApp: sourceApp)
+        }
+        if let owner = stateStore.acknowledgeCurrentBubble() {
+            cancelPendingCompletionSound(for: owner, reason: "acknowledged")
+        }
+        refreshUI(with: stateStore.snapshot())
+    }
+
+    /// 点了一条历史提醒：重新弹出完整内容，并切回那个软件
+    func openRecentAlert(_ item: AlertHistoryItem) {
+        refreshUI(with: stateStore.recallAlert(id: item.id).snapshot)
+        if let source = item.sourceApp {
+            switchToConversation(item.conversationId, agent: item.agent, sourceApp: source)
+        }
+    }
+
+    /// 切回来源软件；它支持的话直接打开那个对话
+    private func switchToConversation(_ id: String?, agent: AgentKind?, sourceApp: String) {
+        let url = id.flatMap { agent?.conversationURL(id: $0) ?? readConversationRecords()[$0]?.openURL }
+        IDEFocusSwitcher.switchToApplication(sourceApp: sourceApp, conversationURL: url)
+    }
+
+    /// 点了对话列表里的一行：切回那个软件，并只把这一个标为看过
+    func openConversation(_ conversation: ConversationSummary) {
+        if let sourceApp = conversation.sourceApp {
+            switchToConversation(conversation.id, agent: conversation.agent, sourceApp: sourceApp)
+        }
+        cancelPendingCompletionSound(for: conversation.id, reason: "acknowledged")
+        refreshUI(with: stateStore.acknowledgeConversation(conversation.id))
+    }
+
+    func handleContinuousPetting() {
+        let effect = stateStore.triggerContinuousPetting()
+        if config.renderMode == .sprite {
+            windowController?.triggerNativePoke(region: "head")
+        }
+        if !effect.debounced {
+            applyEffect(effect, headpatTriggered: true)
+        } else {
+            refreshUI(with: effect.snapshot, headpatTriggered: true)
+        }
+    }
+
+
+    func dismissBubble() {
+        let snapshot = stateStore.dismissBubble()
+        refreshUI(with: snapshot)
+    }
+
+    func expireBubbleIfNeeded() {
+        let snapshot = stateStore.expireBubbleIfNeeded()
+        refreshUI(with: snapshot)
+    }
+
+}

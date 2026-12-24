@@ -1,0 +1,331 @@
+import Foundation
+
+/// 桌宠事件类型（对齐 Antigravity Hook 语义与手动调试协议）
+public enum PetEventKind: String, Codable, Sendable, Equatable {
+    case preInvocation = "pre_invocation"
+    case preToolUse = "pre_tool_use"
+    case postToolUse = "post_tool_use"
+    case stop = "stop"
+    case notification = "notification"
+    case idle = "idle"
+    case ping = "ping"
+    case wake = "wake"
+
+    /// 兼容驼峰、下划线、大小写变体解析
+    public init?(flexible raw: String) {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+
+        switch normalized {
+        case "preinvocation", "thinking", "start", "sessionstart", "userpromptsubmit":
+            self = .preInvocation
+        case "pretooluse", "permissionrequest", "coding", "toolstart", "working":
+            self = .preToolUse
+        case "posttooluse", "posttoolusefailure", "toolend", "postinvocation":
+            self = .postToolUse
+        case "stop", "subagentstop", "stopfailure", "interrupt", "done", "complete", "completed", "finish", "finished", "celebrating":
+            self = .stop
+        case "notification", "notify", "alert", "approval", "waitingapproval", "apologizing", "error":
+            self = .notification
+        case "idle", "reset", "clear":
+            self = .idle
+        case "ping", "health":
+            self = .ping
+        case "wake", "show", "activate":
+            self = .wake
+        default:
+            return nil
+        }
+    }
+}
+
+/// 外部输入事件解析错误
+public enum PetEventParseError: Error, Sendable, Equatable, CustomStringConvertible {
+    case emptyPayload
+    case invalidJSON
+    case missingEventKind
+    case unknownEventKind(String)
+
+    public var description: String {
+        switch self {
+        case .emptyPayload:
+            return "事件载荷为空"
+        case .invalidJSON:
+            return "事件载荷不是合法 JSON 对象"
+        case .missingEventKind:
+            return "缺少 event / type / hookEventName 字段"
+        case .unknownEventKind(let raw):
+            return "无法识别的事件类型: \(raw)"
+        }
+    }
+}
+
+/// 标准化的桌宠事件模型（兼容手动调试扁平 JSON 与 Antigravity 原生 Hook stdin 载荷）
+public struct PetEvent: Sendable, Equatable {
+    public let kind: PetEventKind
+    public let conversationId: String
+    public let status: String?
+    public private(set) var message: String?
+    public let project: String?
+    public let toolName: String?
+    public let toolCallId: String?
+    public let terminationReason: String?
+    /// Antigravity Stop 字段：仅当 true（或未传）时代表所有后台任务已彻底结束；false 表示仍有后台任务等待唤醒
+    public let fullyIdle: Bool?
+    public let continuationActive: Bool?
+    /// 触发该事件的来源应用 Bundle ID 或终端标识（通过 X-Neko-Source-App Header 透传）
+    public let sourceApp: String?
+    /// Antigravity / Claude Code 会话转录文件路径（仅用于后台只读首行识别子智能体）
+    public let transcriptPath: String?
+    /// 是否已判定为子智能体/后台 worker 会话（全生命周期静默，避免放大通知次数）
+    public private(set) var isSubagent: Bool
+    /// 来自哪个 AI 工具；认不出时为 nil
+    public let agent: AgentKind?
+    /// Claude Code 停下时还挂着后台命令：可能马上会被唤醒接着干，也可能只是常驻服务
+    public private(set) var hasBackgroundCommand = false
+    /// 与主循环共用会话 ID 的内部子智能体发来的事件（Claude Code 的 agent_id）
+    public private(set) var isInnerAgent = false
+    /// Codex 明确发来的审批请求（工具开始之后、执行之前）
+    public private(set) var isApprovalRequest = false
+    /// 对话标题；Hook 只在部分事件里带，其余由应用层读来源软件的记录补上
+    public var title: String?
+    public private(set) var timestamp: Date
+
+    public init(
+        kind: PetEventKind,
+        conversationId: String = "default",
+        status: String? = nil,
+        message: String? = nil,
+        project: String? = nil,
+        toolName: String? = nil,
+        toolCallId: String? = nil,
+        terminationReason: String? = nil,
+        fullyIdle: Bool? = nil,
+        continuationActive: Bool? = nil,
+        sourceApp: String? = nil,
+        transcriptPath: String? = nil,
+        isSubagent: Bool = false,
+        agent: AgentKind? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.kind = kind
+        let trimmedId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.conversationId = trimmedId.isEmpty ? "default" : trimmedId
+        self.status = status?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.message = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.project = project?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.toolName = toolName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.toolCallId = toolCallId?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.terminationReason = terminationReason?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.fullyIdle = fullyIdle
+        self.continuationActive = continuationActive
+        self.sourceApp = sourceApp?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.transcriptPath = transcriptPath?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        self.isSubagent = isSubagent
+        self.agent = agent
+        self.timestamp = timestamp
+    }
+
+    /// 返回携带更新后 isSubagent 标记的事件副本（供 IPC 后台探测后附加）
+    public func withSubagent(_ flag: Bool) -> PetEvent {
+        var copy = self
+        copy.isSubagent = flag
+        return copy
+    }
+
+    /// 等后台命令等满时限后，改按「停下来了」正式提醒
+    func releasedFromBackgroundWait(at now: Date) -> PetEvent {
+        var copy = self
+        copy.hasBackgroundCommand = false
+        copy.message = message ?? "后台还挂着命令，不过它已经停下来等你啦，来看看喵～"
+        copy.timestamp = now
+        return copy
+    }
+
+    /// 显式校验并解析外部 JSON 字节流（同时支持扁平调试 JSON 与 Antigravity Hook 原始 stdin）
+    public static func decode(
+        from data: Data,
+        sourceApp headerSourceApp: String? = nil,
+        isSubagentHint: Bool = false,
+        receivedAt: Date = Date()
+    ) throws -> PetEvent {
+        guard !data.isEmpty else {
+            throw PetEventParseError.emptyPayload
+        }
+        let rawObject: Any
+        do {
+            rawObject = try JSONSerialization.jsonObject(with: data, options: [])
+        } catch {
+            throw PetEventParseError.invalidJSON
+        }
+        guard let dict = rawObject as? [String: Any] else {
+            throw PetEventParseError.invalidJSON
+        }
+
+        let rawKind = firstString(in: dict, keys: ["event", "type", "hookEventName", "hook_event_name"])
+        guard let rawKind else {
+            throw PetEventParseError.missingEventKind
+        }
+        guard let kind = PetEventKind(flexible: rawKind) else {
+            throw PetEventParseError.unknownEventKind(rawKind)
+        }
+
+        let normalizedKind = rawKind
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+
+        let conversationId = firstString(
+            in: dict,
+            keys: ["conversationId", "conversation_id", "sessionId", "session_id"]
+        ) ?? "default"
+
+        let toolCallDict = dict["toolCall"] as? [String: Any]
+        let toolName = firstString(in: dict, keys: ["toolName", "tool_name", "tool"])
+            ?? toolCallDict.flatMap { firstString(in: $0, keys: ["name", "toolName"]) }
+        let toolCallId = firstString(in: dict, keys: ["toolCallId", "tool_call_id", "toolUseId", "tool_use_id"])
+            ?? toolCallDict.flatMap { firstString(in: $0, keys: ["id", "tool_use_id", "toolUseId"]) }
+
+        let terminationReason = firstString(in: dict, keys: ["terminationReason", "termination_reason"])
+        let errorText = firstString(in: dict, keys: ["error", "errorMessage", "error_message"])
+        let notificationType = firstString(in: dict, keys: ["notification_type", "notificationType"])
+
+        let explicitStatus = firstString(in: dict, keys: ["status", "result", "level"])
+        let derivedStatus: String?
+        if let explicitStatus {
+            derivedStatus = explicitStatus
+        } else if normalizedKind == "posttoolusefailure" || normalizedKind == "stopfailure" || errorText != nil {
+            derivedStatus = "error"
+        } else if normalizedKind == "interrupt" {
+            // 用户自己打断的，不算完成也不算出错
+            derivedStatus = "cancelled"
+        } else if let terminationReason {
+            derivedStatus = mapTerminationReasonToStatus(terminationReason)
+        } else if rawKind.lowercased() == "error" || rawKind.lowercased() == "apologizing" {
+            derivedStatus = "error"
+        } else {
+            derivedStatus = nil
+        }
+
+        let defaultNotificationMessage: String? = {
+            guard kind == .notification, let notificationType else { return nil }
+            switch notificationType.lowercased() {
+            case "permission_prompt":
+                return "Claude Code 正在等待你的权限确认喵～"
+            case "idle_prompt":
+                return "Claude Code 正在等你下一步指示喵～"
+            case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+                return "Claude Code 需要你补充确认信息喵～"
+            default:
+                return nil
+            }
+        }()
+
+        // Claude Code 自带的通知正文是英文，认得的类型优先用中文说明
+        let message = defaultNotificationMessage
+            ?? firstString(in: dict, keys: ["message", "text", "summary", "body"])
+            ?? (normalizedKind == "stopfailure" ? "接口报错，任务中断了喵～（\(errorText ?? "未知原因")）" : errorText)
+        let project = extractProjectName(from: dict)
+        // WHY-NOT: Claude Code 的 SubagentStop 仅代表子智能体结束，主循环仍在运行；
+        // 当未显式提供 fullyIdle 时默认标为 false，复用 Stop(fullyIdle:false) 静默保持干活态防提前响铃。
+        let explicitFullyIdle = dict["fullyIdle"] as? Bool ?? dict["fully_idle"] as? Bool
+        // Claude Code 主循环停下但后台子智能体还在跑，同样不算完成；后台命令可能是常驻服务，走 hasBackgroundCommand 限时等待，否则永远不提醒
+        let agent = AgentKind.detect(in: dict)
+        let backgroundTypes = (dict["background_tasks"] as? [[String: Any]] ?? []).map { $0["type"] as? String ?? "" }
+        let hasBackgroundAgents = backgroundTypes.contains { ["subagent", "workflow", "teammate"].contains($0) }
+        let stillBusy = normalizedKind == "subagentstop" || (agent == .claudeCode && hasBackgroundAgents)
+        let fullyIdle: Bool? = explicitFullyIdle ?? (stillBusy ? false : nil)
+        let continuationActive = dict["continuationActive"] as? Bool ?? dict["continuation_active"] as? Bool
+            ?? dict["stop_hook_active"] as? Bool
+        let jsonSourceApp = firstString(in: dict, keys: ["sourceApp", "source_app", "bundleId", "bundle_id"])
+        let resolvedSourceApp = jsonSourceApp ?? headerSourceApp?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        let transcriptPath = firstString(in: dict, keys: ["transcriptPath", "transcript_path"])
+        let jsonIsSubagent = (dict["isSubagent"] as? Bool) ?? (dict["is_subagent"] as? Bool) ?? false
+
+        var event = PetEvent(
+            kind: kind,
+            conversationId: conversationId,
+            status: derivedStatus,
+            message: message,
+            project: project,
+            toolName: toolName,
+            toolCallId: toolCallId,
+            terminationReason: terminationReason,
+            fullyIdle: fullyIdle,
+            continuationActive: continuationActive,
+            sourceApp: resolvedSourceApp,
+            transcriptPath: transcriptPath,
+            isSubagent: isSubagentHint || jsonIsSubagent,
+            agent: agent,
+            timestamp: receivedAt
+        )
+        event.hasBackgroundCommand = kind == .stop && agent == .claudeCode && !backgroundTypes.isEmpty && !hasBackgroundAgents
+        event.isInnerAgent = dict["agent_id"] is String
+        event.isApprovalRequest = normalizedKind == "permissionrequest"
+        event.title = firstString(in: dict, keys: ["session_title"])
+        return event
+    }
+
+    private static func mapTerminationReasonToStatus(_ reason: String) -> String {
+        let upper = reason.uppercased()
+        switch upper {
+        case "NO_TOOL_CALL", "TERMINAL_STEP_TYPE", "INJECTED_RESPONSE":
+            return "ok"
+        // WHY-NOT: TERMINAL_CUSTOM_HOOK 常由 /compact 或自定义拦截 Hook 正常触发，
+        // 若无显式 error 文本绝不可映射为 error 误播道歉音（有 error 时已被上方 errorText != nil 优先判错）。
+        case "USER_CANCELED", "USER_CANCELLED", "TERMINAL_CUSTOM_HOOK":
+            return "cancelled"
+        case "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED":
+            return "error"
+        default:
+            return upper.contains("ERROR") || upper.contains("CANCEL") ? "error" : "ok"
+        }
+    }
+
+    private static func extractProjectName(from dict: [String: Any]) -> String? {
+        if let explicit = firstString(in: dict, keys: ["project", "projectName", "project_name", "workspace"]) {
+            return basenameOrSelf(explicit)
+        }
+        if let paths = dict["workspacePaths"] as? [String], let first = paths.first {
+            if let name = basenameOrSelf(first) {
+                return name
+            }
+        }
+        if let cwd = firstString(in: dict, keys: ["cwd"]) {
+            return basenameOrSelf(cwd)
+        }
+        return nil
+    }
+
+    private static func basenameOrSelf(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("/") {
+            let name = URL(fileURLWithPath: trimmed).lastPathComponent
+            return (name.isEmpty || name == "/") ? nil : name
+        }
+        return trimmed
+    }
+
+    private static func firstString(in dict: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let value = dict[key] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return nil
+    }
+}
+
+private extension String {
+    var nonEmpty: String? {
+        isEmpty ? nil : self
+    }
+}
