@@ -15,13 +15,15 @@
 不接也能玩，其它功能都不需要。
 
 【让她在 AI 跑完时叫你（可选）】
-右键点她 → 设置 → 伴侣与 AI，在 Claude Code、Codex 或 Antigravity 旁边点「接入」。
-Claude Code 和 Codex 会先备份你原来的设置。已经开着的对话可能要重开才生效。
+右键点她 → 设置 → 伴侣与 AI，在你用的工具旁边点「接入」。
+支持 Claude Code、Codex、Antigravity、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder。
+会先备份你原来的设置。接完把 AI 工具完全退出再打开才生效。
 Codex 还差一步：在 Codex 里输入 /hooks，把新加的几条设为信任（桌面版在 设置 → Hooks），不点信任不会生效。
+Trae 重启后，到它的 设置 → Hooks 里确认新加的配置是启用的。
 想取消，再点一次同一个按钮。
 
 【卸载】
-接入过 Claude Code、Codex 或 Antigravity 的话，先按上面取消接入。
+接入过 AI 工具的话，先按上面取消接入。
 开过「开机自动启动」的话，也先在设置里关掉。
 退出后把 App 拖进废纸篓。她的设置、记忆和聊天密钥存在下面这个文件夹，不想留就一起删掉：
 ~/Library/Application Support/GeminiNekoPet
@@ -33,6 +35,7 @@ Codex 还差一步：在 Codex 里输入 /hooks，把新加的几条设为信任
   别的软件全屏时她会自动躲起来，在 设置 → 互动与养成 里可以关掉。
 · 点她没反应：点菜单栏小图标，关掉「锁定位置穿透」。
 · AI 跑完没叫你：看设置里是不是「已接上」，再把 AI 对话关掉重开。Codex 要在 /hooks 里点信任。
+  除 Claude Code 和 Antigravity 外，其他几家只做过模拟测试，不灵请告诉我。
 · 电脑变卡：设置 → 外观与模型，画质选「省电」，或换成「2D 精灵」。
 更详细的手册：
 https://github.com/solomonzhao2-cyber/gemini-neko-pet/blob/main/docs/guide/MANUAL.md
@@ -48,6 +51,6 @@ https://github.com/solomonzhao2-cyber/gemini-neko-pet/blob/main/docs/guide/MANUA
 聊天内容由你选的 AI 生成，可能不准确，费用由你和那家公司结算。
 
 【说明】
-免费的非官方同人作品，与 Google、Anthropic、OpenAI 无关，请勿售卖。
+免费的非官方同人作品，与 Google、Anthropic、OpenAI、腾讯、字节跳动、阿里巴巴无关，请勿售卖。
 角色设计：ZipZipPipe；骨骼与脸部：iswhater。
 完整署名见「致谢与许可.txt」。

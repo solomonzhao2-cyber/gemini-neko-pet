@@ -207,6 +207,46 @@ struct EcosystemAndAlertsTests {
         #expect(try PetEvent.decode(from: Data(#"{"hook_event_name":"Stop","session_id":"g","transcript_path":"/Users/dev/.gemini/tmp/x.json"}"#.utf8)).agent == nil)
     }
 
+    @Test("国产几家：按会话记录位置或独有字段认来源，通知里叫对名字，标识能切回软件", arguments: [
+        (#""transcript_path":"/Users/dev/.workbuddy/projects/a/1.jsonl""#, "com.example.x", AgentKind.workBuddy),
+        (#""prompt":"hi""#, "com.workbuddy.workbuddy", .workBuddy),
+        (#""transcript_path":"/Users/dev/.codebuddy/projects/a/1.jsonl""#, "com.tencent.codebuddycn", .codeBuddy),
+        (#""transcript_path":"/Users/dev/.qoder/projects/a/transcript/1.jsonl""#, "com.qoder.app", .qoder),
+        (#""transcript_path":"/Users/dev/.qoder-cn/projects/a/1.jsonl""#, "com.qodercn.app", .qoder),
+        (#""workspace_roots":["/x/shop"]"#, "cn.trae.app", .trae),
+        // 在这些软件的终端里跑 Claude Code，仍是 Claude Code
+        (#""transcript_path":"/Users/dev/.claude/projects/a/1.jsonl""#, "com.workbuddy.workbuddy", .claudeCode)
+    ])
+    func domesticAgents(field: String, sourceApp: String, expected: AgentKind) throws {
+        func decode(_ event: String, _ extra: String = "") throws -> PetEvent {
+            let json = #"{"session_id":"s","cwd":"/x/shop","hook_event_name":""# + event + "\"," + field + extra + "}"
+            return try PetEvent.decode(from: Data(json.utf8), sourceApp: sourceApp)
+        }
+        #expect(try decode("Stop").agent == expected)
+        let asking = try decode("Notification", #","notification_type":"permission_prompt","message":"needs permission""#)
+        #expect(asking.message?.hasPrefix(expected.displayName) == true)
+        #expect(IDEFocusIdentifierResolver.resolveBundleIdentifier(for: sourceApp) == sourceApp)
+    }
+
+    @Test("WorkBuddy 与 Trae：命令跑多久都不猜成等审批；明说了才提醒")
+    func domesticApprovalsAreNotGuessed() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        for field in [#""transcript_path":"/Users/dev/.workbuddy/projects/a/1.jsonl""#, #""workspace_roots":["/x/shop"]"#] {
+            let store = PetStateStore(config: .default, now: t0)
+            func send(_ event: String, _ s: TimeInterval, _ call: String) throws {
+                let at = t0.addingTimeInterval(s)
+                let json = #"{"session_id":"s","tool_name":"Bash","hook_event_name":""# + event + "\"," + field + call + "}"
+                _ = store.handle(try PetEvent.decode(from: Data(json.utf8), receivedAt: at), now: at)
+            }
+            try send("PreToolUse", 0, #","tool_use_id":"c1""#)
+            #expect(store.evaluatePendingApprovals(now: t0.addingTimeInterval(300)) == nil)
+            try send("PreToolUse", 301, #","tool_use_id":"c2""#)
+            #expect(store.sessionState(for: "s")?.pendingTools.count == 1)
+            try send("PermissionRequest", 302, "")
+            #expect(store.evaluatePendingApprovals(now: t0.addingTimeInterval(320)) != nil)
+        }
+    }
+
     @Test("Claude Code 停下但子智能体仍在跑不算完成；接口报错要提醒；续跑后再停不重复计未读")
     func claudeStopVariants() throws {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)

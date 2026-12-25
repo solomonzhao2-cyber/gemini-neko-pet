@@ -1,6 +1,6 @@
 import Foundation
 
-/// 设置页「一键接入」背后的判断与操作。Claude Code / Codex 直接跑随包的接入脚本（备份、校验、保留别人的设置都在脚本里），
+/// 设置页「一键接入」背后的判断与操作。除 Antigravity 外都直接跑随包的接入脚本（备份、校验、保留别人的设置都在脚本里），
 /// Antigravity 没有配置要改，只在它的插件目录放一个指向数据目录的链接。
 public struct AgentConnector: Sendable {
     public enum Status: Equatable, Sendable {
@@ -28,17 +28,41 @@ public struct AgentConnector: Sendable {
     // MARK: 状态
 
     public func status(of agent: AgentKind) -> Status {
+        guard agent != .antigravity else { return pluginStatus() }
+        let statuses = installedTargets(of: agent).map { hookStatus(file: home.appendingPathComponent($0.path)) }
+        guard !statuses.isEmpty else { return .toolMissing }
+        if statuses.contains(.broken) { return .broken }
+        return statuses.contains(.disconnected) ? .disconnected : .connected
+    }
+
+    /// 接入脚本认的工具名，和它要改的设置文件（相对用户目录，与 install_claude_hook.sh 保持一致）
+    private struct HookTarget {
+        let tool: String
+        let path: String
+    }
+
+    private static func hookTargets(of agent: AgentKind) -> [HookTarget] {
         switch agent {
-        case .claudeCode: return hookStatus(directory: ".claude", file: "settings.json")
-        case .codex: return hookStatus(directory: ".codex", file: "hooks.json")
-        case .antigravity: return pluginStatus()
+        case .claudeCode: return [HookTarget(tool: "claude", path: ".claude/settings.json")]
+        case .codex: return [HookTarget(tool: "codex", path: ".codex/hooks.json")]
+        case .workBuddy: return [HookTarget(tool: "workbuddy", path: ".workbuddy/settings.json")]
+        case .trae: return [HookTarget(tool: "trae", path: ".trae-cn/hooks.json")]
+        case .codeBuddy: return [HookTarget(tool: "codebuddy", path: ".codebuddy/settings.json")]
+        // 国际版和国内版各用各的目录，装了哪个接哪个
+        case .qoder: return [HookTarget(tool: "qoder", path: ".qoder/settings.json"), HookTarget(tool: "qoder-cn", path: ".qoder-cn/settings.json")]
+        case .antigravity: return []
         }
     }
 
-    private func hookStatus(directory: String, file: String) -> Status {
-        let dir = home.appendingPathComponent(directory, isDirectory: true)
-        guard FileManager.default.fileExists(atPath: dir.path) else { return .toolMissing }
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent(file)),
+    /// 设置所在的目录在，才算装过
+    private func installedTargets(of agent: AgentKind) -> [HookTarget] {
+        Self.hookTargets(of: agent).filter {
+            FileManager.default.fileExists(atPath: home.appendingPathComponent($0.path).deletingLastPathComponent().path)
+        }
+    }
+
+    private func hookStatus(file: URL) -> Status {
+        guard let data = try? Data(contentsOf: file),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let hooks = root["hooks"] as? [String: Any] else { return .disconnected }
         let ours = hooks.values
@@ -126,19 +150,22 @@ public struct AgentConnector: Sendable {
     private func runScript(for agent: AgentKind, argument: String) -> Outcome {
         // 脚本要用系统自带的 python3，没装命令行工具时它只是个空壳
         guard Self.run("/usr/bin/xcode-select", ["-p"], home: home)?.status == 0 else { return .needsCommandLineTools }
-        let name = agent == .codex ? "install_codex_hook.sh" : "install_claude_hook.sh"
-        let script = kit.appendingPathComponent("scripts/\(name)")
-        guard let result = Self.run("/bin/bash", [script.path, argument], home: home) else {
-            return .failed("接入脚本没能启动")
-        }
-        guard result.status == 0 else {
-            let lastLine = result.output.split(separator: "\n").last.map(String.init) ?? "退出码 \(result.status)"
-            return .failed(lastLine.replacingOccurrences(of: #"^\[[a-z_]+\] (错误：)?"#, with: "", options: .regularExpression))
+        let targets = installedTargets(of: agent)
+        guard !targets.isEmpty else { return .failed("没在这台电脑上找到 \(agent.displayName)，请先安装并打开一次") }
+        let script = kit.appendingPathComponent("scripts/install_claude_hook.sh")
+        for target in targets {
+            guard let result = Self.run("/bin/bash", [script.path, argument], home: home, tool: target.tool) else {
+                return .failed("接入脚本没能启动")
+            }
+            guard result.status == 0 else {
+                let lastLine = result.output.split(separator: "\n").last.map(String.init) ?? "退出码 \(result.status)"
+                return .failed(lastLine.replacingOccurrences(of: #"^\[[a-z_-]+\] (错误：)?"#, with: "", options: .regularExpression))
+            }
         }
         return .done
     }
 
-    private static func run(_ path: String, _ arguments: [String], home: URL) -> (status: Int32, output: String)? {
+    private static func run(_ path: String, _ arguments: [String], home: URL, tool: String? = nil) -> (status: Int32, output: String)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
@@ -146,6 +173,7 @@ public struct AgentConnector: Sendable {
         environment["HOME"] = home.path
         // 状态按 ~/.codex 判断，写入也要落在同一处
         environment["CODEX_HOME"] = nil
+        environment["NEKO_HOOK_TOOL"] = tool
         process.environment = environment
         let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice

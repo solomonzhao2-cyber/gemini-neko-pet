@@ -187,7 +187,7 @@ public struct PetEvent: Sendable, Equatable {
         let toolCallDict = dict["toolCall"] as? [String: Any]
         let toolName = firstString(in: dict, keys: ["toolName", "tool_name", "tool"])
             ?? toolCallDict.flatMap { firstString(in: $0, keys: ["name", "toolName"]) }
-        let toolCallId = firstString(in: dict, keys: ["toolCallId", "tool_call_id", "toolUseId", "tool_use_id"])
+        let toolCallId = firstString(in: dict, keys: ["toolCallId", "tool_call_id", "toolUseId", "tool_use_id", "call_id"])
             ?? toolCallDict.flatMap { firstString(in: $0, keys: ["id", "tool_use_id", "toolUseId"]) }
 
         let terminationReason = firstString(in: dict, keys: ["terminationReason", "termination_reason"])
@@ -211,15 +211,19 @@ public struct PetEvent: Sendable, Equatable {
             derivedStatus = nil
         }
 
+        let agent = AgentKind.detect(in: dict, sourceApp: headerSourceApp)
+        let agentName = (agent ?? .claudeCode).displayName
         let defaultNotificationMessage: String? = {
             guard kind == .notification, let notificationType else { return nil }
             switch notificationType.lowercased() {
             case "permission_prompt":
-                return "Claude Code 正在等待你的权限确认喵～"
+                return "\(agentName) 正在等待你的权限确认喵～"
             case "idle_prompt":
-                return "Claude Code 正在等你下一步指示喵～"
-            case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
-                return "Claude Code 需要你补充确认信息喵～"
+                return "\(agentName) 正在等你下一步指示喵～"
+            case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input", "ask_user_question":
+                return "\(agentName) 需要你补充确认信息喵～"
+            case "document_review", "browser_interaction":
+                return "\(agentName) 有东西要你看一眼喵～"
             default:
                 return nil
             }
@@ -234,7 +238,6 @@ public struct PetEvent: Sendable, Equatable {
         // 当未显式提供 fullyIdle 时默认标为 false，复用 Stop(fullyIdle:false) 静默保持干活态防提前响铃。
         let explicitFullyIdle = dict["fullyIdle"] as? Bool ?? dict["fully_idle"] as? Bool
         // Claude Code 主循环停下但后台子智能体还在跑，同样不算完成；后台命令可能是常驻服务，走 hasBackgroundCommand 限时等待，否则永远不提醒
-        let agent = AgentKind.detect(in: dict)
         let backgroundTypes = (dict["background_tasks"] as? [[String: Any]] ?? []).map { $0["type"] as? String ?? "" }
         let hasBackgroundAgents = backgroundTypes.contains { ["subagent", "workflow", "teammate"].contains($0) }
         let stillBusy = normalizedKind == "subagentstop" || (agent == .claudeCode && hasBackgroundAgents)

@@ -19,8 +19,10 @@ struct AgentConnectorTests {
         return (home, kit, AgentConnector(home: home, kit: kit))
     }
 
-    @Test("Claude Code 与 Codex：没装时不动；接入保留别人的设置；脚本丢了能认出来；取消后还原", arguments: [
-        (AgentKind.claudeCode, ".claude", "settings.json"), (.codex, ".codex", "hooks.json")
+    @Test("改设置文件的几家：没装时不动；接入保留别人的设置；脚本丢了能认出来；取消后还原", arguments: [
+        (AgentKind.claudeCode, ".claude", "settings.json"), (.codex, ".codex", "hooks.json"),
+        (.workBuddy, ".workbuddy", "settings.json"), (.codeBuddy, ".codebuddy", "settings.json"),
+        (.qoder, ".qoder", "settings.json"), (.qoder, ".qoder-cn", "settings.json")
     ])
     func hookTools(agent: AgentKind, directory: String, file: String) throws {
         let fm = FileManager.default
@@ -89,6 +91,38 @@ struct AgentConnectorTests {
         #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == real.path)
         let after = try JSONSerialization.jsonObject(with: Data(contentsOf: real)) as? NSDictionary
         #expect(after == ["keep": 1])
+    }
+
+    @Test("Trae：补上 version，matcher 不写通配；取消后别人的配置还在")
+    func traeFormat() throws {
+        let (home, _, connector) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let settings = home.appendingPathComponent(".trae-cn/hooks.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(connector.connect(.trae) == .done)
+        #expect(connector.status(of: .trae) == .connected)
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any])
+        #expect(root["version"] as? Int == 1)
+        let hooks = try #require(root["hooks"] as? [String: [[String: Any]]])
+        #expect(Set(hooks.keys) == ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop"])
+        #expect(!hooks.values.joined().contains { $0["matcher"] as? String == "*" })
+        #expect(connector.disconnect(.trae) == .done)
+        #expect(connector.status(of: .trae) == .disconnected)
+    }
+
+    @Test("Qoder 国际版和国内版都装了：一起接，缺一个就不算接上")
+    func qoderBothEditions() throws {
+        let fm = FileManager.default
+        let (home, _, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+        try fm.createDirectory(at: home.appendingPathComponent(".qoder"), withIntermediateDirectories: true)
+        #expect(connector.connect(.qoder) == .done)
+        try fm.createDirectory(at: home.appendingPathComponent(".qoder-cn"), withIntermediateDirectories: true)
+        #expect(connector.status(of: .qoder) == .disconnected)
+        #expect(connector.connect(.qoder) == .done)
+        #expect(connector.status(of: .qoder) == .connected)
+        #expect(connector.disconnect(.qoder) == .done)
+        #expect(connector.status(of: .qoder) == .disconnected)
     }
 
     @Test("Antigravity：只有 Gemini CLI 不算装了；失效链接能重接；取消只删链接；不认识的同名文件夹不碰")

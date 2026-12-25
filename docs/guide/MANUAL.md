@@ -24,10 +24,13 @@
 ## 让她在 AI 跑完时叫你
 
 1. 右键点她 → 设置 → 伴侣与 AI。
-2. 在你用的工具（Claude Code、Codex 或 Antigravity）旁边点「接入」。
+2. 在你用的工具旁边点「接入」。支持 Claude Code、Codex、Antigravity、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder；没装的不会单独列出来。
 3. 如果提示缺少命令行工具，点「安装命令行工具」，装完再点一次接入。
-4. 只有 Codex 需要这一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任。
-5. **把原来开着的 AI 对话关掉重开**，然后随便让它做件小事，看她会不会叫你。
+4. 有两家还差一步：
+   - Codex：输入 `/hooks`，把新加的几条设为信任。
+   - Trae：重启后到「设置 → Hooks」，确认新加的配置是启用的。
+5. **把原来开着的 AI 对话关掉重开。** WorkBuddy、CodeBuddy、Qoder 要完全退出（`⌘Q`）再打开，只关窗口不算。
+6. 随便让它做件小事，看她会不会叫你。
 
 ## 常见问题
 
@@ -67,10 +70,14 @@
 1. 她是不是开着。没开就不会提醒。
 2. 设置 → 伴侣与 AI，你用的工具是不是显示「已接上」。显示失效就重新接入一次。
 3. 接入之后，有没有把 AI 对话关掉重开。
-4. 用 Codex 的话，`/hooks` 里有没有设为信任。
+4. 用 Codex 的话，`/hooks` 里有没有设为信任；用 Trae 的话，「设置 → Hooks」里有没有启用。
 5. 有气泡但没声音：点菜单栏小图标，如果有「恢复声音」就点它，再看电脑音量。
 
-都没问题还是不叫，请反馈，并附上[日志](#怎么反馈)。
+WorkBuddy、Trae、CodeBuddy、Qoder 和 Codex 只做过模拟测试，真不叫的话很可能是我没接对。都没问题还是不叫，请反馈，并附上[日志](#怎么反馈)。
+
+### 同一件事提醒了两遍
+
+如果你在 Trae 的「设置 → Hooks」里开了「导入 CLAUDE 中的 Hooks 配置」，它会把 Claude Code 的接入也算上。Claude Code 和 Trae 只接一个，或者关掉那个开关。
 
 ### 接入后，AI 工具不正常了
 
@@ -78,6 +85,10 @@
 2. 还不行的话，用备份恢复。每次改动前都会在原文件旁边留一份备份，名字后面带 `.bak.` 和时间：
    - Claude Code：在 `~/.claude` 文件夹里，原文件叫 `settings.json`
    - Codex：在 `~/.codex` 文件夹里，原文件叫 `hooks.json`
+   - WorkBuddy：在 `~/.workbuddy` 文件夹里，原文件叫 `settings.json`
+   - Trae：在 `~/.trae-cn` 文件夹里，原文件叫 `hooks.json`
+   - CodeBuddy：在 `~/.codebuddy` 文件夹里，原文件叫 `settings.json`
+   - Qoder：在 `~/.qoder` 文件夹里（国内版是 `~/.qoder-cn`），原文件叫 `settings.json`
 
    在访达里按 `⇧⌘G`，粘贴文件夹路径就能打开。把原文件改个名字留着，再把备份改回原文件的名字。Antigravity 不改设置文件，取消接入就恢复原样。
 

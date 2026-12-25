@@ -39,9 +39,9 @@ struct ApprovalTracker {
         session.pendingTools[call.id] = call
     }
 
-    /// Codex 的命令失败或被拒绝时不发「工具结束」。同一批工具几乎同时开始，主循环又开了新工具就说明上一批已经过去
+    /// Codex 等几家的命令失败或被拒绝时不发「工具结束」。同一批工具几乎同时开始，主循环又开了新工具就说明上一批已经过去
     static func dropFinishedCodexTools(in session: inout ConversationSessionState, event: PetEvent, timestamp: Date) {
-        guard event.agent == .codex, !event.isInnerAgent, !event.isApprovalRequest else { return }
+        guard event.agent?.mayOmitToolFailure == true, !event.isInnerAgent, !event.isApprovalRequest else { return }
         session.pendingTools = session.pendingTools.filter { timestamp.timeIntervalSince($0.value.startedAt) < 2.0 }
     }
 
@@ -76,8 +76,8 @@ struct ApprovalTracker {
                 guard var call = session.pendingTools[callId], !call.alertFired else {
                     continue
                 }
-                // Codex 会明说哪一步要审批，没说的只是在跑，不猜；明说的也不归「猜测卡审批」那个开关管
-                guard call.approvalRequested || (session.agent != .codex && config.shouldTrackApproval(forToolName: call.name)) else {
+                // Codex 和国产几家会明说哪一步要审批，没说的只是在跑，不猜；明说的也不归「猜测卡审批」那个开关管
+                guard call.approvalRequested || (session.agent?.announcesApproval != true && config.shouldTrackApproval(forToolName: call.name)) else {
                     continue
                 }
                 // WHY-NOT: 收到审批请求也不能马上提醒：Codex 开着自动审批时同样会发，要留时间给它自己通过

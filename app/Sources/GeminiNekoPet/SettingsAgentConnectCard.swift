@@ -48,12 +48,23 @@ final class AgentConnectModel {
 /// 「伴侣与 AI」页最上面：把桌宠接到各家 AI 工具
 struct AgentConnectCard: View {
     let model: AgentConnectModel
+    private static let order: [AgentKind] = [.claudeCode, .codex, .antigravity, .workBuddy, .trae, .codeBuddy, .qoder]
 
     var body: some View {
         SettingsSectionCard(title: "AI 跑完来叫你") {
-            ForEach([AgentKind.claudeCode, .codex, .antigravity], id: \.self) { agent in
-                if agent != .claudeCode { NekoFormDivider() }
+            // 装了的排前面，没装的合成一行，免得列表一长串灰按钮
+            let missing = Self.order.filter { (model.statuses[$0] ?? .toolMissing) == .toolMissing }
+            let found = Self.order.filter { !missing.contains($0) }
+            ForEach(found, id: \.self) { agent in
+                if agent != found.first { NekoFormDivider() }
                 row(agent)
+            }
+            if !missing.isEmpty {
+                if !found.isEmpty { NekoFormDivider() }
+                NekoFormRow(
+                    title: found.isEmpty ? "还没找到能接的 AI 工具" : "还支持这些",
+                    subtitle: missing.map(\.displayName).joined(separator: "、") + "。装好并打开过一次，再回到这页就会出现"
+                ) { EmptyView() }
             }
         }
         .onAppear { model.refresh() }
@@ -97,7 +108,12 @@ struct AgentConnectCard: View {
         case .broken: return "之前接过，但已经失效，重新接一下就好"
         case .connected:
             if agent == .codex { return "已写好。还要在 Codex 里输入 /hooks，把新加的几条设为信任，她才会叫你" }
-            return model.outcomes[agent] == .done ? "接好了。已经开着的对话可能要重开才生效" : "已接上。跑完、出错都会叫你"
+            guard model.outcomes[agent] == .done else { return "已接上。跑完会叫你" }
+            switch agent {
+            case .trae: return "已写好。重启 Trae，再到它的 设置 → Hooks 里确认新加的配置是启用的"
+            case .workBuddy, .codeBuddy, .qoder: return "接好了。要完全退出 \(agent.displayName) 再打开才生效"
+            default: return "接好了。已经开着的对话可能要重开才生效"
+            }
         }
     }
 }

@@ -10,7 +10,7 @@ A catgirl who lives on your Mac desktop and calls you when your AI coding agent 
 
 ## What she does
 
-- **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code, Codex and Antigravity. Click the bubble to go back to that conversation or window.
+- **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code, Codex, Antigravity, WorkBuddy, Trae (China edition), CodeBuddy and Qoder. Click the bubble to go back to that conversation or window.
 - **Has her own 3D living room and bedroom.** She sits at her desk while your agent works, plays games, and changes into pajamas to sleep.
 - **Keeps you company.** Toys, snacks, a Pomodoro timer and a to-do list.
 - **Can chat (optional)** with your own API key: Gemini, DeepSeek, OpenAI or a local model. The key stays on your Mac.
@@ -24,19 +24,19 @@ Requires macOS 14 or later.
 1. Download the `mac.zip` file from [Releases](../../releases), unzip it, and drag the app into Applications.
 2. Open it. macOS will say Apple could not verify it, because the app is not notarized. Click **Done** (or **Cancel**), not **Move to Trash**.
 3. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**. You only need to do this once per version.
-4. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect), then restart any open agent sessions. In Codex, also run `/hooks` and trust the new entries.
+4. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect), then restart the agent. In Codex, also run `/hooks` and trust the new entries. In Trae, check that the new entries are enabled under Settings → Hooks.
 
 Before deleting the app, disconnect your agents with the same button.
 
-Known limits: the Intel build and real Codex sessions are untested, and the 3D room uses a little over 600 MB of memory.
+Known limits: the Intel build is untested, every agent except Claude Code and Antigravity has only been tested with simulated events, and the 3D room uses a little over 600 MB of memory.
 
 ## Disclaimer
 
 - This is a free personal project, provided as is, without warranty. To the extent permitted by law, the author is not liable for any loss caused by using it.
 - Alerts can be missed or wrong. Check important tasks yourself.
-- Connecting an agent changes its settings. For Claude Code and Codex, the settings file is backed up first.
+- Connecting an agent changes its settings. The settings file is backed up first (Antigravity needs no settings change).
 - Chat replies are AI-generated and may be inaccurate. Any API costs are between you and the provider.
-- This is unofficial fan work. It is not affiliated with or endorsed by Google, Anthropic or OpenAI. "Gemini" is a trademark of Google LLC.
+- This is unofficial fan work. It is not affiliated with or endorsed by Google, Anthropic, OpenAI, Tencent, ByteDance or Alibaba. "Gemini" is a trademark of Google LLC.
 
 ## License and credits
 

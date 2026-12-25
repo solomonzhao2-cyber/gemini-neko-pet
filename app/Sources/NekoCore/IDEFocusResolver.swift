@@ -29,6 +29,12 @@ public enum IDEFocusIdentifierResolver {
         "com.google.antigravity": "Antigravity",
         "com.google.antigravity-ide": "Antigravity",
         "antigravity": "Antigravity",
+        "cn.trae.app": "Trae",
+        "com.trae.app": "Trae",
+        "com.tencent.codebuddy": "CodeBuddy",
+        "com.tencent.codebuddycn": "CodeBuddy",
+        "com.qoder.app": "Qoder",
+        "com.qodercn.app": "Qoder",
         "com.microsoft.vscode": "VS Code",
         "vscode": "VS Code",
         "com.todesktop.230313mzl4w4u92": "Cursor",
@@ -66,8 +72,8 @@ public enum IDEFocusIdentifierResolver {
         }
         let segments = trimmed.split(separator: ".", omittingEmptySubsequences: false)
         guard segments.count >= 2 else { return false }
-        // 排除类似 "iTerm.app" 的包名后缀
-        if let last = segments.last, last.lowercased() == "app" {
+        // 排除类似 "iTerm.app" 的包名；"cn.trae.app" 这样三段的是正经标识
+        if segments.count == 2, segments[1].lowercased() == "app" {
             return false
         }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))

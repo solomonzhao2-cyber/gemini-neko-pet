@@ -6,12 +6,20 @@ public enum AgentKind: String, Sendable, Equatable, CaseIterable {
     case claudeCode
     case antigravity
     case codex
+    case workBuddy
+    case trae
+    case codeBuddy
+    case qoder
 
     public var displayName: String {
         switch self {
         case .claudeCode: return "Claude Code"
         case .antigravity: return "Antigravity"
         case .codex: return "Codex"
+        case .workBuddy: return "WorkBuddy"
+        case .trae: return "Trae"
+        case .codeBuddy: return "CodeBuddy"
+        case .qoder: return "Qoder"
         }
     }
 
@@ -21,6 +29,10 @@ public enum AgentKind: String, Sendable, Equatable, CaseIterable {
         case .claudeCode: return "🟠"
         case .antigravity: return "🔵"
         case .codex: return "🟣"
+        case .workBuddy: return "🟢"
+        case .trae: return "🔴"
+        case .codeBuddy: return "🟡"
+        case .qoder: return "🟤"
         }
     }
 
@@ -31,13 +43,36 @@ public enum AgentKind: String, Sendable, Equatable, CaseIterable {
     }
 
     /// 按 Hook 载荷字段判断：Claude Code 用下划线命名并带 session_id，Codex 另有 turn_id，Antigravity 用驼峰；手动调试载荷等认不出时返回 nil
-    static func detect(in dict: [String: Any]) -> AgentKind? {
+    /// 会明说哪一步要审批；没明说的只是在跑，不用按时长去猜
+    var announcesApproval: Bool {
+        switch self {
+        case .claudeCode, .antigravity: return false
+        case .codex, .workBuddy, .trae, .codeBuddy, .qoder: return true
+        }
+    }
+
+    /// 命令失败或被拒绝时可能收不到「工具结束」
+    var mayOmitToolFailure: Bool {
+        switch self {
+        case .codex, .workBuddy, .trae: return true
+        case .claudeCode, .antigravity, .codeBuddy, .qoder: return false
+        }
+    }
+
+    /// 国产几家沿用 Claude Code 的字段名：靠会话记录所在目录区分；Trae 不给会话记录，但独有 workspace_roots
+    static func detect(in dict: [String: Any], sourceApp: String? = nil) -> AgentKind? {
         if dict["hookEventName"] is String || dict["workspacePaths"] != nil { return .antigravity }
         guard dict["hook_event_name"] is String, dict["session_id"] is String else { return nil }
         // Gemini CLI 的 Hook 字段名与 Claude Code 相同，只能靠会话记录所在目录排除
         let transcript = dict["transcript_path"] as? String ?? ""
         if transcript.contains("/.gemini/") { return nil }
         if transcript.contains("/.claude/") { return .claudeCode }
+        if transcript.contains("/.workbuddy") { return .workBuddy }
+        if transcript.contains("/.codebuddy") { return .codeBuddy }
+        if transcript.contains("/.qoder") { return .qoder }
+        if dict["workspace_roots"] is [Any] { return .trae }
+        // WorkBuddy 有些事件不带会话记录；只在没有记录时才看来源软件，免得把它终端里跑的 Claude Code 认错
+        if transcript.isEmpty, sourceApp?.lowercased().contains("workbuddy") == true { return .workBuddy }
         // Codex 也用同一套字段名，但每个事件多带一个 turn_id
         return dict["turn_id"] is String || transcript.contains("/.codex/") ? .codex : .claudeCode
     }

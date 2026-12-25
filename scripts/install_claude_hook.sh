@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 安全幂等的 Claude Code / Codex Hooks 安装与卸载脚本（Codex 走 install_codex_hook.sh，两家配置结构相同）
+# 安全幂等的 AI 工具 Hooks 安装与卸载脚本，默认接 Claude Code；其他家配置结构相同，用 NEKO_HOOK_TOOL 指定
+# （codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
 # 特点：
 # 1) 默认 --dry-run，仅打印变更预览，绝不触碰用户 ~/.claude/settings.json；
 # 2) --apply / --uninstall 实际落盘前校验合法 JSON、带时间戳备份原文件并原子替换；
@@ -14,6 +15,11 @@ TAG="install_${TOOL}_hook"
 case "$TOOL" in
   claude) TOOL_NAME="Claude Code"; DEFAULT_SETTINGS="$HOME/.claude/settings.json" ;;
   codex) TOOL_NAME="Codex"; DEFAULT_SETTINGS="${CODEX_HOME:-$HOME/.codex}/hooks.json" ;;
+  workbuddy) TOOL_NAME="WorkBuddy"; DEFAULT_SETTINGS="$HOME/.workbuddy/settings.json" ;;
+  trae) TOOL_NAME="Trae 国内版"; DEFAULT_SETTINGS="$HOME/.trae-cn/hooks.json" ;;
+  codebuddy) TOOL_NAME="CodeBuddy"; DEFAULT_SETTINGS="$HOME/.codebuddy/settings.json" ;;
+  qoder) TOOL_NAME="Qoder"; DEFAULT_SETTINGS="$HOME/.qoder/settings.json" ;;
+  qoder-cn) TOOL_NAME="Qoder 国内版"; DEFAULT_SETTINGS="$HOME/.qoder-cn/settings.json" ;;
   *) echo "[install_hook] 错误：不认识的工具 $TOOL" >&2; exit 2 ;;
 esac
 SETTINGS_PATH="$DEFAULT_SETTINGS"
@@ -142,6 +148,29 @@ if tool == "codex":
         ("Stop", None),
     ]
 
+elif tool in ("workbuddy", "qoder", "qoder-cn"):
+    # 等审批走专门的 PermissionRequest；不接 SubagentStop，理由同 Codex
+    EVENT_SPECS = [
+        ("UserPromptSubmit", None),
+        ("PreToolUse", "*"),
+        ("PostToolUse", "*"),
+        ("PermissionRequest", "*"),
+        ("Stop", None),
+    ]
+    if tool != "workbuddy":
+        EVENT_SPECS.append(("PostToolUseFailure", "*"))
+    if tool == "qoder-cn":  # 国际版文档没列这个事件
+        EVENT_SPECS.append(("StopFailure", None))
+elif tool == "trae":
+    # Trae 的 matcher 是正则，写 "*" 不合法，要匹配全部就不写
+    EVENT_SPECS = [
+        ("UserPromptSubmit", None),
+        ("PreToolUse", None),
+        ("PostToolUse", None),
+        ("Notification", "permission_prompt|ask_user_question|document_review|browser_interaction"),
+        ("Stop", None),
+    ]
+
 
 def is_our_hook_command(cmd: object) -> bool:
     if not isinstance(cmd, str):
@@ -225,6 +254,8 @@ if mode == "install":
             new_entry = {"matcher": matcher, **new_entry}
         cleaned.append(new_entry)
         hooks_section[event_name] = cleaned
+    if tool == "trae":
+        updated.setdefault("version", 1)
     updated["hooks"] = hooks_section
 else:
     for event_name in list(hooks_section.keys()):

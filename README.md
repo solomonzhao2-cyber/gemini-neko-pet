@@ -10,7 +10,7 @@
 
 ## 她会做什么
 
-**AI 跑完来叫你。** 支持 Claude Code、Codex 和 Antigravity。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
+**AI 跑完来叫你。** 支持 Claude Code、Codex、Antigravity，以及 WorkBuddy、Trae（国内版）、CodeBuddy、Qoder。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
 
 <img src="docs/images/alert.png" width="420" alt="完成提醒气泡">
 
@@ -40,12 +40,14 @@
 
 ## 接上你的 AI 工具
 
-右键点她 → 设置 → 伴侣与 AI，在 Claude Code、Codex 或 Antigravity 旁边点「接入」。Claude Code 和 Codex 会先备份你原来的设置；同一个按钮可以取消。
+右键点她 → 设置 → 伴侣与 AI，在你用的工具旁边点「接入」。除了 Antigravity 不用改设置，其他几家都会先备份你原来的设置；同一个按钮可以取消。没装的工具不会单独列出来。
 
 <img src="docs/images/connect.png" width="440" alt="设置里的接入按钮">
 
 - Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
-- Claude Code 和 Codex 的接入需要苹果的命令行工具，缺的话按钮会带你安装。
+- WorkBuddy、CodeBuddy、Qoder 接完要**完全退出再打开**才生效。
+- Trae 接完要重启，再到它的「设置 → Hooks」里确认新加的配置是启用的。如果那里开了「导入 CLAUDE 中的 Hooks 配置」，Claude Code 和 Trae 只接一个就行，不然会提醒两遍。
+- 除 Antigravity 外，接入都需要苹果的命令行工具，缺的话按钮会带你安装。
 - **卸载 App 前请先取消接入**；开过「开机自动启动」的，也先在设置里关掉。
 
 <details>
@@ -73,7 +75,7 @@
 ## 已知问题
 
 - Intel 版已经打包，但没在真机上试过。
-- Codex 只做过模拟测试，欢迎反馈真实情况。
+- Codex、WorkBuddy、Trae、CodeBuddy、Qoder 只做过模拟测试，没在真的软件里跑过。其中 WorkBuddy 没有公开的官方说明，最没把握。欢迎反馈真实情况。
 - 房间开着时大约占 600 多 MB 内存。
 - 目前只有 Mac 版。想要 Windows 版的话，请在 issue 里说一声。
 
@@ -102,9 +104,9 @@ open dist/GeminiNekoPet.app
 
 - **这是个人做的免费测试版，按现状提供，不保证没有问题。** 在法律允许的范围内，因使用它造成的损失，作者不承担责任。
 - **提醒可能漏掉或出错。** 重要的任务请自己再看一眼，不要只靠她。
-- **接入 AI 工具会修改那个工具的设置文件。** Claude Code 和 Codex 改之前会自动备份，随时可以取消。
+- **接入 AI 工具会修改那个工具的设置文件。** 改之前会自动备份（Antigravity 不改设置文件），随时可以取消。
 - **聊天内容由你选的 AI 生成**，可能不准确，不能当作医疗、法律或投资建议。产生的费用由你和那家公司结算。
-- **非官方作品**，与 Google、Anthropic、OpenAI 都没有关系，也没有得到它们的认可。
+- **非官方作品**，与 Google、Anthropic、OpenAI、腾讯、字节跳动、阿里巴巴都没有关系，也没有得到它们的认可。
 
 ## 许可与致谢
 

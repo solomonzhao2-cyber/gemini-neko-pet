@@ -134,12 +134,16 @@ enum NekoTheme {
             : Color.black.opacity(0.065)
     }
 
-    /// AI 工具的固定识别色：Claude Code 橙、Antigravity 蓝、Codex 紫
+    /// AI 工具的固定识别色：与菜单栏色点（`AgentKind.menuSymbol`）一致
     static func agentColor(for agent: AgentKind) -> Color {
         switch agent {
         case .claudeCode: return Color(red: 0.93, green: 0.49, blue: 0.27)
         case .antigravity: return Color(red: 0.22, green: 0.53, blue: 0.98)
         case .codex: return Color(red: 0.58, green: 0.36, blue: 0.95)
+        case .workBuddy: return Color(red: 0.10, green: 0.64, blue: 0.40)
+        case .trae: return Color(red: 0.89, green: 0.26, blue: 0.30)
+        case .codeBuddy: return Color(red: 0.78, green: 0.58, blue: 0.08)
+        case .qoder: return Color(red: 0.57, green: 0.39, blue: 0.27)
         }
     }
 
