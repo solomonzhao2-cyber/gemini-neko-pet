@@ -1,0 +1,45 @@
+# Gemini Neko Pet (双子猫娘)
+
+[简体中文](README.md) | English
+
+A catgirl who lives on your Mac desktop and calls you when your AI coding agent is done.
+
+![On the living room sofa](docs/images/liv_sofa.jpg)
+
+> **This is a test release, and the app's interface is in Chinese only for now.** If you'd like an English version, please [open an issue](../../issues/new/choose).
+
+## What she does
+
+- **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code, Codex and Antigravity. Click the bubble to go back to that conversation or window.
+- **Has her own 3D living room and bedroom.** She sits at her desk while your agent works, plays games, and changes into pajamas to sleep.
+- **Keeps you company.** Toys, snacks, a Pomodoro timer and a to-do list.
+- **Can chat (optional)** with your own API key: Gemini, DeepSeek, OpenAI or a local model. The key stays on your Mac.
+
+No charge, no ads, no account. Agent events stay on your Mac. Chat messages go only to the AI provider you choose.
+
+## Install
+
+Requires macOS 14 or later.
+
+1. Download the `mac.zip` file from [Releases](../../releases), unzip it, and drag the app into Applications.
+2. Open it. macOS will say Apple could not verify it, because the app is not notarized. Click **Done** (or **Cancel**), not **Move to Trash**.
+3. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**. You only need to do this once per version.
+4. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect), then restart any open agent sessions. In Codex, also run `/hooks` and trust the new entries.
+
+Before deleting the app, disconnect your agents with the same button.
+
+Known limits: the Intel build and real Codex sessions are untested, and the 3D room uses a little over 600 MB of memory.
+
+## Disclaimer
+
+- This is a free personal project, provided as is, without warranty. To the extent permitted by law, the author is not liable for any loss caused by using it.
+- Alerts can be missed or wrong. Check important tasks yourself.
+- Connecting an agent changes its settings. For Claude Code and Codex, the settings file is backed up first.
+- Chat replies are AI-generated and may be inaccurate. Any API costs are between you and the provider.
+- This is unofficial fan work. It is not affiliated with or endorsed by Google, Anthropic or OpenAI. "Gemini" is a trademark of Google LLC.
+
+## License and credits
+
+- **Code:** [MIT](LICENSE).
+- **Character model, illustrations and screenshots:** [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so the packaged app may not be used commercially. Character design by [ZipZipPipe](https://space.bilibili.com/4168597); rig and face by [iswhater](https://github.com/iswhater/gemini-neko-live2d).
+- The body mesh, 2D illustrations and window scenery were made with AI, and much of the code was written with AI. Full credits are in [CREDITS](assets/CREDITS.txt).

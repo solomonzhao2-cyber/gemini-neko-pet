@@ -1,5 +1,7 @@
 # 双子猫娘
 
+简体中文 | [English](README.en.md)
+
 住在 Mac 桌面上的猫娘。AI 写完代码，她会来叫你。
 
 ![在客厅沙发上](docs/images/liv_sofa.jpg)
@@ -34,11 +36,11 @@
 2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」（有的系统上叫「取消」，总之别点「移到废纸篓」），再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
 3. 右键点她，打开功能面板。
 
-不放心的话，代码都在这里，可以自己编译（见下文）。
+**第一次装、或者哪里卡住了，看[使用手册](docs/guide/MANUAL.md)**，里面有一步步的安装说明和常见问题。不放心的话，代码都在这里，可以自己编译（见下文）。
 
 ## 接上你的 AI 工具
 
-右键点她 → 设置 → 伴侣与 AI，在 Claude Code、Codex 或 Antigravity 旁边点「接入」。会先备份你原来的设置，同一个按钮可以取消。
+右键点她 → 设置 → 伴侣与 AI，在 Claude Code、Codex 或 Antigravity 旁边点「接入」。Claude Code 和 Codex 会先备份你原来的设置；同一个按钮可以取消。
 
 <img src="docs/images/connect.png" width="440" alt="设置里的接入按钮">
 
@@ -96,12 +98,20 @@ open dist/GeminiNekoPet.app
 | `plugin/`、`scripts/install_*` | 与 AI 工具的接入 |
 | `scripts/` | 编译、检查和打包 |
 
+## 免责声明
+
+- **这是个人做的免费测试版，按现状提供，不保证没有问题。** 在法律允许的范围内，因使用它造成的损失，作者不承担责任。
+- **提醒可能漏掉或出错。** 重要的任务请自己再看一眼，不要只靠她。
+- **接入 AI 工具会修改那个工具的设置文件。** Claude Code 和 Codex 改之前会自动备份，随时可以取消。
+- **聊天内容由你选的 AI 生成**，可能不准确，不能当作医疗、法律或投资建议。产生的费用由你和那家公司结算。
+- **非官方作品**，与 Google、Anthropic、OpenAI 都没有关系，也没有得到它们的认可。
+
 ## 许可与致谢
 
 **免费的非官方同人作品，与 Google 没有任何关系。**「Gemini」是 Google LLC 的商标。
 
 - **代码**：[MIT](LICENSE)。
-- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 ZipZipPipe，骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)。安装包里含这些素材，所以**整个安装包也不能商用**。
+- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)。安装包里含这些素材，所以**整个安装包也不能商用**。
 - 身体网格、2D 立绘和窗景由 AI 生成；代码也大量借助 AI 编写。
 - 动作与开源组件的完整署名见 [CREDITS](assets/CREDITS.txt)。
 

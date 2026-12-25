@@ -219,6 +219,8 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
 
     /// 卸载 WebView 彻底释放 WebKit 渲染进程与 GL 上下文内存
     func unload() {
+        roomRevealWorkItem?.cancel()
+        roomRevealWorkItem = nil
         cancelLoadTimeout()
         pendingTarget = nil
         activeTarget = nil
@@ -479,7 +481,11 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         let startedAt = Date()
         roomRevealWorkItem?.cancel()
         var note = "等待超时，直接显示"
+        var revealed = false
         let item = DispatchWorkItem { [weak self] in
+            // 超时先放行、结果后到时，只算第一次，不然会把用户刚切的镜头重置掉
+            guard !revealed else { return }
+            revealed = true
             // 等的时候可能已经换了模型或停掉了引擎，过期的结果不算
             guard let self, self.isEngineActive, case let .vrm(current, _, _, _) = self.activeTarget,
                   current.relativePath == model.relativePath else { return }
