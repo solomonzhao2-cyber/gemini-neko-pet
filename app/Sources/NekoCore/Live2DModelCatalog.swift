@@ -1,19 +1,19 @@
 import Foundation
 
-/// 渲染模式选项（精简聚焦两大主力引擎 + 外部 Live2D 兼容；向后兼容老配置中的 "evolution"）
+/// 渲染模式选项（Live2D 已取消，老配置里的 "evolution"、"auto" 自动换成还在的模式）
 public enum RenderMode: String, Codable, Sendable, Equatable, CaseIterable {
     /// 3D VRM 引擎（Three.js + @pixiv/three-vrm + VRMA 动捕，支持三阶成长与三档节能）
     case vrm
-    /// 2D 精灵动画（三阶 45 帧原生精灵 + 弹簧物理 + 真实口型，超省内存）
+    /// 动画版：每个角色一套 Q 版循环小动画
     case sprite
-    /// 外部 Live2D 优先：检测到本地 Live2D 模型与对应运行时则启用 Live2D，缺失时回退 2D 精灵
-    case auto
+    /// 简洁模式：平时静止的 Q 版图，只管提醒，最省电
+    case lite
 
     public var displayName: String {
         switch self {
         case .vrm: return "形象模式：3D VRM 模型（Three.js）"
-        case .sprite: return "形象模式：2D 精灵动画（专属猫娘 · 超省内存）"
-        case .auto: return "形象模式：外部 Live2D 模型"
+        case .sprite: return "形象模式：动画版（Q 版动画 · 省电）"
+        case .lite: return "形象模式：简洁模式（只管提醒 · 最省电）"
         }
     }
 
@@ -23,6 +23,11 @@ public enum RenderMode: String, Codable, Sendable, Equatable, CaseIterable {
         if raw == "evolution" {
             // 向后兼容历史配置：已废弃的 2D 网格微动自动平滑迁移至 2D 精灵动画
             self = .sprite
+            return
+        }
+        if raw == "auto" {
+            // Live2D 已取消，用过它的人换到 3D
+            self = .vrm
             return
         }
         guard let parsed = RenderMode(rawValue: raw) else {

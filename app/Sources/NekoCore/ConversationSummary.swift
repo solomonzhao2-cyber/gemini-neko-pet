@@ -121,11 +121,17 @@ extension PetStateStore {
 
     /// 点了气泡：只消这条气泡所属的对话；不是对话发来的（番茄钟等）只收掉自己。返回所属对话 ID
     public func acknowledgeCurrentBubble(now: Date = Date()) -> String? {
+        // 正在试播气泡时，点气泡只收掉试播，绝不误消下面真正的未读提醒
+        if let preview = previewOverride, preview.expiresAt > now, preview.bubble != nil {
+            previewOverride = nil
+            return nil
+        }
         guard let bubble = currentBubble else { return nil }
         currentBubble = nil
         lastUpdatedAt = now
         if let owner = sessions.first(where: { $0.value.alertBubbleID == bubble.id })?.key {
             acknowledgeConversation(owner, now: now)
+            raiseHeldBubble(now: now)
             return owner
         }
         if bubble.isAlert { systemUnreadAlerts = 0 }

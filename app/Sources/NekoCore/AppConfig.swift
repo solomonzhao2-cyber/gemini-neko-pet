@@ -79,6 +79,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var alertBubbleDisplaySeconds: TimeInterval
     /// 长任务（满 60 秒）结束的气泡停留时长（秒）：人多半不在屏幕前，留到点掉为止，半小时兜底收起
     public var longTaskAlertDisplaySeconds: TimeInterval
+    /// 完成提醒里带上 AI 最后说的那句话（只在本机提炼）
+    public var replyDigestEnabled: Bool
+    /// 不到这么久就跑完的小活只冒气泡，不出声
+    public var quickTaskSeconds: TimeInterval
+    /// 键鼠停了这么久算离开，回来时汇总这段时间的提醒
+    public var awaySeconds: TimeInterval
     /// 回到来源软件后，提醒至少露面这么久才自动消掉
     public var seenAlertMinimumSeconds: TimeInterval
     /// 没有未读时，隔多久读一次来源软件里的对话标题
@@ -103,7 +109,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var alertSoundPath: String
     /// 摸头轻柔提示音路径
     public var headpatSoundPath: String
-    /// 形象渲染模式（默认 sprite：2D 精灵动画超省内存；支持 vrm 3D 模型与 auto 外部 Live2D 兼容）
+    /// 形象渲染模式（默认 sprite：2D 精灵动画超省内存；支持 vrm 3D 模型）
     public var renderMode: RenderMode
     /// 当前选中的本地 Live2D 模型相对路径（nil 表示自动选用首个可运行模型）
     public var selectedLive2DModel: String?
@@ -112,7 +118,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// 3D VRM Q 版头骨缩放验证开关（将 head 骨骼等比放大测试 Q 版比例与 SpringBone 表现）
     public var vrmChibiHeadScaleEnabled: Bool
     /// 3D VRM 程序化 Gemini 四角星发饰挂件预览开关
-    public var vrmShowStarClip: Bool
     /// 3D VRM 渲染质量与功耗档位（默认 balanced 降显存降功耗）
     public var vrmQualityMode: VRMQualityMode
     /// 3D VRM 影棚配置（自由旋转灯、镜头打光预设与 360° 视角）
@@ -229,6 +234,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         bubbleDisplaySeconds: TimeInterval = 5.5,
         alertBubbleDisplaySeconds: TimeInterval = 10.0,
         longTaskAlertDisplaySeconds: TimeInterval = 1800.0,
+        replyDigestEnabled: Bool = true,
+        quickTaskSeconds: TimeInterval = 10.0,
+        awaySeconds: TimeInterval = 180.0,
         seenAlertMinimumSeconds: TimeInterval = 4.0,
         conversationTitleRefreshSeconds: TimeInterval = 10.0,
         backgroundWaitAlertSeconds: TimeInterval = 180.0,
@@ -245,7 +253,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         selectedLive2DModel: String? = nil,
         selectedVRMModel: String? = nil,
         vrmChibiHeadScaleEnabled: Bool = false,
-        vrmShowStarClip: Bool = true,
         vrmQualityMode: VRMQualityMode = .balanced,
         vrmStudio: VRMStudioConfig = .default,
         growthSelection: PetGrowthSelection = .auto,
@@ -306,6 +313,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.bubbleDisplaySeconds = bubbleDisplaySeconds
         self.alertBubbleDisplaySeconds = alertBubbleDisplaySeconds
         self.longTaskAlertDisplaySeconds = longTaskAlertDisplaySeconds
+        self.replyDigestEnabled = replyDigestEnabled
+        self.quickTaskSeconds = quickTaskSeconds
+        self.awaySeconds = awaySeconds
         self.seenAlertMinimumSeconds = seenAlertMinimumSeconds
         self.conversationTitleRefreshSeconds = conversationTitleRefreshSeconds
         self.backgroundWaitAlertSeconds = backgroundWaitAlertSeconds
@@ -322,7 +332,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.selectedLive2DModel = selectedLive2DModel
         self.selectedVRMModel = selectedVRMModel
         self.vrmChibiHeadScaleEnabled = vrmChibiHeadScaleEnabled
-        self.vrmShowStarClip = vrmShowStarClip
         self.vrmQualityMode = vrmQualityMode
         self.vrmStudio = vrmStudio
         self.growthSelection = growthSelection
@@ -411,6 +420,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.bubbleDisplaySeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .bubbleDisplaySeconds) ?? d.bubbleDisplaySeconds
         self.alertBubbleDisplaySeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .alertBubbleDisplaySeconds) ?? d.alertBubbleDisplaySeconds
         self.longTaskAlertDisplaySeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .longTaskAlertDisplaySeconds) ?? d.longTaskAlertDisplaySeconds
+        self.replyDigestEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .replyDigestEnabled)) ?? d.replyDigestEnabled
+        self.quickTaskSeconds = (try? c.decodeIfPresent(TimeInterval.self, forKey: .quickTaskSeconds)) ?? d.quickTaskSeconds
+        self.awaySeconds = (try? c.decodeIfPresent(TimeInterval.self, forKey: .awaySeconds)) ?? d.awaySeconds
         self.seenAlertMinimumSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .seenAlertMinimumSeconds) ?? d.seenAlertMinimumSeconds
         self.conversationTitleRefreshSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .conversationTitleRefreshSeconds) ?? d.conversationTitleRefreshSeconds
         self.backgroundWaitAlertSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .backgroundWaitAlertSeconds) ?? d.backgroundWaitAlertSeconds
@@ -429,7 +441,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.selectedLive2DModel = try c.decodeIfPresent(String.self, forKey: .selectedLive2DModel)
         self.selectedVRMModel = try c.decodeIfPresent(String.self, forKey: .selectedVRMModel)
         self.vrmChibiHeadScaleEnabled = try c.decodeIfPresent(Bool.self, forKey: .vrmChibiHeadScaleEnabled) ?? d.vrmChibiHeadScaleEnabled
-        self.vrmShowStarClip = try c.decodeIfPresent(Bool.self, forKey: .vrmShowStarClip) ?? d.vrmShowStarClip
         self.vrmQualityMode = (try? c.decodeIfPresent(VRMQualityMode.self, forKey: .vrmQualityMode)) ?? d.vrmQualityMode
         self.vrmStudio = (try? c.decodeIfPresent(VRMStudioConfig.self, forKey: .vrmStudio)) ?? d.vrmStudio
         self.growthSelection = (try? c.decodeIfPresent(PetGrowthSelection.self, forKey: .growthSelection)) ?? d.growthSelection
@@ -497,6 +508,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
 
     public func shouldPlaySound(for cue: SoundCue) -> Bool {
         soundMode.allows(cue: cue)
+    }
+
+    /// 几秒就跑完的小活：不出声。0 表示不知道跑了多久，照常响
+    public func isQuickTask(seconds: TimeInterval) -> Bool {
+        seconds > 0 && seconds < quickTaskSeconds
     }
 
     /// 判断某工具是否可能触发用户审批（排除只读/子智能体/异步状态更新等工具以防误报）

@@ -199,9 +199,7 @@ enum NekoTheme {
             return CGPoint(x: width * 0.28, y: -height * 0.34)
         case (.vrm, .mature):
             return CGPoint(x: width * 0.26, y: -height * 0.38)
-        case (.auto, _):
-            return CGPoint(x: width * 0.30, y: -height * 0.35)
-        case (.sprite, .kitten):
+        case (.sprite, .kitten), (.lite, _):
             return CGPoint(x: width * 0.28, y: -height * 0.31)
         case (.sprite, .maiden):
             return CGPoint(x: width * 0.29, y: -height * 0.34)
@@ -221,22 +219,15 @@ enum NekoTheme {
             return height * 0.455
         case (.vrm, .kitten):
             return height * 0.432
+        case (.lite, _):
+            return height * 0.5 - 14.0
         default:
             return height * 0.445
         }
     }
 
-    /// 头像徽章按三阶身高比例校准脸部裁切（避免 Q 版偏低或星辰形态切头饰）
-    static func avatarCropConfig(for stage: PetGrowthStage) -> (scale: CGFloat, yOffsetRatio: CGFloat) {
-        switch stage {
-        case .kitten:
-            return (scale: 1.46, yOffsetRatio: 0.04)
-        case .maiden:
-            return (scale: 1.62, yOffsetRatio: 0.06)
-        case .mature:
-            return (scale: 1.78, yOffsetRatio: 0.05)
-        }
-    }
+    /// 头像用的都是 Q 版图，按大头比例裁到脸
+    static let avatarCrop: (scale: CGFloat, yOffsetRatio: CGFloat) = (scale: 1.46, yOffsetRatio: 0.04)
 }
 
 /// 零 @State 的按压微反馈按钮样式（兼容非激活 NSPanel 与常规窗口，遵循系统 Reduce Motion）
@@ -253,17 +244,16 @@ struct NekoPressButtonStyle: ButtonStyle {
     }
 }
 
-/// 猫娘头像徽章（按三阶形态精准聚焦全身立绘顶部脸部；无图时优雅回退 SF Symbol，绝不空白）
+/// 猫娘头像徽章（聚焦 Q 版图的脸；无图时优雅回退 SF Symbol，绝不空白）
 struct NekoAvatarBadge: View {
     let image: NSImage?
-    var stage: PetGrowthStage = .kitten
     var size: CGFloat = 34
     var cornerRadius: CGFloat = 10
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let crop = NekoTheme.avatarCropConfig(for: stage)
+        let crop = NekoTheme.avatarCrop
         ZStack {
             LinearGradient(
                 colors: [

@@ -20,9 +20,13 @@
 |---|---|---|
 | ![书桌](docs/images/liv_desk.jpg) | ![电竞桌](docs/images/bed_game.jpg) | ![睡觉](docs/images/bed_sleep.jpg) |
 
+**三个角色，三种样子。** Gemini 娘活泼，Claude 娘沉稳，GPT 娘安静，说话口吻各不一样。每个人都能选 3D、Q 版动画或简洁模式，在「设置 → 外观与模型」里换。
+
 **能陪你玩。** 右键点她就能逗猫、让她休息、去别的房间；点「更多」还有小鱼干、毛线球、番茄钟和待办。也可以走出房间，直接待在桌面上或坐在窗口边。
 
 <img src="docs/images/panel.png" width="560" alt="右键面板">
+
+**也可以很安静。** 嫌 3D 占地方、费电，就开「简洁模式」：桌面上只留一张 Q 版小图，平时不动，有消息才蹦一下叫你，待机几乎不占 CPU。
 
 **能聊天（可选）。** 用你自己的 AI 密钥，支持 Gemini、DeepSeek、OpenAI 和本地模型。密钥只存在你电脑上。
 
@@ -44,7 +48,7 @@
 
 <img src="docs/images/connect.png" width="440" alt="设置里的接入按钮">
 
-- Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
+- Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任（升级或改过配置后也要重新信任一次）。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
 - WorkBuddy、CodeBuddy、Qoder 接完要**完全退出再打开**才生效。
 - Trae 接完要重启，再到它的「设置 → Hooks」里确认新加的配置是启用的。如果那里开了「导入 CLAUDE 中的 Hooks 配置」，Claude Code 和 Trae 只接一个就行，不然会提醒两遍。
 - 除 Antigravity 外，接入都需要苹果的命令行工具，缺的话按钮会带你安装。
@@ -110,10 +114,10 @@ open dist/GeminiNekoPet.app
 
 ## 许可与致谢
 
-**免费的非官方同人作品，与 Google 没有任何关系。**「Gemini」是 Google LLC 的商标。
+**免费的非官方同人作品，与 Google、Anthropic、OpenAI 没有任何关系。**「Gemini」是 Google LLC 的商标，「Claude」是 Anthropic 的商标，「GPT」是 OpenAI 的商标。
 
 - **代码**：[MIT](LICENSE)。
-- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)。安装包里含这些素材，所以**整个安装包也不能商用**。
+- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，Gemini 娘骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)，GPT 娘 3D 模型改自 [nanf4679-NAV 的白龙娘](https://github.com/nanf4679-NAV/bailong-3d)（CC BY 4.0）。安装包里含这些素材，所以**整个安装包也不能商用**。
 - 身体网格、2D 立绘和窗景由 AI 生成；代码也大量借助 AI 编写。
 - 动作与开源组件的完整署名见 [CREDITS](assets/CREDITS.txt)。
 

@@ -87,20 +87,12 @@ struct QuickActionPanelView: View {
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             tile("chat", "bubble.left.and.bubble.right.fill", "聊一句", "随便说说", action: callbacks.onOpenQuickChat)
-            if viewModel.activeToyMode == .none {
-                tile("toy", "wand.and.stars", "逗猫棒", "追光互动", action: callbacks.onToggleLaserToy)
+            if viewModel.animatesChibi {
+                tile("visit_room", "sofa.fill", "去客厅", "看 3D 的她") { callbacks.onGoToPlace(.livingRoom) }
+            } else if isLite {
+                tile("lite", "cube.transparent", "退出简洁", "变回会动的她", action: callbacks.onToggleLiteMode)
             } else {
-                tile("toy", "wand.and.stars", "收起玩具", "正在玩", highlighted: true,
-                     action: viewModel.activeToyMode == .yarnBall ? callbacks.onToggleYarnToy : callbacks.onToggleLaserToy)
-            }
-            tile("rest", isResting ? "figure.stand" : "sofa.fill", isResting ? "起来" : "休息一下",
-                 isResting ? "正在休息" : "坐沙发上歇会儿", highlighted: isResting, action: toggleRest)
-            if viewModel.renderMode == .vrm {
-                tile("close_up", viewModel.isCloseUp ? "minus.magnifyingglass" : "plus.magnifyingglass",
-                     viewModel.isCloseUp ? "看全身" : "看脸", viewModel.isCloseUp ? "镜头拉回去" : "凑近看表情",
-                     highlighted: viewModel.isCloseUp, action: callbacks.onToggleCloseUp)
-            } else {
-                tile("stretch_main", "sparkles", "伸懒腰", "活动一下", action: callbacks.onTriggerStretch)
+                playTiles
             }
         }
 
@@ -116,10 +108,10 @@ struct QuickActionPanelView: View {
         let bedroomUnlocked = PetRoomDirector.isBedroomUnlocked(intimacy: viewModel.snapshot.care.intimacy)
         HStack(spacing: 6) {
             pill("place_living", "sofa.fill", "客厅", highlighted: inRoom && viewModel.roomScene == .livingRoom,
-                 help: "带猫娘去客厅") { callbacks.onGoToPlace(.livingRoom) }
+                 help: "带她去客厅") { callbacks.onGoToPlace(.livingRoom) }
             pill("place_bedroom", bedroomUnlocked ? "bed.double.fill" : "lock.fill", "卧室",
                  highlighted: inRoom && viewModel.roomScene == .bedroom,
-                 help: bedroomUnlocked ? "带猫娘去卧室" : "好感度满 \(PetRoomDirector.bedroomUnlockIntimacy) 点解锁") { callbacks.onGoToPlace(.bedroom) }
+                 help: bedroomUnlocked ? "带她去卧室" : "好感度满 \(PetRoomDirector.bedroomUnlockIntimacy) 点解锁") { callbacks.onGoToPlace(.bedroom) }
             pill("place_desktop", "macwindow", "桌面", highlighted: !inRoom,
                  help: "回到桌面，变回透明桌宠") { callbacks.onGoToPlace(nil) }
         }
@@ -129,6 +121,28 @@ struct QuickActionPanelView: View {
             pill("alerts", "bell.fill", "提醒记录", highlighted: viewModel.snapshot.hasUnreadAlert,
                  help: "看最近的提醒") { onTurnPage(.alerts) }
             pill("settings", "gearshape.fill", "设置", help: "打开偏好设置", action: callbacks.onOpenSettings)
+        }
+    }
+
+    /// Q 版动画也按简洁模式收起玩具和换姿势
+    private var isLite: Bool { viewModel.renderMode == .lite }
+    private var isLiteChosen: Bool { isLite && !viewModel.animatesChibi }
+
+    @ViewBuilder private var playTiles: some View {
+        if viewModel.activeToyMode == .none {
+            tile("toy", "wand.and.stars", "逗猫棒", "追光互动", action: callbacks.onToggleLaserToy)
+        } else {
+            tile("toy", "wand.and.stars", "收起玩具", "正在玩", highlighted: true,
+                 action: viewModel.activeToyMode == .yarnBall ? callbacks.onToggleYarnToy : callbacks.onToggleLaserToy)
+        }
+        tile("rest", isResting ? "figure.stand" : "sofa.fill", isResting ? "起来" : "休息一下",
+             isResting ? "正在休息" : "坐沙发上歇会儿", highlighted: isResting, action: toggleRest)
+        if viewModel.renderMode == .vrm {
+            tile("close_up", viewModel.isCloseUp ? "minus.magnifyingglass" : "plus.magnifyingglass",
+                 viewModel.isCloseUp ? "看全身" : "看脸", viewModel.isCloseUp ? "镜头拉回去" : "凑近看表情",
+                 highlighted: viewModel.isCloseUp, action: callbacks.onToggleCloseUp)
+        } else {
+            tile("stretch_main", "sparkles", "伸懒腰", "活动一下", action: callbacks.onTriggerStretch)
         }
     }
 
@@ -145,14 +159,37 @@ struct QuickActionPanelView: View {
         }
         .padding(.horizontal, 2)
 
+        if isLite {
+            section("零食") { feedPill }
+        } else {
+            playSections
+        }
+
+        section("小工具") {
+            pill("pomo", viewModel.snapshot.pomodoro.phase == .paused ? "play.fill" : (viewModel.snapshot.pomodoro.isActive ? "pause.fill" : "timer"),
+                 pomodoroTitle, highlighted: viewModel.snapshot.pomodoro.isActive,
+                 help: viewModel.snapshot.pomodoro.badgeText ?? "专注 \(viewModel.pomodoroFocusMinutes) 分钟",
+                 action: callbacks.onTogglePomodoro)
+            pill("todo", "checklist", viewModel.pendingTodoCount > 0 ? "待办 \(viewModel.pendingTodoCount)" : "待办",
+                 help: "打开今日待办清单", action: callbacks.onOpenTodo)
+            pill("lite_more", "leaf.fill", isLiteChosen ? "退出简洁" : "简洁模式", highlighted: isLiteChosen,
+                 help: isLiteChosen ? "变回会动的她" : "只留一张小图管提醒，最省电", action: callbacks.onToggleLiteMode)
+        }
+    }
+
+    private var feedPill: some View {
+        pill("feed", "fish.fill", "小鱼干", help: canAffordDriedFish ? "花 10 星尘币喂一条" : "星尘币不足",
+             action: callbacks.onFeedDefaultSnack)
+            .opacity(canAffordDriedFish ? 1.0 : 0.5)
+    }
+
+    @ViewBuilder private var playSections: some View {
         section("玩具和零食") {
             pill("laser", "wand.and.stars", viewModel.activeToyMode == .laserPointer ? "收起" : "逗猫棒",
                  highlighted: viewModel.activeToyMode == .laserPointer, help: "追光互动", action: callbacks.onToggleLaserToy)
             pill("yarn", "tennisball.fill", viewModel.activeToyMode == .yarnBall ? "收起" : "毛线球",
                  highlighted: viewModel.activeToyMode == .yarnBall, help: "弹跳抛接", action: callbacks.onToggleYarnToy)
-            pill("feed", "fish.fill", "小鱼干", help: canAffordDriedFish ? "花 10 星尘币喂一条" : "星尘币不足",
-                 action: callbacks.onFeedDefaultSnack)
-                .opacity(canAffordDriedFish ? 1.0 : 0.5)
+            feedPill
         }
 
         section("换个姿势") {
@@ -164,15 +201,6 @@ struct QuickActionPanelView: View {
             pill("stretch", "sparkles", "懒腰", help: "伸个大懒腰", action: callbacks.onTriggerStretch)
             seatPill(.crescentMoon, "moon.stars.fill", "弦月", "坐在发光的月亮上")
             seatPill(.starSwing, "sparkle", "秋千", "坐在星月秋千上轻荡")
-        }
-
-        section("小工具") {
-            pill("pomo", viewModel.snapshot.pomodoro.phase == .paused ? "play.fill" : (viewModel.snapshot.pomodoro.isActive ? "pause.fill" : "timer"),
-                 pomodoroTitle, highlighted: viewModel.snapshot.pomodoro.isActive,
-                 help: viewModel.snapshot.pomodoro.badgeText ?? "专注 \(viewModel.pomodoroFocusMinutes) 分钟",
-                 action: callbacks.onTogglePomodoro)
-            pill("todo", "checklist", viewModel.pendingTodoCount > 0 ? "待办 \(viewModel.pendingTodoCount)" : "待办",
-                 help: "打开今日待办清单", action: callbacks.onOpenTodo)
         }
     }
 

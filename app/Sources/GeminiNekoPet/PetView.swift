@@ -10,6 +10,8 @@ final class PetViewModel {
     var snapshot: PetSnapshot
     var soundMode: SoundMode
     var renderMode: RenderMode
+    /// 动画版播 Q 版动画（此时 renderMode 是 .lite）
+    var animatesChibi: Bool = false
     var displayMode: PetDisplayMode = .cozyRoom
     var roomWindowSizePreset: RoomWindowSizePreset = .standard
     var roomReadingDodgeEnabled: Bool = false
@@ -49,7 +51,7 @@ final class PetViewModel {
     }
 
     var currentStage: PetGrowthStage {
-        snapshot.growth.effectiveStage
+        renderMode == .lite ? .kitten : snapshot.growth.effectiveStage
     }
 
     var currentSprite: NSImage? {
@@ -181,12 +183,17 @@ struct PetRendererView: View {
                                 ? Color.black.opacity(0.18)
                                 : accentColor.opacity(viewModel.snapshot.hasUnreadAlert ? 0.34 : 0.24)
                         )
-                        .frame(width: w * (rs.isSleepy ? 0.48 : 0.44) * rs.scaleX, height: 15)
-                        .blur(radius: 7)
-                        .offset(y: h * 0.425)
+                        .frame(width: w * (rs.isSleepy ? 0.48 : 0.44) * rs.scaleX, height: viewModel.renderMode == .lite ? 9 : 15)
+                        .blur(radius: viewModel.renderMode == .lite ? 4 : 7)
+                        .offset(y: h * (viewModel.renderMode == .lite ? 0.41 : 0.425))
                 }
 
-                if let sprite = viewModel.currentSprite {
+                if viewModel.animatesChibi, !reduceMotion, let clip = viewModel.spritePack.clip(for: rs.pose) {
+                    ChibiAnimationView(url: clip)
+                        .frame(width: w * 0.90, height: h * 0.90)
+                        .scaleEffect(x: rs.scaleX, y: rs.scaleY, anchor: anchor)
+                        .offset(x: rs.offsetX, y: rs.offsetY - 2)
+                } else if let sprite = viewModel.currentSprite {
                     // 走路帧 walk_1/walk_2 源图朝右，因此向左走时水平镜像；常规立绘亦随 facingScaleX 平滑转身
                     let effectiveScaleX = rs.scaleX * rs.facingScaleX
                     Image(nsImage: sprite)
@@ -205,12 +212,12 @@ struct PetRendererView: View {
                 }
 
                 // 敲代码态轻量星芒微粒（在全息键盘周围缓缓浮升，遵循 Reduce Motion）
-                if mood == .coding && !reduceMotion {
+                if mood == .coding && !reduceMotion && viewModel.renderMode != .lite {
                     CodingSparklesOverlay(time: t, width: w, height: h)
                 }
 
                 // 打盹态慢飘 Zzz 气泡彩蛋
-                if rs.isSleepy && !reduceMotion {
+                if rs.isSleepy && !reduceMotion && !viewModel.animatesChibi {
                     SleepyZzzOverlay(time: t, width: w, height: h)
                 }
             }
@@ -280,7 +287,7 @@ struct PetRendererView: View {
 
             if viewModel.snapshot.hasUnreadAlert {
                 let badgePos = viewModel.unreadBadgeOffset(width: w, height: h)
-                let pulseActive = !reduceMotion
+                let pulseActive = !reduceMotion && viewModel.renderMode != .lite
                     && (viewModel.lastAlertPulseAt.map { now.timeIntervalSince($0) <= 8.0 } ?? false)
                 UnreadBadgeView(
                     count: viewModel.snapshot.unreadCount,
@@ -313,6 +320,10 @@ struct PetRendererView: View {
     }
 
     private var statusPillText: String? {
+        if viewModel.renderMode == .lite,
+           viewModel.snapshot.previewNeedsYou || viewModel.snapshot.conversations.contains(where: { $0.phase == .needsYou }) {
+            return "等你确认"
+        }
         if let pomo = viewModel.snapshot.pomodoro.badgeText {
             return mood == .idle ? pomo : "\(pomo) · \(mood.displayName)"
         }

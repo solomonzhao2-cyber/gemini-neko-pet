@@ -68,6 +68,38 @@ const IDLE_VARIETY_CLIPS = [
 // 运动状态到 CC0-1.0 VRMA 动作的映射配置
 // WHY-NOT: Jog_Fwd_Loop.vrma 原始 hips.y 每步上下弹跳高达 24.5cm，视觉像“一蹦一蹦”极其诡异；
 // 快走/追逐统一复用平稳优雅的 Walk_Loop.vrma 提速版，保证脚踏实地不弹跳。
+// Walk_Loop 原动作含胸约 19 度、低头、架着胳膊，像壮汉赶路。加载时改成挺胸抬头、手臂自然垂在身侧。
+// pitch 是绕左右轴补的角度（度，负为后仰），keep 是保留多少原动作，drop 是大臂再往下收多少度
+const WALK_POSTURE = {
+  chest: { pitch: -4.5 },
+  upperChest: { pitch: -13.5, keep: 0.8 },
+  neck: { pitch: 9.5 },
+  head: { pitch: -7.0 },
+  leftUpperArm: { drop: -7 },
+  rightUpperArm: { drop: 7 },
+  leftLowerArm: { keep: 0.5 },
+  rightLowerArm: { keep: 0.5 }
+};
+
+function softenWalkTrack(boneName, source, metaVer) {
+  const fix = WALK_POSTURE[boneName];
+  if (!fix) return source;
+  const track = source.clone(); // 原轨道可能和缓存共用，不能就地改
+  const flip = metaVer === '0' ? -1 : 1; // VRM 0.x 骨架前后相反
+  const rad = Math.PI / 180;
+  const pitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (fix.pitch || 0) * rad * flip);
+  const drop = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (fix.drop || 0) * rad * flip);
+  // 先扶正再收幅度：keep 只收左右摆动，不会把补好的角度又抹掉
+  const q = new THREE.Quaternion();
+  const rest = new THREE.Quaternion();
+  for (let i = 0; i < track.values.length; i += 4) {
+    q.fromArray(track.values, i).multiply(pitch).premultiply(drop);
+    if (fix.keep !== undefined) q.slerp(rest, 1 - fix.keep);
+    q.toArray(track.values, i);
+  }
+  return track;
+}
+
 const LOCOMOTION_MAP = {
   idle: { file: 'idle_loop.vrma', fadeSec: 0.34, loopOnce: false, baseTimeScale: 1.0, scaleBySpeed: false },
   walk: { file: 'Walk_Loop.vrma', fadeSec: 0.22, loopOnce: false, baseTimeScale: 1.05, scaleBySpeed: true },
@@ -81,6 +113,8 @@ const LOCOMOTION_MAP = {
   sitIdle: { file: 'Sitting_Idle_Loop.vrma', fadeSec: 0.28, loopOnce: false, baseTimeScale: 0.92, scaleBySpeed: false },
   sitExit: { file: 'idle_loop.vrma', fadeSec: 0.22, loopOnce: false, baseTimeScale: 1.0, scaleBySpeed: false }
 };
+
+const MOVING_CLIPS = new Set(['walk', 'jog', 'crouch', 'crouchWalk'].map((k) => LOCOMOTION_MAP[k].file));
 
 export function createVRMAController(loader, { onActive }) {
   let boundVrm = null;
@@ -156,7 +190,8 @@ export function createVRMAController(loader, { onActive }) {
       tracks.push(cloned);
       drivenBones.add(boneName);
     }
-    for (const [boneName, track] of humanoidTracks.rotation.entries()) {
+    for (const [boneName, source] of humanoidTracks.rotation.entries()) {
+      const track = filename === 'Walk_Loop.vrma' ? softenWalkTrack(boneName, source, metaVer) : source;
       tracks.push(track);
       drivenBones.add(boneName);
       if (FINGER_BONE_RE.test(boneName)) {
@@ -316,6 +351,10 @@ export function createVRMAController(loader, { onActive }) {
       nextState === 'sitEnter' || nextState === 'sitIdle' || nextState === 'sitExit' ||
       nextState === 'jumpAnticipation' || nextState === 'jumpAscend' || nextState === 'jumpFall' || nextState === 'jumpLand'
     ) {
+      // WHY-NOT: 不能放着走路 / 蹲走动作继续播，程序化姿态只改关节、不改胯部高度，人会整个陷进沙发（蹲走约 34 厘米）
+      if (MOVING_CLIPS.has(activeVrmaKey) && vrmaClipsForModel.has('idle_loop.vrma')) {
+        fadeTo('idle_loop.vrma', 0.35, { loopOnce: false, managedByLocomotion: true }, simTime);
+      }
       return false;
     }
     // 单次演出（庆祝/拍打/点击动作）进行中，静默不抢占 idle 回落；若真正开始移动/起跳/坐姿则立即打断演出

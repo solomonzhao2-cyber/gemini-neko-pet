@@ -20,6 +20,32 @@ struct SpriteRenderState: Sendable, Equatable {
     var codingBeatCount: Int = 0
 }
 
+extension SpriteRenderState {
+    init(lite frame: LitePetDirector.Frame) {
+        self.init()
+        switch frame.pose {
+        case .idle: pose = .idle
+        case .blink: pose = .blink
+        case .working: pose = .coding1
+        case .thinking: pose = .thinking
+        case .celebrating: pose = .celebrating
+        case .apologizing: pose = .apologizing
+        case .waiting: pose = .waiting
+        case .headpat: pose = .headpat
+        case .sleepy: pose = .sleepy
+        case .dragged: pose = .dragged
+        case .special: pose = .special
+        case .special2: pose = .special2
+        case .special3: pose = .special3
+        }
+        offsetY = CGFloat(frame.offsetY)
+        scaleX = CGFloat(frame.scaleX)
+        scaleY = CGFloat(frame.scaleY)
+        anchorAtTop = frame.pose == .dragged
+        isSleepy = frame.pose == .sleepy
+    }
+}
+
 /// 一阶/二阶阻尼弹簧单元（用于 Squash & Stretch、拎起摆锤与转身弹性）
 private struct SpringValue {
     var value: Double

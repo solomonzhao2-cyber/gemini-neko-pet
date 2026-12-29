@@ -421,4 +421,21 @@ struct EcosystemAndAlertsTests {
         #expect(alert.snapshot.unreadCount == 1)
         #expect(store.takeDueDeferredStops(now: t0.addingTimeInterval(2000)).isEmpty)
     }
+
+    @Test("Trae 项目名提取：从 workspace_roots 取首项非空路径，全空时回退 cwd")
+    func traeWorkspaceRootsProjectExtraction() throws {
+        let traePayload = Data(#"""
+        {"hook_event_name":"Stop","session_id":"trae-1","workspace_roots":["","   ","/Users/dev/trae-demo","/Users/dev/other"]}
+        """#.utf8)
+        let ev1 = try PetEvent.decode(from: traePayload)
+        #expect(ev1.agent == .trae)
+        #expect(ev1.project == "trae-demo")
+
+        let fallbackPayload = Data(#"""
+        {"hook_event_name":"Stop","session_id":"trae-2","workspace_roots":[""," / "],"cwd":"/Users/dev/fallback-repo"}
+        """#.utf8)
+        let ev2 = try PetEvent.decode(from: fallbackPayload)
+        #expect(ev2.agent == .trae)
+        #expect(ev2.project == "fallback-repo")
+    }
 }

@@ -97,6 +97,8 @@ public struct ConversationSessionState: Sendable, Equatable {
     /// 最近一次未读提醒的气泡与时间（用于续跑撤回、看过即消）
     public var alertBubbleID: UUID?
     public var alertedAt: Date?
+    /// 在等你拿主意的气泡：被别的气泡盖住后，还要再举起来
+    public var heldBubble: BubbleMessage?
     /// 未读提醒属于哪一种（完成 / 出错 / 在等你）；情绪会自动回落，不能拿它反推
     public var alertPhase: ConversationPhase?
     /// 停下时还挂着后台命令，先不提醒；到点仍没动静才放行
@@ -142,8 +144,8 @@ public struct ConversationSessionState: Sendable, Equatable {
 /// 独立气泡子 Panel 展示数据
 public struct BubbleMessage: Sendable, Equatable, Identifiable {
     public let id: UUID
-    public let title: String
-    public let body: String
+    public internal(set) var title: String
+    public internal(set) var body: String
     public let mood: PetMood
     public let project: String?
     /// 触发该气泡的来源应用（用于点击气泡一键应用级切回 IDE）
@@ -184,8 +186,8 @@ public struct BubbleMessage: Sendable, Equatable, Identifiable {
 /// 关键提醒环形历史条目（最多保留 20 条，供菜单栏「最近提醒」回看与一键切回来源应用）
 public struct AlertHistoryItem: Sendable, Equatable, Identifiable {
     public let id: UUID
-    public let title: String
-    public let body: String
+    public internal(set) var title: String
+    public internal(set) var body: String
     public let mood: PetMood
     public let project: String?
     public let sourceApp: String?
@@ -247,6 +249,8 @@ public struct PetSnapshot: Sendable, Equatable {
     public let unreadAlertIDs: Set<UUID>
     /// 每个对话一行：谁在跑、谁好了、谁在等你
     public let conversations: [ConversationSummary]
+    /// 仅设置页试播「等你确认」时短暂为 true，用于驱动简洁模式等待立绘而不污染真实会话
+    public let previewNeedsYou: Bool
     public let lastUpdatedAt: Date
 
     public var hasUnreadAlert: Bool {
@@ -269,6 +273,7 @@ public struct PetSnapshot: Sendable, Equatable {
         unreadAgents: [AgentKind] = [],
         unreadAlertIDs: Set<UUID> = [],
         conversations: [ConversationSummary] = [],
+        previewNeedsYou: Bool = false,
         lastUpdatedAt: Date
     ) {
         self.mood = mood
@@ -290,6 +295,7 @@ public struct PetSnapshot: Sendable, Equatable {
         self.unreadAgents = unreadAgents
         self.unreadAlertIDs = unreadAlertIDs
         self.conversations = conversations
+        self.previewNeedsYou = previewNeedsYou
         self.lastUpdatedAt = lastUpdatedAt
     }
 }

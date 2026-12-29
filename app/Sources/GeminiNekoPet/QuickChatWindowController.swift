@@ -21,7 +21,6 @@ final class QuickChatViewModel {
     var injectLocalContext: Bool
     var memoryEnabled: Bool
     var avatarImage: NSImage?
-    var avatarStage: PetGrowthStage = .kitten
 
     var isLocalContextActive: Bool {
         QuickChatEndpointPolicy.shouldInjectLocalContext(enabled: injectLocalContext, baseURL: baseURL)
@@ -32,15 +31,13 @@ final class QuickChatViewModel {
         modelName: String,
         injectLocalContext: Bool,
         memoryEnabled: Bool,
-        avatarImage: NSImage? = nil,
-        avatarStage: PetGrowthStage = .kitten
+        avatarImage: NSImage? = nil
     ) {
         self.baseURL = baseURL
         self.modelName = modelName
         self.injectLocalContext = injectLocalContext
         self.memoryEnabled = memoryEnabled
         self.avatarImage = avatarImage
-        self.avatarStage = avatarStage
     }
 }
 
@@ -56,6 +53,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
 
     private let memoryModel: ChatMemoryModel
     private let petTitleProvider: () -> String
+    private var persona: PersonaVoice
     private let contextProvider: () -> QuickChatContextSnapshot?
     /// 参数是要预选的服务商，nil 表示只打开设置
     private let onOpenSettings: (QuickChatProvider?) -> Void
@@ -86,6 +84,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         )
         self.memoryModel = memoryModel
         self.petTitleProvider = petTitleProvider
+        self.persona = config.personaVoice
         self.contextProvider = contextProvider
         self.onOpenSettings = onOpenSettings
         self.onEmotion = onEmotion
@@ -95,7 +94,9 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
 
     var currentPanel: NSPanel? { panel }
 
-    func updateConfig(_ config: AppConfig, avatarImage: NSImage? = nil, avatarStage: PetGrowthStage? = nil) {
+    func updateConfig(_ config: AppConfig, avatarImage: NSImage? = nil) {
+        persona = config.personaVoice
+        panel?.title = "和\(persona.callName)聊一句"
         if viewModel.baseURL != config.quickChatBaseURL {
             viewModel.baseURL = config.quickChatBaseURL
         }
@@ -110,9 +111,6 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         }
         if let avatarImage {
             viewModel.avatarImage = avatarImage
-        }
-        if let avatarStage, viewModel.avatarStage != avatarStage {
-            viewModel.avatarStage = avatarStage
         }
         // 引导开着时，设置里一保存就自动收起
         if viewModel.setupIssue != nil, panel?.isVisible == true {
@@ -130,9 +128,8 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func showNear(petFrame: NSRect, avatarImage: NSImage? = nil, avatarStage: PetGrowthStage? = nil) {
+    func showNear(petFrame: NSRect, avatarImage: NSImage? = nil) {
         if let avatarImage { viewModel.avatarImage = avatarImage }
-        if let avatarStage { viewModel.avatarStage = avatarStage }
         refreshSetupIssue()
 
         if let existing = panel {
@@ -154,7 +151,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         newPanel.appearance = NSAppearance(named: .darkAqua)
         newPanel.minSize = NSSize(width: 344, height: 256)
         newPanel.maxSize = NSSize(width: 620, height: 640)
-        newPanel.title = "和猫娘聊一句"
+        newPanel.title = "和\(persona.callName)聊一句"
         newPanel.titleVisibility = .hidden
         newPanel.titlebarAppearsTransparent = true
         newPanel.standardWindowButton(.miniaturizeButton)?.isHidden = true
@@ -250,6 +247,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         let sentMemory: QuickChatMemory? = viewModel.memoryEnabled ? memoryModel.memory : nil
         let systemPrompt = QuickChatPromptBuilder.buildSystemPrompt(
             petTitle: title,
+            persona: persona,
             localContext: localContext,
             memory: sentMemory
         )
@@ -268,7 +266,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         viewModel.inputText = ""
         viewModel.errorText = ""
         viewModel.canRetry = false
-        viewModel.statusText = localContext != nil ? "已附带本机实时上下文 · 连接中…" : "猫娘正在想怎么回你…"
+        viewModel.statusText = localContext != nil ? "已附带本机实时上下文 · 连接中…" : "\(persona.callName)正在想怎么回你…"
         viewModel.isSending = true
         viewModel.scrollTick &+= 1
         lastFailedPrompt = nil
@@ -312,7 +310,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
 
                 guard self.activeToken == token else { return }
                 let parsed = QuickChatReplyParser.parse(finalReply.content, isFinal: true)
-                let replyText = parsed.text.isEmpty ? "喵～" : parsed.text
+                let replyText = parsed.text.isEmpty ? (self.persona == .neko ? "喵～" : "嗯？") : parsed.text
                 self.viewModel.history.updateMessage(
                     id: assistantId,
                     content: replyText,

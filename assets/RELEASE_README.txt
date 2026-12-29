@@ -10,6 +10,10 @@
    再打开「系统设置 → 隐私与安全性」，拉到底，点「仍要打开」。只需要做一次。
 3. 她会出现在桌面上，菜单栏也有图标。右键点她，就能打开功能面板。
 
+【换角色、换样子】
+右键点她 → 设置 → 外观与模型。
+角色有 Gemini 娘、Claude 娘、GPT 娘；样子有 3D、动画版、简洁模式，随便搭配。
+
 【聊天（可选）】
 右键 → 聊一句，按提示选一家 AI，粘贴你自己的密钥。
 不接也能玩，其它功能都不需要。
@@ -18,9 +22,12 @@
 右键点她 → 设置 → 伴侣与 AI，在你用的工具旁边点「接入」。
 支持 Claude Code、Codex、Antigravity、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder。
 会先备份你原来的设置。接完把 AI 工具完全退出再打开才生效。
-Codex 还差一步：在 Codex 里输入 /hooks，把新加的几条设为信任（桌面版在 设置 → Hooks），不点信任不会生效。
+Codex 还差一步：在 Codex 里输入 /hooks，把新加的几条设为信任（桌面版在 设置 → Hooks），不点信任不会生效；升级或改过配置后也要重新信任一次。
 Trae 重启后，到它的 设置 → Hooks 里确认新加的配置是启用的。
 想取消，再点一次同一个按钮。
+
+【从旧版更新】
+先从菜单栏退出，再把新的 App 拖进「应用程序」选「替换」。设置、好感度和记忆都会保留。
 
 【卸载】
 接入过 AI 工具的话，先按上面取消接入。
@@ -36,7 +43,7 @@ Trae 重启后，到它的 设置 → Hooks 里确认新加的配置是启用的
 · 点她没反应：点菜单栏小图标，关掉「锁定位置穿透」。
 · AI 跑完没叫你：看设置里是不是「已接上」，再把 AI 对话关掉重开。Codex 要在 /hooks 里点信任。
   除 Claude Code 和 Antigravity 外，其他几家只做过模拟测试，不灵请告诉我。
-· 电脑变卡：设置 → 外观与模型，画质选「省电」，或换成「2D 精灵」。
+· 电脑变卡：设置 → 外观与模型，画质选「省电」，或右键点她 → 更多 → 简洁模式。
 更详细的手册：
 https://github.com/solomonzhao2-cyber/gemini-neko-pet/blob/main/docs/guide/MANUAL.md
 
@@ -52,5 +59,5 @@ https://github.com/solomonzhao2-cyber/gemini-neko-pet/blob/main/docs/guide/MANUA
 
 【说明】
 免费的非官方同人作品，与 Google、Anthropic、OpenAI、腾讯、字节跳动、阿里巴巴无关，请勿售卖。
-角色设计：ZipZipPipe；骨骼与脸部：iswhater。
+角色设计：ZipZipPipe；Gemini 娘骨骼与脸部：iswhater；GPT 娘 3D 模型改自 nanf4679-NAV 的白龙娘。
 完整署名见「致谢与许可.txt」。

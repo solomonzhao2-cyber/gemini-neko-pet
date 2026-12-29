@@ -35,7 +35,7 @@ PY
 
 echo "[test_hooks] 2/4 测试在线 Socket 推送、Header 透传、HTTP 400 不误判离线与严格 {} 契约..."
 TMP_DIR="$(mktemp -d /tmp/neko-hook-test.XXXXXX)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'chmod -R u+w "$TMP_DIR" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
 
 SOCK_PATH="$TMP_DIR/neko.sock"
 RECV_LOG="$TMP_DIR/received.jsonl"
@@ -280,6 +280,163 @@ OUT_FAIL_TOOL="$(printf '%s' '{"hookEventName":"Stop","conversationId":"offline-
   "$DISPATCH" "Stop")"
 [[ "$OUT_FAIL_TOOL" == "{}" ]] || { echo "[test_hooks] 失败：解析器异常时 stdout 必须为 {}" >&2; exit 1; }
 wait_for_afplay_lines 3
+
+echo "[test_hooks] 3f) 验证只读临时目录兜底（TMPDIR 不可写回退 /tmp；两处均不可写时在线管道直传且拒收排空防 SIGPIPE）..."
+RO_TMP_DIR="$TMP_DIR/ro_tmp"
+mkdir -p "$RO_TMP_DIR"
+chmod 555 "$RO_TMP_DIR"
+RO_SOCK_PATH="$TMP_DIR/ro.sock"
+RO_RECV_LOG="$TMP_DIR/ro_received.jsonl"
+RO_AFPLAY_LOG="$TMP_DIR/ro_afplay.log"
+RO_MOCK_AFPLAY="$TMP_DIR/ro_mock_afplay.sh"
+cat > "$RO_MOCK_AFPLAY" <<EOF
+#!/bin/sh
+echo "\$*" >> "$RO_AFPLAY_LOG"
+EOF
+chmod +x "$RO_MOCK_AFPLAY"
+
+# 接收 3 条请求：第 1 条 TMPDIR 只读回退 /tmp，第 2 条两处只读管道直传，第 3 条读头后立即返回 400 拒收 256KB 大载荷
+python3 - "$RO_SOCK_PATH" "$RO_RECV_LOG" <<'PY' &
+import os, socket, sys
+
+sock_path, log_path = sys.argv[1], sys.argv[2]
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+os.chmod(sock_path, 0o600)
+srv.listen(8)
+srv.settimeout(5.0)
+
+received = []
+try:
+    for idx in range(3):
+        conn, _ = srv.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            head, _, body = data.partition(b"\r\n\r\n")
+            if idx == 2:
+                # 故意不等读完 256KB 就回 400 关闭，验证上游写端无 BrokenPipeError / SIGPIPE
+                received.append("rejected-400")
+                conn.sendall(b'HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{"ok":false,"error":"size"}')
+                continue
+            head_text = head.decode("utf-8", "ignore")
+            cl = 0
+            for line in head_text.split("\r\n"):
+                if line.lower().startswith("content-length:"):
+                    cl = int(line.split(":", 1)[1].strip())
+            if cl > 0:
+                while len(body) < cl:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    body += chunk
+                payload = body[:cl]
+            else:
+                # chunked 传输解码（curl --data-binary @- 读未知长度管道时走 Transfer-Encoding: chunked）
+                while b"0\r\n\r\n" not in body:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    body += chunk
+                raw = body
+                out = bytearray()
+                pos = 0
+                while True:
+                    rn = raw.find(b"\r\n", pos)
+                    if rn < 0:
+                        break
+                    size = int(raw[pos:rn].split(b";", 1)[0], 16)
+                    pos = rn + 2
+                    if size == 0:
+                        break
+                    out.extend(raw[pos:pos + size])
+                    pos += size + 2
+                payload = bytes(out)
+            received.append(payload.decode("utf-8", "ignore"))
+            conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{"ok":true}')
+finally:
+    srv.close()
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+
+with open(log_path, "w", encoding="utf-8") as f:
+    for item in received:
+        f.write(item + "\n")
+PY
+RO_MOCK_PID=$!
+
+for _ in $(seq 1 30); do
+  [[ -S "$RO_SOCK_PATH" ]] && break
+  sleep 0.05
+done
+[[ -S "$RO_SOCK_PATH" ]] || { echo "[test_hooks] ro mock socket 未能启动" >&2; exit 1; }
+
+python3 - "$DISPATCH" "$RO_SOCK_PATH" "$RO_TMP_DIR" "$OFFLINE_FLAG" "$RO_MOCK_AFPLAY" <<'PY'
+import json, os, subprocess, sys
+
+dispatch, sock_path, ro_dir, offline_flag, mock_afplay = sys.argv[1:6]
+base_env = os.environ.copy()
+base_env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+base_env.pop("ANTIGRAVITY_ROOT_CONVERSATION_ID", None)
+base_env["NEKO_SOCK_PATH"] = sock_path
+base_env["NEKO_OFFLINE_FALLBACK_FLAG_PATH"] = offline_flag
+base_env["NEKO_AFPLAY_BIN"] = mock_afplay
+
+# 1) 仅 TMPDIR 只读：回退 /tmp，原样送达 Trae 载荷
+env1 = dict(base_env, TMPDIR=ro_dir)
+p1 = json.dumps({"hook_event_name": "Stop", "session_id": "trae-ro-1", "workspace_roots": ["/Users/dev/proj-a"]})
+r1 = subprocess.run([dispatch, "Stop"], input=p1, text=True, capture_output=True, env=env1, timeout=3.0)
+assert r1.returncode == 0 and r1.stdout.strip() == "{}", f"场景1失败: {r1.returncode} {r1.stdout!r}"
+
+# 2) TMPDIR 与回退目录均只读：在线管道直传原载荷，绝不变成 {"hookEventName":"Stop"}
+env2 = dict(base_env, TMPDIR=ro_dir, NEKO_FALLBACK_TMPDIR=ro_dir)
+p2 = json.dumps({"hook_event_name": "Stop", "session_id": "trae-ro-2", "workspace_roots": ["/Users/dev/proj-b"]})
+r2 = subprocess.run([dispatch, "Stop"], input=p2, text=True, capture_output=True, env=env2, timeout=3.0)
+assert r2.returncode == 0 and r2.stdout.strip() == "{}", f"场景2失败: {r2.returncode} {r2.stdout!r}"
+
+# 3) 两处均只读 + 256KB 大载荷被在线服务端提前 400 拒收：上游写完无 BrokenPipeError，且不误判离线
+big_payload = json.dumps({"hook_event_name": "Stop", "session_id": "trae-ro-big", "blob": "x" * 262144})
+r3 = subprocess.run([dispatch, "Stop"], input=big_payload, text=True, capture_output=True, env=env2, timeout=3.0)
+assert r3.returncode == 0 and r3.stdout.strip() == "{}", f"场景3失败: {r3.returncode} {r3.stdout!r}"
+PY
+wait "$RO_MOCK_PID"
+
+python3 - "$RO_RECV_LOG" <<'PY'
+import json, sys
+lines = [l.rstrip("\n") for l in open(sys.argv[1], encoding="utf-8")]
+assert len(lines) == 3, f"应收到 3 条只读兜底请求，实际 {len(lines)}"
+obj1 = json.loads(lines[0])
+obj2 = json.loads(lines[1])
+assert obj1.get("hook_event_name") == "Stop" and obj1.get("session_id") == "trae-ro-1" and "hookEventName" not in obj1, obj1
+assert obj2.get("hook_event_name") == "Stop" and obj2.get("session_id") == "trae-ro-2" and "hookEventName" not in obj2, obj2
+assert lines[2] == "rejected-400"
+print("[test_hooks] 只读临时目录回退与在线管道直传校验通过")
+PY
+if [[ -f "$RO_AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：只读临时目录在线返回 400 不应误触发离线 afplay" >&2
+  exit 1
+fi
+
+# 4) 两处均只读 + 离线 Stop + 开启离线兜底：不崩溃且允许离线响铃兜底
+OUT_RO_OFFLINE="$(printf '%s' '{"hook_event_name":"Stop","session_id":"trae-ro-off"}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  TMPDIR="$RO_TMP_DIR" NEKO_FALLBACK_TMPDIR="$RO_TMP_DIR" \
+  NEKO_SOCK_PATH="$RO_SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$RO_MOCK_AFPLAY" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_RO_OFFLINE" == "{}" ]] || { echo "[test_hooks] 失败：只读目录离线 Stop stdout 必须为 {}" >&2; exit 1; }
+for _ in $(seq 1 40); do
+  [[ -s "$RO_AFPLAY_LOG" ]] && break
+  sleep 0.05
+done
+[[ -s "$RO_AFPLAY_LOG" ]] || { echo "[test_hooks] 失败：只读目录离线 Stop 兜底未触发 afplay" >&2; exit 1; }
+chmod u+w "$RO_TMP_DIR"
 
 echo "[test_hooks] 4/4 验证 SessionStart 动态人设开关（关 -> {} / 开 -> 严格 injectSteps）..."
 SESSION_HOOK="$PLUGIN_DIR/hooks/session_start.sh"

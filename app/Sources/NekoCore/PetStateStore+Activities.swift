@@ -384,55 +384,6 @@ extension PetStateStore {
         )
     }
 
-    /// 用星尘币或亲密度里程碑解锁 3D 换装配饰（纯正向消费闭环）
-    @discardableResult
-    public func unlockWardrobeAccessory(
-        _ accessory: WardrobeAccessory,
-        now: Date = Date()
-    ) -> (result: UnlockAccessoryResult, effect: EventEffect) {
-        if careState.isAccessoryUnlocked(accessory) {
-            if !accessory.isFreeByDefault && !careState.unlockedAccessories.contains(accessory.id) {
-                careState.unlockedAccessories.append(accessory.id)
-                careState.updatedAt = now
-            }
-            let snap = snapshot(now: now)
-            return (
-                .alreadyUnlocked(accessory: accessory),
-                EventEffect(debounced: false, soundCue: nil, bubble: nil, updatedCareState: careState, snapshot: snap)
-            )
-        }
-
-        guard careState.spendCoins(accessory.coinCost, now: now) else {
-            let short = accessory.coinCost - careState.stardustCoins
-            let body = "解锁「\(accessory.displayName)」还差 \(short) 枚星尘币（当前 \(careState.stardustCoins) 枚），多完成待办或跑番茄钟就能攒够喵～"
-            let bubble = makeBubble(title: "星尘币不足 ✦", body: body, mood: .idle, project: nil, sourceApp: nil, now: now, isAlert: false)
-            currentBubble = bubble
-            lastUpdatedAt = now
-            return (
-                .insufficientCoins(required: accessory.coinCost, current: careState.stardustCoins),
-                EventEffect(debounced: false, soundCue: nil, bubble: bubble, snapshot: snapshot(now: now))
-            )
-        }
-
-        careState.unlockedAccessories.append(accessory.id)
-        lastUpdatedAt = now
-        let body = "已兑换新配饰「\(accessory.emoji) \(accessory.displayName)」！快看看猫娘戴上好不好看喵 ♥"
-        let bubble = makeBubble(title: "新装解锁 ✦", body: body, mood: .celebrating, project: nil, sourceApp: nil, now: now, isAlert: false)
-        currentBubble = bubble
-        return (
-            .unlocked(accessory: accessory, paidCoins: accessory.coinCost),
-            EventEffect(
-                debounced: false,
-                soundCue: .headpat,
-                voicePhraseKey: .headpat1,
-                voiceText: body,
-                bubble: bubble,
-                updatedCareState: careState,
-                snapshot: snapshot(now: now)
-            )
-        )
-    }
-
     @discardableResult
     public func startPomodoroCustomSeconds(focusSeconds: TimeInterval, breakSeconds: TimeInterval, now: Date = Date()) -> PetSnapshot {
         pomodoroEngine.startFocus(focusSeconds: focusSeconds, breakSeconds: breakSeconds, now: now)

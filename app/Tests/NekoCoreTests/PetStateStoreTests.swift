@@ -486,18 +486,16 @@ struct PetStateStoreTests {
         cfg.renderMode = .vrm
         cfg.selectedVRMModel = "neko/maiden.vrm"
         cfg.vrmChibiHeadScaleEnabled = true
-        cfg.vrmShowStarClip = false
         cfgStore.save(cfg)
 
         let loaded = cfgStore.load()
         #expect(loaded.renderMode == .vrm)
         #expect(loaded.selectedVRMModel == "neko/maiden.vrm")
         #expect(loaded.vrmChibiHeadScaleEnabled == true)
-        #expect(loaded.vrmShowStarClip == false)
     }
 
-    @Test("3D VRM 三阶成长自动匹配、自定义模型锁定与缺失降级")
-    func vrmGrowthStageResolutionAndFallback() throws {
+    @Test("没选模型时用 Gemini 娘，停用的旧猫娘不再出现")
+    func vrmDefaultsToGeminiAndSkipsRetired() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("neko-vrm-stage-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
@@ -506,28 +504,29 @@ struct PetStateStoreTests {
         catalog.ensureDirectoriesExist()
 
         // 1) 空目录安全返回 nil
-        #expect(catalog.resolveModel(for: .kitten, preferredRelativePath: nil) == nil)
-        #expect(VRMModelCatalog.isGrowthStageModel(relativePath: "gemini_loli.vrm") == true)
-        #expect(VRMModelCatalog.isGrowthStageModel(relativePath: "sub/gemini_mature.vrm") == true)
-        #expect(VRMModelCatalog.isGrowthStageModel(relativePath: "VRM1_Sample.vrm") == false)
+        #expect(catalog.resolveActiveModel(preferredRelativePath: nil) == nil)
 
-        // 2) 仅存在 maiden 与自定义模型时：自动跟随缺失 loli/mature 应优雅降级至 gemini_maiden.vrm
-        try Data("sample".utf8).write(to: catalog.modelsDirectoryURL.appendingPathComponent("VRM1_Sample.vrm"))
-        try Data("maiden".utf8).write(to: catalog.modelsDirectoryURL.appendingPathComponent("gemini_maiden.vrm"))
-        #expect(catalog.resolveModel(for: .kitten, preferredRelativePath: nil)?.relativePath == "gemini_maiden.vrm")
-        #expect(catalog.resolveModel(for: .mature, preferredRelativePath: nil)?.relativePath == "gemini_maiden.vrm")
+        // 2) 停用的旧猫娘还在目录里，也不列出、不自动挑、指名也不用
+        for name in ["VRM1_Sample.vrm", "gemini_loli.vrm", "gemini_maiden.vrm", "gemini_mature.vrm", "GeminiNeko.vrm"] {
+            try Data("old".utf8).write(to: catalog.modelsDirectoryURL.appendingPathComponent(name))
+        }
+        #expect(catalog.scanModels().isEmpty)
+        #expect(catalog.resolveActiveModel(preferredRelativePath: "gemini_maiden.vrm") == nil)
 
-        // 3) 补齐三阶模型后：preferred == nil 自动精确匹配 loli / maiden / mature
-        try Data("loli".utf8).write(to: catalog.modelsDirectoryURL.appendingPathComponent("gemini_loli.vrm"))
-        try Data("mature".utf8).write(to: catalog.modelsDirectoryURL.appendingPathComponent("gemini_mature.vrm"))
-        #expect(catalog.resolveModel(for: .kitten, preferredRelativePath: nil)?.relativePath == "gemini_loli.vrm")
-        #expect(catalog.resolveModel(for: .maiden, preferredRelativePath: nil)?.relativePath == "gemini_maiden.vrm")
-        #expect(catalog.resolveModel(for: .mature, preferredRelativePath: nil)?.relativePath == "gemini_mature.vrm")
+        // 3) 没选、选了停用的、选的文件没了，都是 Gemini 娘；自己放的模型照用
+        for name in ["alpha.vrm", "gemini_tripo.vrm"] {
+            try Data("new".utf8).write(to: catalog.modelsDirectoryURL.appendingPathComponent(name))
+        }
+        for preferred in [nil, "gemini_loli.vrm", "deleted.vrm"] {
+            #expect(catalog.resolveActiveModel(preferredRelativePath: preferred)?.relativePath == "gemini_tripo.vrm")
+        }
+        #expect(catalog.resolveActiveModel(preferredRelativePath: "alpha.vrm")?.relativePath == "alpha.vrm")
 
-        // 4) 显式选择自定义或固定模型时尊重用户偏好；所选文件被删后回退到对应成长阶段
-        #expect(catalog.resolveModel(for: .mature, preferredRelativePath: "VRM1_Sample.vrm")?.relativePath == "VRM1_Sample.vrm")
-        #expect(catalog.resolveModel(for: .kitten, preferredRelativePath: "gemini_mature.vrm")?.relativePath == "gemini_mature.vrm")
-        #expect(catalog.resolveModel(for: .mature, preferredRelativePath: "deleted.vrm")?.relativePath == "gemini_mature.vrm")
+        // 4) 老存档缺配饰字段，星尘币和亲密度不丢；买过的配饰记录也原样留着
+        let care = try JSONDecoder().decode(CareState.self, from: Data(#"{"stardustCoins":42,"intimacy":88}"#.utf8))
+        #expect(care.stardustCoins == 42 && care.intimacy == 88 && care.unlockedAccessories.isEmpty)
+        let bought = try JSONDecoder().decode(CareState.self, from: Data(#"{"unlockedAccessories":["mini_crown"]}"#.utf8))
+        #expect(bought.unlockedAccessories == ["mini_crown"])
 
         // 5) 历史配置文件中的废弃 renderMode "evolution" 应无损迁移为 .sprite
         let legacyJSON = Data(#"{"renderMode":"evolution"}"#.utf8)
@@ -703,6 +702,16 @@ struct PetStateStoreTests {
             nsFrame: CGRect(x: 1440, y: 1048, width: 1920, height: 32)
         )
         #expect(FullscreenDetectionLogic.isScreenCoveredByFullscreen(screenFrame: secondary, windows: [secondaryMenuBar, borderlessGame]) == true)
+
+        // 4b) 共享桌面时盖在整屏上的透明边框不算全屏，桌宠要留在画面里
+        for overlay in [
+            FullscreenWindowSample(layer: 25, ownerName: "WhatsApp", bundleIdentifier: "net.whatsapp.WhatsApp", nsFrame: secondary),
+            FullscreenWindowSample(layer: 3, ownerName: "zoom", bundleIdentifier: "us.zoom.CptHost", nsFrame: secondary),
+            FullscreenWindowSample(layer: 25, ownerName: "Border", nsFrame: secondary, isCapturable: false),
+            FullscreenWindowSample(layer: 25, ownerName: "Border", nsFrame: secondary, isFrontmostApp: false)
+        ] {
+            #expect(FullscreenDetectionLogic.isScreenCoveredByFullscreen(screenFrame: secondary, windows: [secondaryMenuBar, overlay]) == false)
+        }
 
         // 5) 忽略系统壳全屏窗口（含非英文系统下 layer=20 的本地化 Dock，如中文 "程序坞" / 日文 "Dock"）
         let systemCover = FullscreenWindowSample(layer: 0, ownerName: "Dock", nsFrame: primary)
@@ -913,5 +922,92 @@ struct PetStateStoreTests {
         flagCfg.soundMode = .importantOnly
         cfgStore.save(flagCfg)
         #expect(try String(contentsOf: offlineFlagURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "1")
+    }
+
+    @Test("设置页全状态试播零副作用：不动币/亲密度/经验/未读/久坐计时/提醒历史，且简洁模式正确出 waiting")
+    func previewIsHarmlessAndDrivesLiteWaiting() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var cfg = AppConfig.default
+        cfg.approvalReminderEnabled = true
+        cfg.sedentaryReminderEnabled = true
+        cfg.sedentaryReminderIntervalSeconds = 45 * 60
+        let store = PetStateStore(config: cfg, now: t0)
+
+        // 先建立一条真实未读提醒（含真实奖励与历史）
+        let realStop = store.handle(PetEvent(
+            kind: .stop,
+            conversationId: "real-conv",
+            status: "ok",
+            message: "真实任务完成",
+            project: "real-proj",
+            sourceApp: "com.google.antigravity",
+            agent: .antigravity,
+            timestamp: t0.addingTimeInterval(60)
+        ), now: t0.addingTimeInterval(60))
+        let baseline = realStop.snapshot
+        #expect(baseline.unreadCount == 1)
+        #expect(baseline.recentAlerts.count == 1)
+
+        // 接近 45 分钟久坐提醒门槛前（第 44 分钟）把所有试播按钮点一遍
+        let previewStart = t0.addingTimeInterval(44 * 60)
+        let allKinds: [PetStateStore.PreviewKind] = [
+            .mood(.idle),
+            .mood(.thinking),
+            .mood(.coding),
+            .mood(.celebrating),
+            .mood(.apologizing),
+            .waiting,
+            .sleepy,
+            .sedentary
+        ]
+        var liteDirector = LitePetDirector(now: 0)
+        for (idx, kind) in allKinds.enumerated() {
+            let now = previewStart.addingTimeInterval(TimeInterval(idx))
+            let eff = store.preview(kind, now: now)
+            #expect(eff.updatedCareState == nil)
+            #expect(eff.updatedGrowthXP == nil)
+            #expect(eff.bubble?.isAlert != true)
+            #expect(store.sessionState(for: "preview") == nil)
+
+            let snap = eff.snapshot
+            #expect(snap.care.stardustCoins == baseline.care.stardustCoins)
+            #expect(snap.care.intimacy == baseline.care.intimacy)
+            #expect(snap.care.totalTasksRewarded == baseline.care.totalTasksRewarded)
+            #expect(snap.growth.xp == baseline.growth.xp)
+            #expect(snap.unreadCount == baseline.unreadCount)
+            #expect(snap.unreadAgents == baseline.unreadAgents)
+            #expect(snap.unreadAlertIDs == baseline.unreadAlertIDs)
+            #expect(snap.recentAlerts == baseline.recentAlerts)
+            #expect(snap.conversations == baseline.conversations)
+
+            if kind == .waiting {
+                #expect(snap.mood == .thinking)
+                #expect(snap.previewNeedsYou == true)
+                #expect(eff.soundCue == .attention)
+                let frame = liteDirector.step(
+                    LiteInputs(snapshot: snap, isDragged: false, isHeadpatted: false),
+                    now: TimeInterval(idx + 1)
+                )
+                #expect(frame.pose == .waiting)
+            } else {
+                #expect(snap.previewNeedsYou == false)
+            }
+        }
+
+        // 试播 coding 不会挂真 edit_file，15 秒后不会触发假卡审批
+        _ = store.preview(.mood(.coding), now: previewStart.addingTimeInterval(10))
+        #expect(store.evaluatePendingApprovals(now: previewStart.addingTimeInterval(30)) == nil)
+
+        // 点试播气泡只收试播，不误消真实未读
+        _ = store.preview(.waiting, now: previewStart.addingTimeInterval(31))
+        #expect(store.acknowledgeCurrentBubble(now: previewStart.addingTimeInterval(32)) == nil)
+        let afterDismiss = store.snapshot(now: previewStart.addingTimeInterval(32))
+        #expect(afterDismiss.previewNeedsYou == false)
+        #expect(afterDismiss.unreadCount == 1)
+
+        // 试播久坐提醒未重置真实 45 分钟计时器：第 45 分钟仍准时触发真实久坐提醒
+        let sedentaryDue = store.evaluateSedentaryReminder(now: t0.addingTimeInterval(45 * 60 + 1))
+        #expect(sedentaryDue != nil)
+        #expect(sedentaryDue?.snapshot.unreadCount == 2)
     }
 }

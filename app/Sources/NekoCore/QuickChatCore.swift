@@ -320,6 +320,7 @@ public struct QuickChatContextSnapshot: Sendable, Equatable {
 public enum QuickChatPromptBuilder {
     public static func buildSystemPrompt(
         petTitle: String,
+        persona: PersonaVoice = .neko,
         localContext: QuickChatContextSnapshot?,
         memory: QuickChatMemory? = nil,
         now: Date = Date()
@@ -327,7 +328,16 @@ public enum QuickChatPromptBuilder {
         let safeTitle = petTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "星光小猫"
             : petTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        var prompt = "你是用户的桌面伴侣「双子猫娘」（当前称呼：\(safeTitle)），性格温柔灵动略带傲娇，请用简洁可爱的中文回应用户；日常闲聊控制在 1～4 句话内，如用户追问技术细节再清晰展开。"
+        let role: String
+        switch persona {
+        case .neko:
+            role = "「双子猫娘」（当前称呼：\(safeTitle)），性格温柔灵动略带傲娇"
+        case .lady:
+            role = "「Claude 娘」，一位橘色长发的大小姐，沉稳温柔、略带矜持；你不是猫娘，不说「喵」，也没有猫耳和尾巴"
+        case .dragon:
+            role = "「GPT 娘」，一位银白长发、有龙角和龙尾的龙娘，安静温和、说话慢半拍、偶尔犯困；你不是猫娘，不说「喵」，也没有猫耳"
+        }
+        var prompt = "你是用户的桌面伴侣\(role)，请用简洁可爱的中文回应用户；日常闲聊控制在 1～4 句话内，如用户追问技术细节再清晰展开。"
         prompt += "\n" + QuickChatEmotion.promptInstruction
         if let memory {
             prompt += "\n" + memory.promptSection(now: now)

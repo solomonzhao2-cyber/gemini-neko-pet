@@ -7,17 +7,25 @@ public struct FullscreenWindowSample: Sendable, Equatable {
     public let ownerName: String
     public let bundleIdentifier: String?
     public let nsFrame: CGRect
+    /// 窗口允许被录屏、共享拍到；共享软件自己画的边框通常设成不可拍
+    public let isCapturable: Bool
+    /// 窗口属于当前正在用的软件
+    public let isFrontmostApp: Bool
 
     public init(
         layer: Int,
         ownerName: String,
         bundleIdentifier: String? = nil,
-        nsFrame: CGRect
+        nsFrame: CGRect,
+        isCapturable: Bool = true,
+        isFrontmostApp: Bool = true
     ) {
         self.layer = layer
         self.ownerName = ownerName
         self.bundleIdentifier = bundleIdentifier
         self.nsFrame = nsFrame
+        self.isCapturable = isCapturable
+        self.isFrontmostApp = isFrontmostApp
     }
 }
 
@@ -56,6 +64,15 @@ public enum FullscreenDetectionLogic {
         "WindowManager",
         "Spotlight",
         "聚焦"
+    ]
+
+    // WHY-NOT: 共享桌面时，通话软件会盖一层整屏透明边框，当成全屏会把桌宠反复藏起来，对方就看不到了。
+    // 按前缀匹配，辅助进程（如 us.zoom.CptHost）也算；通话时用户要给对方看桌宠，所以这些软件一律不触发隐藏。
+    private static let callAppBundlePrefixes: [String] = [
+        "net.whatsapp.", "us.zoom.", "com.tencent.xinwechat", "com.tencent.meeting", "com.tencent.qq",
+        "com.tencent.weworkmac", "com.apple.facetime", "com.microsoft.teams", "com.alibaba.dingtalk",
+        "com.electron.lark", "com.bytedance.lark", "com.bytedance.feishu", "com.hnc.discord",
+        "com.tinyspeck.slackmacgap", "com.skype.", "com.cisco.webex", "com.webex."
     ]
 
     /// 按桌宠矩形匹配其所在的目标显示器（优先最大交集面积，无交集时取中心点最近屏）
@@ -116,7 +133,8 @@ public enum FullscreenDetectionLogic {
             }
 
             // 情形 A：高层级无边框全屏（如某些全屏游戏/视频覆盖层，layer > 0 且非菜单栏自身）
-            if win.layer > 0 && win.layer != mainMenuWindowLayer {
+            // 共享、录屏工具的透明边框也在高层级：拍不到的、或不是正在用的软件的，都不算全屏
+            if win.layer > 0 && win.layer != mainMenuWindowLayer && win.isCapturable && win.isFrontmostApp {
                 return true
             }
 
@@ -132,7 +150,8 @@ public enum FullscreenDetectionLogic {
     private static func isIgnoredSystemWindow(_ win: FullscreenWindowSample) -> Bool {
         if let bundleID = win.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !bundleID.isEmpty,
-           ignoredBundleIdentifiers.contains(bundleID) {
+           ignoredBundleIdentifiers.contains(bundleID)
+               || callAppBundlePrefixes.contains(where: { bundleID.hasPrefix($0) }) {
             return true
         }
         return ignoredOwners.contains(win.ownerName)

@@ -17,7 +17,6 @@ final class TodoHUDViewModel {
     var stardustCoins: Int
     var pomodoro: PomodoroSnapshot
     var avatarImage: NSImage?
-    var avatarStage: PetGrowthStage
     var hoveredRowID: UUID?
 
     init(
@@ -29,7 +28,6 @@ final class TodoHUDViewModel {
         self.stardustCoins = snapshot.care.stardustCoins
         self.pomodoro = snapshot.pomodoro
         self.avatarImage = avatarImage
-        self.avatarStage = snapshot.growth.effectiveStage
     }
 }
 
@@ -72,8 +70,7 @@ final class TodoWindowController: NSObject, NSWindowDelegate {
     func update(
         todoState: TodoState,
         snapshot: PetSnapshot,
-        avatarImage: NSImage? = nil,
-        avatarStage: PetGrowthStage? = nil
+        avatarImage: NSImage? = nil
     ) {
         if viewModel.todoState != todoState {
             viewModel.todoState = todoState
@@ -87,18 +84,13 @@ final class TodoWindowController: NSObject, NSWindowDelegate {
         if let avatarImage {
             viewModel.avatarImage = avatarImage
         }
-        if let avatarStage, viewModel.avatarStage != avatarStage {
-            viewModel.avatarStage = avatarStage
-        }
     }
 
     func showNear(
         petFrame: NSRect,
-        avatarImage: NSImage? = nil,
-        avatarStage: PetGrowthStage? = nil
+        avatarImage: NSImage? = nil
     ) {
         if let avatarImage { viewModel.avatarImage = avatarImage }
-        if let avatarStage { viewModel.avatarStage = avatarStage }
 
         if let existing = panel {
             reposition(existing, near: petFrame)

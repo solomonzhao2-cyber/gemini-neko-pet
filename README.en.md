@@ -12,7 +12,9 @@ A catgirl who lives on your Mac desktop and calls you when your AI coding agent 
 
 - **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code, Codex, Antigravity, WorkBuddy, Trae (China edition), CodeBuddy and Qoder. Click the bubble to go back to that conversation or window.
 - **Has her own 3D living room and bedroom.** She sits at her desk while your agent works, plays games, and changes into pajamas to sleep.
+- **Three characters, three styles.** Gemini, Claude and GPT girls, each with her own way of talking, in 3D, chibi animation or simple mode. Switch under 设置 (Settings) → 外观与模型 (Appearance).
 - **Keeps you company.** Toys, snacks, a Pomodoro timer and a to-do list.
+- **Has a low-power mode.** Right-click her → 更多 (More) → 简洁模式 (Simple mode): a small still illustration that only moves when there is something to tell you.
 - **Can chat (optional)** with your own API key: Gemini, DeepSeek, OpenAI or a local model. The key stays on your Mac.
 
 No charge, no ads, no account. Agent events stay on your Mac. Chat messages go only to the AI provider you choose.
@@ -24,7 +26,7 @@ Requires macOS 14 or later.
 1. Download the `mac.zip` file from [Releases](../../releases), unzip it, and drag the app into Applications.
 2. Open it. macOS will say Apple could not verify it, because the app is not notarized. Click **Done** (or **Cancel**), not **Move to Trash**.
 3. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**. You only need to do this once per version.
-4. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect), then restart the agent. In Codex, also run `/hooks` and trust the new entries. In Trae, check that the new entries are enabled under Settings → Hooks.
+4. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect), then restart the agent. In Codex, also run `/hooks` and trust the new entries (and re-trust after upgrading or changing config). In Trae, check that the new entries are enabled under Settings → Hooks.
 
 Before deleting the app, disconnect your agents with the same button.
 
@@ -36,10 +38,10 @@ Known limits: the Intel build is untested, every agent except Claude Code and An
 - Alerts can be missed or wrong. Check important tasks yourself.
 - Connecting an agent changes its settings. The settings file is backed up first (Antigravity needs no settings change).
 - Chat replies are AI-generated and may be inaccurate. Any API costs are between you and the provider.
-- This is unofficial fan work. It is not affiliated with or endorsed by Google, Anthropic, OpenAI, Tencent, ByteDance or Alibaba. "Gemini" is a trademark of Google LLC.
+- This is unofficial fan work. It is not affiliated with or endorsed by Google, Anthropic, OpenAI, Tencent, ByteDance or Alibaba. "Gemini" is a trademark of Google LLC, "Claude" of Anthropic, and "GPT" of OpenAI.
 
 ## License and credits
 
 - **Code:** [MIT](LICENSE).
-- **Character model, illustrations and screenshots:** [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so the packaged app may not be used commercially. Character design by [ZipZipPipe](https://space.bilibili.com/4168597); rig and face by [iswhater](https://github.com/iswhater/gemini-neko-live2d).
+- **Character model, illustrations and screenshots:** [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so the packaged app may not be used commercially. Character design by [ZipZipPipe](https://space.bilibili.com/4168597); Gemini rig and face by [iswhater](https://github.com/iswhater/gemini-neko-live2d); the GPT 3D model is adapted from [Bailong 3D by nanf4679-NAV](https://github.com/nanf4679-NAV/bailong-3d) (CC BY 4.0).
 - The body mesh, 2D illustrations and window scenery were made with AI, and much of the code was written with AI. Full credits are in [CREDITS](assets/CREDITS.txt).

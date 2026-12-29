@@ -16,7 +16,6 @@ struct SettingsRootView: View {
                 HStack(spacing: 10) {
                     NekoAvatarBadge(
                         image: viewModel.avatarImage,
-                        stage: viewModel.snapshot.growth.effectiveStage,
                         size: 36,
                         cornerRadius: 10
                     )

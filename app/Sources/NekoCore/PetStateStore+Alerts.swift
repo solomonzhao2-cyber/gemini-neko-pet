@@ -17,6 +17,51 @@ extension PetStateStore {
         retractAlertBubble(of: session)
     }
 
+    /// 还在等你拿主意、气泡没过期的对话，最近的在前
+    private func heldBubbles(now: Date) -> [(id: String, bubble: BubbleMessage)] {
+        sessions.compactMap { id, session in
+            guard session.unreadAlerts > 0, session.alertPhase == .needsYou,
+                  let bubble = session.heldBubble, bubble.id == session.alertBubbleID, bubble.expiresAt > now else { return nil }
+            return (id, bubble)
+        }.sorted { $0.bubble.createdAt > $1.bubble.createdAt }
+    }
+
+    func hasHeldBubble(except id: String, now: Date) -> Bool {
+        heldBubbles(now: now).contains { $0.id != id }
+    }
+
+    /// 别的气泡收掉后，把还在等你的那条重新举起来
+    func raiseHeldBubble(now: Date) {
+        guard currentBubble == nil else { return }
+        currentBubble = heldBubbles(now: now).first?.bubble
+    }
+
+    /// 你离开后又回来：这段时间有两个以上对话找过你，就用一条气泡说完；只有一个时它自己的气泡已经够了
+    public func welcomeBack(awaySince: Date, now: Date = Date()) -> PetSnapshot? {
+        let missed = conversationSummaries(now: now).filter { $0.phase.isAlert && $0.since > awaySince }
+        guard missed.count >= 2, let top = missed.first else { return nil }
+        let parts: [(ConversationPhase, String)] = [(.needsYou, "个在等你"), (.failed, "个出错了"), (.done, "个跑完了")]
+        let counts = parts.compactMap { phase, label -> String? in
+            let count = missed.count { $0.phase == phase }
+            return count > 0 ? "\(count) \(label)" : nil
+        }
+        let detail = top.phase == .needsYou ? sessions[top.id]?.heldBubble?.body.split(separator: "\n").first : nil
+        var bubble = makeBubble(
+            title: "你不在的时候",
+            body: counts.joined(separator: "，") + "\n先看「\(top.name)」" + (detail.map { "：\($0)" } ?? ""),
+            mood: top.phase == .failed ? .apologizing : .celebrating,
+            project: nil,
+            sourceApp: top.sourceApp,
+            now: now,
+            isAlert: false,
+            displaySeconds: config.alertBubbleDisplaySeconds
+        )
+        bubble.conversationId = top.id
+        currentBubble = bubble
+        lastUpdatedAt = now
+        return snapshot(now: now)
+    }
+
     /// 看过哪个对话就消哪个，返回 nil 表示没有变化。
     /// - 来源软件记了你看过哪个对话（views 里有）：提醒之后点开过它，或正停在它上面且动过键鼠，才算看过
     /// - 没有记录（如终端里跑的）：分不清是哪个，只要回到那个软件动过键鼠就算看过

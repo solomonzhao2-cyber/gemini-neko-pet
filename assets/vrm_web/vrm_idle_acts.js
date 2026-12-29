@@ -2,6 +2,7 @@ import { clamp } from './vrm_renderer.js';
 
 // 待机小动作表：叠加在 idle_loop / 坐姿之上，手部目标由 vrm_arm_ik.js 按模型实测比例求解。
 // 坐标约定（单位 = 模型实测臂长）：+X 角色左侧，+Y 上，+Z 前；frame 指目标点所挂的骨骼。
+// sweet：撒娇卖萌的动作，冷淡系角色（cool）不做。
 // 每个动作 pose(t, env) 返回本帧叠加量，env 为 0→1→0 的进出权重（已平滑）。
 
 const osc = (t, hz, ph = 0) => Math.sin(t * hz * Math.PI * 2 + ph);
@@ -9,7 +10,7 @@ const osc = (t, hz, ph = 0) => Math.sin(t * hz * Math.PI * 2 + ph);
 export const IDLE_ACTS = {
   // 双手握拳举在脸侧，左右交替招财猫「喵」
   nekoPaws: {
-    sec: 3.4, seated: true,
+    sec: 3.4, seated: true, sweet: true,
     pose: (t) => ({
       spine: [0.03, 0, osc(t, 0.9) * 0.05], head: [0.02, 0, osc(t, 0.9) * 0.13],
       left: { frame: 'face', p: [0.36, -0.30 + osc(t, 1.8) * 0.05, 0.10], fingers: [-0.1, 1, 0.45], back: [0.1, 0.4, -1], curl: 2.1 },
@@ -20,7 +21,7 @@ export const IDLE_ACTS = {
   },
   // 猫咪洗脸：右手握拳蹭脸颊
   pawWash: {
-    sec: 3.8, seated: true,
+    sec: 3.8, seated: true, sweet: true,
     pose: (t) => ({
       spine: [0.05, 0.04, -0.03], head: [0.12, -0.05, -0.16 + osc(t, 1.5) * 0.05],
       right: { frame: 'face', p: [-0.27, -0.27 + osc(t, 1.5) * 0.07, 0.17], fingers: [0.55, 1, 0.05], back: [-0.6, 0.2, 1], curl: 1.9 },
@@ -100,7 +101,7 @@ export const IDLE_ACTS = {
   },
   // 被点到脸：双手捧脸害羞（只在被点时出现）
   shyCheeks: {
-    sec: 2.8, seated: true, onRequest: true,
+    sec: 2.8, seated: true, onRequest: true, sweet: true,
     pose: (t) => ({
       spine: [0.03, 0, osc(t, 0.45) * 0.03], head: [0.07, 0, osc(t, 0.45) * 0.07],
       left: { frame: 'face', p: [0.25, -0.34, 0.19], fingers: [-0.30, 1, 0.0], back: [0.8, 0, 0.5], curl: 0.8 },
@@ -161,6 +162,7 @@ export function createIdleActs() {
   let weight = 0.0;
   let nextIn = 4.0;
   let requested = false;
+  let isCool = false;
   let queued = null; // 手上还有别的动作时先收住，再接这个
 
   return {
@@ -170,19 +172,20 @@ export function createIdleActs() {
     reset() { key = null; lastKey = null; elapsed = 0.0; weight = 0.0; nextIn = 4.0; requested = false; queued = null; },
     /** 播放指定动作；正做着别的就先收住（约 0.25 秒）再接上，不硬切姿势 */
     play(name) {
-      if (!IDLE_ACTS[name] || (requested && key === name)) return;
+      if (!IDLE_ACTS[name] || (isCool && IDLE_ACTS[name].sweet) || (requested && key === name)) return;
       if (key && weight > 0.0) { queued = name; return; }
       key = name; elapsed = 0.0; requested = true; queued = null;
     },
     /** 返回 { key, weight, pose, mouth }，无动作时返回 null */
-    update(dtSec, { allowed, seated, coding }) {
+    update(dtSec, { allowed, seated, coding, cool = false }) {
+      isCool = cool;
       if (!key) {
         if (!allowed) { nextIn = Math.max(nextIn, 2.0); return null; }
         nextIn -= dtSec;
         if (nextIn > 0) return null;
         const pool = Object.keys(IDLE_ACTS).filter((k) => {
           const a = IDLE_ACTS[k];
-          return !a.onRequest && Boolean(a.coding) === coding && (coding || k !== lastKey) && (!seated || a.seated);
+          return !a.onRequest && !(cool && a.sweet) && Boolean(a.coding) === coding && (coding || k !== lastKey) && (!seated || a.seated);
         });
         key = pool[Math.floor(Math.random() * pool.length)];
         elapsed = 0.0;

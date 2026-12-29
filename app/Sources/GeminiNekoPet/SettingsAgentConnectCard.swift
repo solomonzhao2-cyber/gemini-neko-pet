@@ -107,7 +107,7 @@ struct AgentConnectCard: View {
             return agent == .antigravity ? "还没接。点一下就好" : "还没接。点一下就好，会先备份你原来的设置"
         case .broken: return "之前接过，但已经失效，重新接一下就好"
         case .connected:
-            if agent == .codex { return "已写好。还要在 Codex 里输入 /hooks，把新加的几条设为信任，她才会叫你" }
+            if agent == .codex { return "已写好。还要在 Codex 里输入 /hooks，把新加的几条设为信任，她才会叫你；升级或改过配置后也要重新信任一次" }
             guard model.outcomes[agent] == .done else { return "已接上。跑完会叫你" }
             switch agent {
             case .trae: return "已写好。重启 Trae，再到它的 设置 → Hooks 里确认新加的配置是启用的"

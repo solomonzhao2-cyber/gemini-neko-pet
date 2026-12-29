@@ -57,7 +57,7 @@ struct QuickChatContentView: View {
         HStack(spacing: 7) {
             Color.clear.frame(width: 20, height: 1)
 
-            NekoAvatarBadge(image: viewModel.avatarImage, stage: viewModel.avatarStage, size: 24, cornerRadius: 8)
+            NekoAvatarBadge(image: viewModel.avatarImage, size: 24, cornerRadius: 8)
 
             Text("轻聊")
                 .font(.system(size: 12.5, weight: .bold, design: .rounded))
@@ -168,7 +168,7 @@ struct QuickChatContentView: View {
 
     private var emptyWelcomeCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("有什么想和猫娘聊一句的吗喵？她能记住最近 10 轮对话。")
+            Text("有什么想聊的吗？她能记住最近 10 轮对话。")
                 .font(.system(size: 12))
                 .foregroundStyle(.primary.opacity(0.92))
                 .lineSpacing(2.5)

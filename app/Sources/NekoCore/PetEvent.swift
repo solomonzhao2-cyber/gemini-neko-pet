@@ -92,6 +92,8 @@ public struct PetEvent: Sendable, Equatable {
     public private(set) var isApprovalRequest = false
     /// 对话标题；Hook 只在部分事件里带，其余由应用层读来源软件的记录补上
     public var title: String?
+    /// 停下时 AI 的最后一条回复原文；只用来提炼一句话，不写日志不落盘
+    public var reply: String?
     public private(set) var timestamp: Date
 
     public init(
@@ -270,6 +272,7 @@ public struct PetEvent: Sendable, Equatable {
         event.isInnerAgent = dict["agent_id"] is String
         event.isApprovalRequest = normalizedKind == "permissionrequest"
         event.title = firstString(in: dict, keys: ["session_title"])
+        event.reply = kind == .stop ? firstString(in: dict, keys: ["last_assistant_message"]) : nil
         return event
     }
 
@@ -293,9 +296,13 @@ public struct PetEvent: Sendable, Equatable {
         if let explicit = firstString(in: dict, keys: ["project", "projectName", "project_name", "workspace"]) {
             return basenameOrSelf(explicit)
         }
-        if let paths = dict["workspacePaths"] as? [String], let first = paths.first {
-            if let name = basenameOrSelf(first) {
-                return name
+        for key in ["workspacePaths", "workspace_roots"] {
+            if let paths = dict[key] as? [String] {
+                for path in paths {
+                    if let name = basenameOrSelf(path) {
+                        return name
+                    }
+                }
             }
         }
         if let cwd = firstString(in: dict, keys: ["cwd"]) {

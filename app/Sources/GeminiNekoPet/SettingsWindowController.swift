@@ -41,7 +41,7 @@ final class SettingsViewModel {
     var expandedAdvancedTabs: Set<SettingsTab> = []
     var snapshot: PetSnapshot
     var config: AppConfig
-    var renderStatus: String = "2D 精灵动画"
+    var renderStatus: String = "Q 版动画"
     var activeToyMode: PetToyMode = .none
     var isSittingOnWindow: Bool = false
     var isHiddenByUser: Bool = false
@@ -50,10 +50,6 @@ final class SettingsViewModel {
     var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
     var availableVRMModels: [VRMModelDescriptor] = []
     var availableVRMAnimations: [String] = []
-    var availableCustomAccessories: [String] = []
-    var availableLive2DModels: [Live2DModelDescriptor] = []
-    var hasCubism4Core: Bool = false
-    var hasCubism2Core: Bool = false
     var accessibilityTrusted: Bool = false
     var quickChatBaseURL: String
     var quickChatModel: String
@@ -66,8 +62,6 @@ final class SettingsViewModel {
     var draftPetScale: Double
     var draftPetOpacity: Double
     var draftVRMStudio: VRMStudioConfig
-    var draftWardrobeOutfit: ModelWardrobeOutfit = .default
-    var activeVRMModelDisplayName: String = "默认模型"
     var studioObserveMode: Bool = false
     var avatarImage: NSImage?
 
@@ -96,12 +90,8 @@ struct SettingsCallbacks {
     let onSelectVRMModel: (String?) -> Void
     let onPlayVRMAAnimation: (String) -> Void
     let onSelectVRMQualityMode: (VRMQualityMode) -> Void
-    let onToggleVRMStarClip: () -> Void
     let onToggleVRMChibiHead: () -> Void
     let onOpenVRMFolder: () -> Void
-    let onSelectLive2DModel: (String) -> Void
-    let onReloadLive2D: () -> Void
-    let onOpenLive2DFolder: () -> Void
     let onPreviewPetScale: (Double) -> Void
     let onCommitPetScale: (Double) -> Void
     let onPreviewPetOpacity: (Double) -> Void
@@ -112,14 +102,6 @@ struct SettingsCallbacks {
     let onPreviewVRMStudio: (VRMStudioConfig) -> Void
     let onCommitVRMStudio: (VRMStudioConfig) -> Void
     let onToggleStudioObserveMode: (Bool) -> Void
-    let onTapWardrobeAccessory: (WardrobeAccessory) -> Void
-    let onClearWardrobeSlot: (WardrobeSlot) -> Void
-    let onSelectWardrobeTheme: (WardrobeColorTheme) -> Void
-    let onResetWardrobeOutfit: () -> Void
-    let onSelectCustomGLB: (String?, WardrobeSlot) -> Void
-    let onPreviewCustomGLBTransform: (CustomGLBTransform) -> Void
-    let onCommitCustomGLBTransform: (CustomGLBTransform) -> Void
-    let onOpenAccessoriesFolder: () -> Void
 
     let onFeedSnack: (PetSnack) -> Void
     let onSelectCareTitle: (String) -> Void
@@ -146,6 +128,7 @@ struct SettingsCallbacks {
     let onToggleOfflineFallbackSound: () -> Void
     let onToggleMuteWhenSourceAppActive: () -> Void
     let onPreviewMood: (PetMood) -> Void
+    let onPreviewWaiting: () -> Void
     let onPreviewSleepy: () -> Void
     let onTestSedentary: () -> Void
 
@@ -154,6 +137,7 @@ struct SettingsCallbacks {
     let onStopPomodoro: () -> Void
     let onUpdatePomodoroConfig: (Int, Int) -> Void
     let onToggleApprovalReminder: () -> Void
+    let onToggleReplyDigest: () -> Void
     let onToggleSedentary: () -> Void
     let onTogglePersona: () -> Void
     let onToggleBongoCatTyping: () -> Void
@@ -174,13 +158,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     let viewModel: SettingsViewModel
     private let callbacks: SettingsCallbacks
     private var window: NSWindow?
-    private var lastAvatarStage: PetGrowthStage?
     private var lastSyncedBaseURL: String
     private var lastSyncedModel: String
     private var lastSyncedPetScale: Double
     private var lastSyncedPetOpacity: Double
     private var lastSyncedVRMStudio: VRMStudioConfig
-    private var lastSyncedWardrobeOutfit: ModelWardrobeOutfit = .default
 
     init(
         snapshot: PetSnapshot,
@@ -191,7 +173,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     ) {
         self.viewModel = SettingsViewModel(snapshot: snapshot, config: config, chatMemory: chatMemory, avatarImage: avatarImage)
         self.callbacks = callbacks
-        self.lastAvatarStage = snapshot.growth.effectiveStage
         self.lastSyncedBaseURL = config.quickChatBaseURL
         self.lastSyncedModel = config.quickChatModel
         self.lastSyncedPetScale = config.petScale
@@ -209,10 +190,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// 仅在窗口打开、点击重载或切换模型目录时扫描磁盘，彻底避免 1Hz 定时刷新在主线程递归扫盘
     func refreshCatalogs(
         availableVRMModels: [VRMModelDescriptor],
-        availableVRMAnimations: [String],
-        availableCustomAccessories: [String],
-        availableModels: [Live2DModelDescriptor],
-        catalog: Live2DModelCatalog
+        availableVRMAnimations: [String]
     ) {
         if viewModel.availableVRMModels != availableVRMModels {
             viewModel.availableVRMModels = availableVRMModels
@@ -220,23 +198,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if viewModel.availableVRMAnimations != availableVRMAnimations {
             viewModel.availableVRMAnimations = availableVRMAnimations
         }
-        if viewModel.availableCustomAccessories != availableCustomAccessories {
-            viewModel.availableCustomAccessories = availableCustomAccessories
-        }
-        if viewModel.availableLive2DModels != availableModels {
-            viewModel.availableLive2DModels = availableModels
-        }
-        let c4 = catalog.hasCubism4Core
-        let c2 = catalog.hasCubism2Core
-        if viewModel.hasCubism4Core != c4 { viewModel.hasCubism4Core = c4 }
-        if viewModel.hasCubism2Core != c2 { viewModel.hasCubism2Core = c2 }
     }
 
     func update(
         snapshot: PetSnapshot,
         config: AppConfig,
-        wardrobeOutfit: ModelWardrobeOutfit,
-        activeVRMModelDisplayName: String,
         renderStatus: String,
         activeToyMode: PetToyMode,
         isSittingOnWindow: Bool,
@@ -264,10 +230,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             }
         }
 
-        let stage = snapshot.growth.effectiveStage
-        if let avatarProvider, (lastAvatarStage != stage || viewModel.avatarImage == nil) {
-            viewModel.avatarImage = avatarProvider(stage)
-            lastAvatarStage = stage
+        if let avatarProvider {
+            // 切简洁模式、换角色都会换图；图有缓存，这里只比对是不是同一张
+            let image = avatarProvider(snapshot.growth.effectiveStage)
+            if viewModel.avatarImage !== image { viewModel.avatarImage = image }
         }
 
         // WHY-NOT: 仅当持久化的 config 本身相对上次同步发生变化时才更新草稿框，
@@ -292,13 +258,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if config.vrmStudio != lastSyncedVRMStudio {
             viewModel.draftVRMStudio = config.vrmStudio
             lastSyncedVRMStudio = config.vrmStudio
-        }
-        if wardrobeOutfit != lastSyncedWardrobeOutfit {
-            viewModel.draftWardrobeOutfit = wardrobeOutfit
-            lastSyncedWardrobeOutfit = wardrobeOutfit
-        }
-        if viewModel.activeVRMModelDisplayName != activeVRMModelDisplayName {
-            viewModel.activeVRMModelDisplayName = activeVRMModelDisplayName
         }
     }
 

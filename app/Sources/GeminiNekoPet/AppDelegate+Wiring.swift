@@ -70,20 +70,9 @@ extension AppDelegate {
             self?.handleCommitVRMStudio(studio)
         }
         windowController.onActiveVRMModelChanged = { [weak self] _ in
-            self?.syncCurrentVRMWardrobe()
             if let snap = self?.stateStore.snapshot() {
                 self?.refreshUI(with: snap)
             }
-        }
-        windowController.onAccessoryLoadFailed = { [weak self] reason in
-            guard let self else { return }
-            let snap = self.stateStore.showCustomBubble(
-                title: "外置配饰未加载 ⚠",
-                body: reason,
-                mood: .apologizing,
-                duration: 4.5
-            )
-            self.refreshUI(with: snap)
         }
         windowController.onRoomPreferencesChanged = { [weak self] weather, camera, lampOn in
             self?.mutateConfig {
@@ -195,6 +184,7 @@ extension AppDelegate {
                 onToggleHidePet: { [weak self] in self?.handleToggleUserVisibility() },
                 onToggleMute: { [weak self] in self?.handleToggleQuickMute() },
                 onToggleInteractionLocked: { [weak self] in self?.handleToggleInteractionLocked() },
+                onToggleLiteMode: { [weak self] in self?.handleToggleLiteMode() },
                 onOpenSettings: { [weak self] in self?.openSettingsWindow() },
                 onResetPosition: { [weak self] in
                     guard let self else { return }
@@ -211,15 +201,12 @@ extension AppDelegate {
     func makeSettingsWindowController(initialSnapshot: PetSnapshot) -> SettingsWindowController {
         let settingsCallbacks = SettingsCallbacks(
             onSelectRenderMode: { [weak self] mode in
+                self?.modeBeforeRoom = nil
                 self?.mutateConfig(reloadRenderer: true) { $0.renderMode = mode }
             },
             onSelectGrowthSelection: { [weak self] selection in
                 self?.mutateConfig {
                     $0.growthSelection = selection
-                    if let current = $0.selectedVRMModel,
-                       VRMModelCatalog.isGrowthStageModel(relativePath: current) {
-                        $0.selectedVRMModel = nil
-                    }
                 }
             },
             onTriggerEvolutionFX: { [weak self] in self?.windowController?.triggerEvolutionSparkle() },
@@ -227,20 +214,20 @@ extension AppDelegate {
                 self?.mutateConfig {
                     $0.growthXP = 0
                     $0.growthSelection = .auto
-                    if let current = $0.selectedVRMModel,
-                       VRMModelCatalog.isGrowthStageModel(relativePath: current) {
-                        $0.selectedVRMModel = nil
-                    }
                 }
             },
             onSelectVRMModel: { [weak self] relativePath in
+                self?.modeBeforeRoom = nil
                 self?.mutateConfig(reloadRenderer: true) {
-                    $0.renderMode = .vrm
+                    // 换角色时留在原来的模式；新角色没有这个模式才回 3D
+                    let character = PetCharacter.allCases.first { $0.modelFilename == relativePath }
+                    if character?.supports($0.renderMode) != true { $0.renderMode = .vrm }
                     $0.selectedVRMModel = relativePath
                 }
             },
             onPlayVRMAAnimation: { [weak self] filename in
                 guard let self else { return }
+                guard !self.config.animatesChibi else { self.explainChibiOnDesktop(); return }
                 if self.config.renderMode != .vrm {
                     self.mutateConfig(reloadRenderer: true) { $0.renderMode = .vrm }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
@@ -253,9 +240,6 @@ extension AppDelegate {
             onSelectVRMQualityMode: { [weak self] mode in
                 self?.mutateConfig { $0.vrmQualityMode = mode }
             },
-            onToggleVRMStarClip: { [weak self] in
-                self?.mutateConfig { $0.vrmShowStarClip.toggle() }
-            },
             onToggleVRMChibiHead: { [weak self] in
                 self?.mutateConfig { $0.vrmChibiHeadScaleEnabled.toggle() }
             },
@@ -263,23 +247,6 @@ extension AppDelegate {
                 guard let self else { return }
                 self.vrmCatalog.ensureDirectoriesExist()
                 NSWorkspace.shared.open(self.vrmCatalog.rootURL)
-            },
-            onSelectLive2DModel: { [weak self] relativePath in
-                self?.mutateConfig(reloadRenderer: true) {
-                    $0.renderMode = .auto
-                    $0.selectedLive2DModel = relativePath
-                }
-            },
-            onReloadLive2D: { [weak self] in
-                guard let self else { return }
-                self.windowController?.reloadLive2DModel()
-                self.refreshSettingsCatalogs()
-                self.refreshUI(with: self.stateStore.snapshot())
-            },
-            onOpenLive2DFolder: { [weak self] in
-                guard let self else { return }
-                self.live2DCatalog.ensureDirectoriesExist()
-                NSWorkspace.shared.open(self.live2DCatalog.rootURL)
             },
             onPreviewPetScale: { [weak self] scale in self?.handlePreviewPetScale(scale) },
             onCommitPetScale: { [weak self] scale in self?.handleCommitPetScale(scale) },
@@ -295,18 +262,6 @@ extension AppDelegate {
             onPreviewVRMStudio: { [weak self] studio in self?.handlePreviewVRMStudio(studio) },
             onCommitVRMStudio: { [weak self] studio in self?.handleCommitVRMStudio(studio) },
             onToggleStudioObserveMode: { [weak self] enabled in self?.handleToggleStudioObserveMode(enabled) },
-            onTapWardrobeAccessory: { [weak self] acc in self?.handleTapWardrobeAccessory(acc) },
-            onClearWardrobeSlot: { [weak self] slot in self?.handleClearWardrobeSlot(slot) },
-            onSelectWardrobeTheme: { [weak self] theme in self?.handleSelectWardrobeTheme(theme) },
-            onResetWardrobeOutfit: { [weak self] in self?.handleResetWardrobeOutfit() },
-            onSelectCustomGLB: { [weak self] rel, slot in self?.handleSelectCustomGLB(relativePath: rel, slot: slot) },
-            onPreviewCustomGLBTransform: { [weak self] t in self?.handlePreviewCustomGLBTransform(t) },
-            onCommitCustomGLBTransform: { [weak self] t in self?.handleCommitCustomGLBTransform(t) },
-            onOpenAccessoriesFolder: { [weak self] in
-                guard let self else { return }
-                self.vrmCatalog.ensureDirectoriesExist()
-                NSWorkspace.shared.open(self.vrmCatalog.accessoriesDirectoryURL)
-            },
             onFeedSnack: { [weak self] snack in self?.handleFeedSnack(snack) },
             onSelectCareTitle: { [weak self] title in self?.handleSelectCareTitle(title) },
             onPerformIntimacyAction: { [weak self] action in self?.handlePerformIntimacyAction(action) },
@@ -315,12 +270,8 @@ extension AppDelegate {
             onDetachFromWindow: { [weak self] in self?.windowController?.detachFromWindow() },
             onToggleWander: { [weak self] in self?.mutateConfig { $0.wanderEnabled.toggle() } },
             onSelectDisplayMode: { [weak self] mode in
-                self?.mutateConfig {
-                    $0.displayMode = mode
-                    if mode == .cozyRoom {
-                        $0.renderMode = .vrm
-                    }
-                }
+                guard let self else { return }
+                self.goToPlace(mode == .cozyRoom ? self.config.roomScene : nil)
             },
             onToggleWindowSitting: { [weak self] in self?.mutateConfig { $0.windowSittingEnabled.toggle() } },
             onToggleEdgePeeking: { [weak self] in self?.mutateConfig { $0.edgePeekingEnabled.toggle() } },
@@ -341,8 +292,9 @@ extension AppDelegate {
             onToggleOfflineFallbackSound: { [weak self] in self?.mutateConfig { $0.offlineFallbackSoundEnabled.toggle() } },
             onToggleMuteWhenSourceAppActive: { [weak self] in self?.mutateConfig { $0.muteWhenSourceAppActive.toggle() } },
             onPreviewMood: { [weak self] mood in self?.previewMood(mood) },
+            onPreviewWaiting: { [weak self] in self?.previewWaiting() },
             onPreviewSleepy: { [weak self] in self?.previewSleepy() },
-            onTestSedentary: { [weak self] in self?.triggerSedentaryNow() },
+            onTestSedentary: { [weak self] in self?.previewSedentary() },
             onStartPomodoro: { [weak self] mins in self?.handleStartPomodoro(minutes: mins) },
             onTogglePausePomodoro: { [weak self] in self?.handleTogglePausePomodoro() },
             onStopPomodoro: { [weak self] in self?.handleStopPomodoro() },
@@ -353,6 +305,7 @@ extension AppDelegate {
                 }
             },
             onToggleApprovalReminder: { [weak self] in self?.mutateConfig { $0.approvalReminderEnabled.toggle() } },
+            onToggleReplyDigest: { [weak self] in self?.mutateConfig { $0.replyDigestEnabled.toggle() } },
             onToggleSedentary: { [weak self] in
                 self?.mutateConfig { $0.sedentaryReminderEnabled.toggle() }
                 self?.stateStore.resetSedentaryTimer()
@@ -401,7 +354,7 @@ extension AppDelegate {
     func makeQuickActionController(initialSnapshot: PetSnapshot) -> QuickActionOverlayController {
         return QuickActionOverlayController(
             snapshot: initialSnapshot,
-            renderMode: config.renderMode,
+            renderMode: config.shown.renderMode,
             callbacks: .init(
                 onOpenConversation: { [weak self] item in self?.openConversation(item) },
                 onAcknowledgeAll: { [weak self] in self?.acknowledgeAlerts() },
@@ -419,6 +372,7 @@ extension AppDelegate {
                 onToggleCloseUp: { [weak self] in self?.windowController?.toggleCloseUp() },
                 onGoToPlace: { [weak self] scene in self?.goToPlace(scene) },
                 onCycleRenderMode: { [weak self] in self?.handleCycleRenderMode() },
+                onToggleLiteMode: { [weak self] in self?.handleToggleLiteMode() },
                 onOpenSettings: { [weak self] in self?.openSettingsWindow() }
             )
         )

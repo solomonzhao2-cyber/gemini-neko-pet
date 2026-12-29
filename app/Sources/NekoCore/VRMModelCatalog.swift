@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 扫描到的本地 3D VRM 模型描述符
@@ -36,18 +37,10 @@ public struct VRMModelCatalog: Sendable {
         rootURL.appendingPathComponent("animations", isDirectory: true)
     }
 
-    public var accessoriesDirectoryURL: URL {
-        rootURL.appendingPathComponent("accessories", isDirectory: true)
-    }
-
-    /// 外置 .glb 配饰单文件体积硬上限（10 MB），防止超大模型拖垮 WebKit 显存
-    public static let maxCustomAccessoryBytes: Int = 10 * 1024 * 1024
-
     public func ensureDirectoriesExist() {
         let fm = FileManager.default
         try? fm.createDirectory(at: modelsDirectoryURL, withIntermediateDirectories: true)
         try? fm.createDirectory(at: animationsDirectoryURL, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: accessoriesDirectoryURL, withIntermediateDirectories: true)
 
         let readmeURL = rootURL.appendingPathComponent("README.txt")
         if !fm.fileExists(atPath: readmeURL.path) {
@@ -65,26 +58,44 @@ public struct VRMModelCatalog: Sendable {
         }
     }
 
-    /// 把发布版安装包自带的模型和动作放进本地目录；已有同名文件一律不动
-    public func installBundledAssets(from bundleRoot: URL) {
+    /// 以前安装包自带过、后来改进了的文件（SHA-256）；升级时只替换和它们一模一样的
+    public static let supersededBundledHashes: Set<String> = [
+        "0e86cb933938e21cd8a5f4dc824c6f16c84b66661bca2d841e78c28cdf4e0e7a" // v0.1.0～v0.1.2 的 gemini_tripo.vrm
+    ]
+
+    /// 把发布版安装包自带的模型和动作放进本地目录；已有同名文件不动，除非它就是旧安装包放的
+    public func installBundledAssets(from bundleRoot: URL, superseded: Set<String> = supersededBundledHashes) {
         let fm = FileManager.default
         for (folder, target) in [("models", modelsDirectoryURL), ("animations", animationsDirectoryURL)] {
             let source = bundleRoot.appendingPathComponent(folder, isDirectory: true)
             guard let names = try? fm.contentsOfDirectory(atPath: source.path) else { continue }
             for name in names where !name.hasPrefix(".") {
                 let destination = target.appendingPathComponent(name)
-                guard !fm.fileExists(atPath: destination.path) else { continue }
+                let exists = fm.fileExists(atPath: destination.path)
+                if exists && !Self.isSuperseded(destination, by: source.appendingPathComponent(name), hashes: superseded) { continue }
                 // 先拷成临时名再改名，中途退出不会留下半个模型
                 let partial = target.appendingPathComponent(".\(name).partial")
                 try? fm.removeItem(at: partial)
                 do {
                     try fm.copyItem(at: source.appendingPathComponent(name), to: partial)
-                    try fm.moveItem(at: partial, to: destination)
+                    if exists {
+                        _ = try fm.replaceItemAt(destination, withItemAt: partial)
+                    } else {
+                        try fm.moveItem(at: partial, to: destination)
+                    }
                 } catch {
                     fputs("[VRMModelCatalog] 放置自带文件 \(name) 失败: \(error.localizedDescription)\n", stderr)
                 }
             }
         }
+    }
+
+    /// 大小一样就当已是新版，不用每次启动都算一遍
+    private static func isSuperseded(_ installed: URL, by bundled: URL, hashes: Set<String>) -> Bool {
+        let size = { (url: URL) in (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize }
+        guard size(installed) != size(bundled),
+              let data = try? Data(contentsOf: installed, options: .mappedIfSafe) else { return false }
+        return hashes.contains(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
     }
 
     /// 扫描本地 animations/ 目录下所有 .vrma 动捕动作文件（返回相对路径列表）
@@ -104,36 +115,6 @@ public struct VRMModelCatalog: Sendable {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    /// 扫描本地 vrm/accessories/ 下轻量 .glb 外置配饰（过滤超 10MB 巨型文件与逃逸符号链接）
-    public func scanCustomAccessories() -> [String] {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: accessoriesDirectoryURL.path),
-              let enumerator = fm.enumerator(
-                at: accessoriesDirectoryURL,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                options: [.skipsHiddenFiles]
-              ) else {
-            return []
-        }
-        let resolvedBase = accessoriesDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let basePrefix = resolvedBase.hasSuffix("/") ? resolvedBase : (resolvedBase + "/")
-        var results: [String] = []
-        for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension.lowercased() == "glb" else { continue }
-            let resolvedFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
-            guard resolvedFile.path.hasPrefix(basePrefix) else { continue }
-            if let values = try? resolvedFile.resourceValues(forKeys: [.fileSizeKey]),
-               let size = values.fileSize, size > Self.maxCustomAccessoryBytes {
-                continue
-            }
-            let relative = String(resolvedFile.path.dropFirst(basePrefix.count))
-            if !relative.isEmpty {
-                results.append(relative)
-            }
-        }
-        return results.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
     public func scanModels() -> [VRMModelDescriptor] {
         let fm = FileManager.default
         guard fm.fileExists(atPath: modelsDirectoryURL.path),
@@ -149,7 +130,8 @@ public struct VRMModelCatalog: Sendable {
         var results: [VRMModelDescriptor] = []
 
         for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension.lowercased() == "vrm" else { continue }
+            guard fileURL.pathExtension.lowercased() == "vrm",
+                  !Self.retiredFilenames.contains(fileURL.lastPathComponent.lowercased()) else { continue }
             let fullPath = fileURL.standardizedFileURL.path
             guard fullPath.hasPrefix(basePath + "/") else { continue }
             let relative = String(fullPath.dropFirst(basePath.count + 1))
@@ -160,58 +142,21 @@ public struct VRMModelCatalog: Sendable {
         return results.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
     }
 
+    /// 默认角色 Gemini 娘的模型
+    public static let defaultModelFilename = "gemini_tripo.vrm"
+
+    // WHY-NOT: 最早试做的粉头发猫娘（尾巴翅膀是拼上去的），用户嫌诡异，不许再出现；文件不删，只是不认。
+    private static let retiredFilenames: Set<String> = [
+        "gemini_loli.vrm", "gemini_maiden.vrm", "gemini_mature.vrm", "geminineko.vrm", "vrm1_sample.vrm"
+    ]
+
+    /// 选中的模型还在就用它，没选或文件没了用 Gemini 娘，再没有就用第一个
     public func resolveActiveModel(preferredRelativePath: String?) -> VRMModelDescriptor? {
         let all = scanModels()
         if let preferred = preferredRelativePath,
            let matched = all.first(where: { $0.relativePath == preferred }) {
             return matched
         }
-        return all.first
-    }
-
-    /// 约定好的 Gemini 三阶成长 VRM 文件名映射
-    public static func growthStageFilename(for stage: PetGrowthStage) -> String {
-        switch stage {
-        case .kitten: return "gemini_loli.vrm"
-        case .maiden: return "gemini_maiden.vrm"
-        case .mature: return "gemini_mature.vrm"
-        }
-    }
-
-    /// 判断路径是否为内置 Gemini 三阶成长系列模型（切换成长形态时应自动联动替换）
-    public static func isGrowthStageModel(relativePath: String) -> Bool {
-        let base = URL(fileURLWithPath: relativePath).lastPathComponent.lowercased()
-        return PetGrowthStage.allCases.contains { growthStageFilename(for: $0) == base }
-    }
-
-    /// 按当前成长形态解析应加载的 3D VRM 模型：
-    /// - 若 preferredRelativePath 非空且文件存在，尊重用户显式点选的固定模型；
-    /// - 若 preferredRelativePath 为 nil（自动跟随三阶成长）或所选文件已不存在，按当前 stage 优先匹配 gemini_{loli,maiden,mature}.vrm，缺失时优雅降级。
-    public func resolveModel(for stage: PetGrowthStage, preferredRelativePath: String?) -> VRMModelDescriptor? {
-        let all = scanModels()
-        guard !all.isEmpty else { return nil }
-
-        if let preferred = preferredRelativePath,
-           let matched = all.first(where: { $0.relativePath == preferred }) {
-            return matched
-        }
-
-        let targetFilename = Self.growthStageFilename(for: stage)
-        if let stageMatched = all.first(where: {
-            URL(fileURLWithPath: $0.relativePath).lastPathComponent.lowercased() == targetFilename
-        }) {
-            return stageMatched
-        }
-
-        // 缺失对应阶段时优先回退至任一 Gemini 基准模型（首选 maiden），再回退首个可用模型
-        let fallbackOrder = ["gemini_maiden.vrm", "gemini_loli.vrm", "gemini_mature.vrm"]
-        for name in fallbackOrder {
-            if let hit = all.first(where: {
-                URL(fileURLWithPath: $0.relativePath).lastPathComponent.lowercased() == name
-            }) {
-                return hit
-            }
-        }
-        return all.first
+        return all.first { $0.relativePath == Self.defaultModelFilename } ?? all.first
     }
 }

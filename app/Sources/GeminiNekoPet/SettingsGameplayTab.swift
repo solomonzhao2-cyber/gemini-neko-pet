@@ -272,7 +272,8 @@ struct GameplaySettingsTab: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    ForEach(IntimacySpecialAction.allCases) { action in
+                    // Claude 娘和 GPT 娘不做转圈欢呼（不符合人设），按钮一起收起
+                    ForEach(IntimacySpecialAction.allCases.filter { $0 != .spinCheer || viewModel.config.personaVoice == .neko }) { action in
                         let unlocked = viewModel.snapshot.care.unlockedActions.contains(action.rawValue)
                             || viewModel.snapshot.care.intimacy >= action.requiredIntimacy
                         Button {

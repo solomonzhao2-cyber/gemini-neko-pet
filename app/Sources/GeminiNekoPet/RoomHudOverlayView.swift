@@ -154,19 +154,19 @@ struct RoomHudOverlayView: View {
                             RoomHudIconButton(
                                 icon: "laptopcomputer",
                                 highlighted: room?.activity == .deskCoding || room?.activity == .deskThinking,
-                                help: "唤猫娘去书桌陪你写代码",
+                                help: "唤她去书桌陪你写代码",
                                 action: callbacks.onGoToDesk
                             )
                             RoomHudIconButton(
                                 icon: "sofa.fill",
                                 highlighted: room?.activity == .sofaSit,
-                                help: "唤猫娘去布艺沙发坐下休息",
+                                help: "唤她去布艺沙发坐下休息",
                                 action: callbacks.onSitSofa
                             )
                             RoomHudIconButton(
                                 icon: "moon.zzz.fill",
                                 highlighted: room?.activity == .sofaNap,
-                                help: "让猫娘靠在沙发上打个盹",
+                                help: "让她靠在沙发上打个盹",
                                 action: callbacks.onNapSofa
                             )
                             // 伸懒腰只放右键面板：底栏再多一个按钮，最右边的「回桌面」会被挤出窗口

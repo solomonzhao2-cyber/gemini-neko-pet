@@ -300,6 +300,10 @@ export function createVRMRenderer(stageCanvas, postNative) {
       }
     });
     const isCompactAtlasModel = uniqueTextures.size <= 12;
+    const longSide = (t) => (t.image ? Math.max(t.image.naturalWidth || t.image.width || 0, t.image.naturalHeight || t.image.height || 0) : 0);
+    // WHY-NOT: 别只看贴图总数。Claude 娘、和服 Gemini 娘的五官各有小图，总数过 12，整身大图曾被压到 768，衣服全糊。
+    // 只有两三张大图的也是合图模型；VRoid 那种十几张 2K 的仍照常压
+    const hasFewLargeAtlases = [...uniqueTextures].filter((t) => longSide(t) >= 2048).length <= 3;
 
     vrm.scene.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
@@ -315,10 +319,9 @@ export function createVRMRenderer(stageCanvas, postNative) {
           if (!t || !t.isTexture || processed.has(t)) continue;
           processed.add(t);
           let maxDim = baseMaxDim;
-          if (maxDim > 0 && isCompactAtlasModel && t.image) {
-            const imgW = t.image.naturalWidth || t.image.videoWidth || t.image.width || 0;
-            const imgH = t.image.naturalHeight || t.image.videoHeight || t.image.height || 0;
-            if (Math.max(imgW, imgH) >= 3072) {
+          if (maxDim > 0 && t.image) {
+            const size = longSide(t);
+            if ((isCompactAtlasModel && size >= 3072) || (hasFewLargeAtlases && size >= 2048)) {
               // 4K 全身共享合图在节能/均衡档保留清晰下限，防止多部位共用一张图被压成马赛克
               const atlasFloor = profile.name === 'eco' ? 1024 : 2048;
               maxDim = Math.max(maxDim, atlasFloor);
@@ -422,7 +425,7 @@ export function createVRMRenderer(stageCanvas, postNative) {
   // WHY-NOT: 仅在模型加载完毕处于干净初始姿态（或切换头身缩放）时测量包围盒并脚底归零；
   // window.resize（如切换形态 0.28s 动画缩放窗口）严禁在动捕/转圈中途重算 Box3 改写 scene.position，
   // 否则会把模型位置挪偏或因 T-Pose 双臂宽度突变造成画面忽大忽小。
-  function fitCameraToAvatar(vrm, catTailRig, recenterScene = true) {
+  function fitCameraToAvatar(vrm, recenterScene = true) {
     if (!vrm) return;
     if (recenterScene) {
       vrm.scene.position.set(0, 0, 0);
@@ -466,12 +469,6 @@ export function createVRMRenderer(stageCanvas, postNative) {
       baseHeadHeightY = h * 0.84;
       cachedFramingHeight = h;
       cachedFramingWidth = effectiveW;
-
-      // 按实际模型身高自适应丝绒猫尾比例（Lv.1 Q 版自动缩至 ~0.72x 软萌小尾防蹭地，Lv.3 星辰略更蓬松）
-      if (catTailRig && catTailRig.root) {
-        const tailScale = clamp(h / 1.59, 0.72, 1.08);
-        catTailRig.root.scale.set(tailScale, tailScale, tailScale);
-      }
     }
     updateCameraFraming();
   }
@@ -518,12 +515,12 @@ export function createVRMRenderer(stageCanvas, postNative) {
     return tris;
   }
 
-  function handleResize(vrm, catTailRig) {
+  function handleResize(vrm) {
     const w = window.innerWidth || 260;
     const h = window.innerHeight || 320;
     renderer.setPixelRatio(getRenderPixelRatio());
     renderer.setSize(w, h, false);
-    fitCameraToAvatar(vrm, catTailRig, false);
+    fitCameraToAvatar(vrm, false);
     if (vrm) {
       renderer.render(scene, camera);
       setTimeout(() => sendAlphaMask(vrm), 60);

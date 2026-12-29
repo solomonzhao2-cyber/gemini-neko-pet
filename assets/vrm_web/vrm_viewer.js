@@ -1,3 +1,4 @@
+import { isCool } from './vrm_skirt.js';
 import { CHAT_EMOTIONS } from './vrm_chat_emotion.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils, VRMExpression, VRMExpressionMorphTargetBind } from '@pixiv/three-vrm';
@@ -6,7 +7,6 @@ import { createVRMRenderer, clamp } from './vrm_renderer.js';
 import { createVRMAController } from './vrm_vrma.js';
 import { createPoseController, preserveMicroMorphsBeforeCombine } from './vrm_pose.js';
 import { measureArm } from './vrm_arm_ik.js';
-import { createAccessoryRegistry } from './vrm_accessories.js';
 import { createFurnitureController } from './vrm_furniture.js';
 import { createCozyRoomController } from './vrm_room.js';
 import { createEmoteFXController } from './vrm_emote_fx.js';
@@ -34,22 +34,6 @@ let currentVrm = null;
 let currentModelURL = null;
 let loadGeneration = 0; // 单调递增加载代数，彻底防止快速切形态的并发 loadAsync 叠模竞态
 
-const accessoryRegistry = createAccessoryRegistry({
-  getMaxAniso: () => Math.min(
-    rendererCtx.getQualityProfile().maxAniso,
-    rendererCtx.renderer.capabilities.getMaxAnisotropy()
-  ),
-  onStatus: (payload) => {
-    markActive();
-    if (currentVrm && !isPowerSuspended) {
-      rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
-    }
-    postNative(payload);
-  }
-});
-const accessories = accessoryRegistry.animRefs;
-
-let showStarClip = false;
 let chibiHeadScaleEnabled = false;
 
 const state = {
@@ -168,18 +152,12 @@ let lastRoomCelebratedSeq = -1;
 let lastRoomActivitySig = '';
 let lastRoomSnapshotSig = '';
 
-function attachOrUpdateAccessories() {
-  if (!currentVrm || !currentVrm.humanoid) return;
-  accessoryRegistry.bindToVRM(currentVrm, rendererCtx.getBaseModelHeight(), chibiHeadScaleEnabled);
-}
-
 function applyChibiHeadScale(shouldReframe = true) {
   if (!currentVrm || !currentVrm.humanoid) return;
   const rawHead = currentVrm.humanoid.getRawBoneNode('head');
   if (!rawHead) return;
   const s = chibiHeadScaleEnabled ? 1.55 : 1.0;
   rawHead.scale.set(s, s, s);
-  accessoryRegistry.setChibiHead(chibiHeadScaleEnabled);
   if (shouldReframe) {
     rendererCtx.adjustFramingForChibiHead(chibiHeadScaleEnabled);
   }
@@ -327,7 +305,7 @@ function loop(nowMs) {
             } else if (rp.activity === 'celebrating' && !rp.celebrateInPlace) {
               if (rs.seq !== lastRoomCelebratedSeq) {
                 lastRoomCelebratedSeq = rs.seq;
-                const pool = ['Wave_Hello.vrma', 'Happy_Cheer.vrma'].filter((k) => vrmaCtrl.hasClip(k));
+                const pool = (isCool(currentVrm) ? ['Wave_Hello.vrma'] : ['Wave_Hello.vrma', 'Happy_Cheer.vrma']).filter((k) => vrmaCtrl.hasClip(k));
                 if (pool.length > 0) {
                   const clip = pool[Math.floor(Math.random() * pool.length)];
                   vrmaCtrl.fadeTo(clip, 0.30, { loopOnce: true, oneShotDuration: 2.8, forceRestart: true }, state.simTime);
@@ -370,8 +348,7 @@ function loop(nowMs) {
         dtSec,
         state,
         rendererCtx,
-        vrmaCtrl,
-        accessories
+        vrmaCtrl
       });
       emoteFxCtrl.update(dtSec, state.simTime, {
         vrm: currentVrm,
@@ -384,7 +361,6 @@ function loop(nowMs) {
         inRoom,
         rendererCtx
       });
-      accessoryRegistry.updateAnimations(state.simTime, state);
       applySpecialActionStageMotion();
       rendererCtx.scheduleShadowUpdate(targetFPS >= 58);
       rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
@@ -476,9 +452,6 @@ function applySpecialActionStageMotion() {
     rendererCtx.avatarRoot.position.y = 0;
     rendererCtx.avatarRoot.rotation.z = 0;
     rendererCtx.avatarRoot.rotation.y = baseYaw;
-    if (accessories.starClipMesh) {
-      accessories.starClipMesh.scale.setScalar(1.0);
-    }
     return;
   }
   const sp = state.specialStage;
@@ -498,9 +471,6 @@ function applySpecialActionStageMotion() {
     rendererCtx.avatarRoot.rotation.y = baseYaw + Math.sin(p * Math.PI * 2.0) * 0.32 * env;
     rendererCtx.avatarRoot.rotation.z = Math.sin(p * Math.PI * 2.0) * 0.03 * env;
     rendererCtx.avatarRoot.position.y = 0.075 * env + Math.sin(p * Math.PI * 4.0) * 0.014 * env;
-    if (accessories.starClipMesh) {
-      accessories.starClipMesh.scale.setScalar(1.0 + 0.32 * env * (0.5 + 0.5 * Math.sin(p * Math.PI * 6.0)));
-    }
   }
 }
 
@@ -512,9 +482,6 @@ function disposeCurrentVrm() {
     rendererCtx.hologramKeyboard.resetAnchor();
   }
   state.blushUniform = null;
-  // 统一先解绑并释放所有程序化与外置 .glb 挂件，防止切换模型时显存泄漏或纹理损坏
-  accessoryRegistry.detachAll();
-
   if (currentVrm) {
     rendererCtx.avatarRoot.remove(currentVrm.scene);
     VRMUtils.deepDispose(currentVrm.scene);
@@ -534,10 +501,6 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
   const nextQualityMode = (options && typeof options.qualityMode === 'string') ? options.qualityMode : null;
   if (options) {
     if (typeof options.chibiHead === 'boolean') chibiHeadScaleEnabled = options.chibiHead;
-    if (typeof options.showStarClip === 'boolean') {
-      showStarClip = options.showStarClip;
-      accessoryRegistry.setLegacyStarClip(showStarClip);
-    }
   }
 
   try {
@@ -559,6 +522,13 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
     VRMUtils.combineMorphs(vrm);
     vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
     VRMUtils.rotateVRM0(vrm);
+    // 白龙娘没有贴图，颜色画在顶点上；MToon 默认不看顶点颜色，模型里打了标记的才打开
+    vrm.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) {
+        if (m.userData && m.userData.nekoVertexColor && 'ignoreVertexColor' in m) m.ignoreVertexColor = false;
+      }
+    });
     await rendererCtx.optimizeVrmTextures(vrm);
 
     if (myGen !== loadGeneration) {
@@ -577,8 +547,7 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
     rendererCtx.avatarRoot.add(vrm.scene);
 
     applyChibiHeadScale(false);
-    rendererCtx.fitCameraToAvatar(vrm, null, true);
-    attachOrUpdateAccessories();
+    rendererCtx.fitCameraToAvatar(vrm, true);
 
     state.proceduralBlend = 1.0;
     poseCtrl.updatePoseAndExpressions({
@@ -586,8 +555,7 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
       dtSec: 0.016,
       state,
       rendererCtx,
-      vrmaCtrl,
-      accessories
+      vrmaCtrl
     });
     rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
     rendererCtx.sendAlphaMask(vrm);
@@ -625,7 +593,7 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
 }
 
 window.addEventListener('resize', () => {
-  rendererCtx.handleResize(currentVrm, accessories.catTailRig);
+  rendererCtx.handleResize(currentVrm);
   markActive();
 });
 
@@ -639,7 +607,6 @@ window.nekoBridge = {
     if (changed && currentModelURL) {
       loadVRM(currentModelURL, state.facingLeft, {
         chibiHead: chibiHeadScaleEnabled,
-        showStarClip,
         qualityMode: rendererCtx.getQualityMode()
       });
     }
@@ -720,9 +687,18 @@ window.nekoBridge = {
     markActive();
   },
   // 立刻画一帧并等显卡真正画完；原生端据此决定何时撤掉加载画面
+  // WHY-NOT: 必须走完整的一帧（先让房间摆好灯光再画）。只调 render 时灯光还没就位，撤掉加载画面后
+  // 下一帧又要重新准备三十多种材质，新装的机器会卡十几秒，画面停在「有人没房间」。
   renderRoomNow() {
     const { renderer, scene, camera } = rendererCtx;
-    renderer.render(scene, camera);
+    if (isPowerSuspended) {
+      renderer.render(scene, camera);
+    } else {
+      stopLoopTimers();
+      isSleepingZeroFPS = false;
+      nextTargetFrameMs = 0;
+      loop(performance.now());
+    }
     const gl = renderer.getContext();
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     return true;
@@ -919,26 +895,6 @@ window.nekoBridge = {
     chibiHeadScaleEnabled = !!enabled;
     applyChibiHeadScale(true);
   },
-  setShowStarClip(enabled) {
-    showStarClip = !!enabled;
-    accessoryRegistry.setLegacyStarClip(showStarClip);
-    markActive();
-    if (currentVrm && !isPowerSuspended) {
-      rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
-    }
-  },
-  setWardrobe(outfitObj) {
-    accessoryRegistry.setWardrobe(outfitObj);
-    markActive();
-    if (currentVrm && !isPowerSuspended) {
-      rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
-      const now = performance.now();
-      if (now - lastMaskAt >= 180) {
-        lastMaskAt = now;
-        rendererCtx.sendAlphaMask(currentVrm);
-      }
-    }
-  },
   setStudioParams(params) {
     rendererCtx.setStudioParams(params);
     markActive();
@@ -961,6 +917,8 @@ window.nekoBridge = {
   playSpecialAction(actionId) {
     const id = String(actionId || '');
     if (!id) return;
+    // WHY-NOT: Claude 娘不做转圈欢呼，用户觉得不符合人设，别加回来
+    if (id === 'spin_cheer' && isCool(currentVrm)) return;
     state.isSleepy = false;
     state.isWalking = false;
     state.specialActionId = id;
@@ -1026,8 +984,7 @@ window.nekoBridge = {
       room: roomCtrl.getState(),
       emoteKind: emoteFxCtrl.getActiveKind(),
       headQuat: q ? [q.x, q.y, q.z, q.w] : null,
-      studio: rendererCtx.getStudioState(),
-      wardrobe: accessoryRegistry.getDebugInfo()
+      studio: rendererCtx.getStudioState()
     };
   },
   cancelLoad() {

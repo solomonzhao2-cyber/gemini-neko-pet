@@ -22,6 +22,7 @@ final class StatusBarController: NSObject {
         let onToggleHidePet: () -> Void
         let onToggleMute: () -> Void
         let onToggleInteractionLocked: () -> Void
+        let onToggleLiteMode: () -> Void
         let onOpenSettings: () -> Void
         let onResetPosition: () -> Void
         let onQuit: () -> Void
@@ -30,6 +31,8 @@ final class StatusBarController: NSObject {
     private let statusItem: NSStatusItem
     private let callbacks: Callbacks
 
+    private let headpatItem = NSMenuItem(title: "摸摸猫娘头 ♥", action: nil, keyEquivalent: "")
+    private let chatItem = NSMenuItem(title: "和猫娘聊一句…", action: nil, keyEquivalent: "")
     private let summaryHeaderItem = NSMenuItem(title: "状态：待机中 · ✦ 30 币", action: nil, keyEquivalent: "")
     private let livingRoomMenuItem = NSMenuItem(title: "去客厅 🛋️", action: #selector(handleGoToPlace), keyEquivalent: "")
     private let bedroomMenuItem = NSMenuItem(title: "去卧室 🛏️", action: #selector(handleGoToPlace), keyEquivalent: "")
@@ -46,6 +49,8 @@ final class StatusBarController: NSObject {
     private let visibilityMenuItem = NSMenuItem(title: "隐藏桌宠", action: #selector(handleToggleHidePet), keyEquivalent: "")
     private let muteMenuItem = NSMenuItem(title: "一键静音（角标常亮）", action: #selector(handleToggleMute), keyEquivalent: "")
     private let lockMenuItem = NSMenuItem(title: "锁定位置穿透（按住 ⌥ 临时操作）", action: #selector(handleToggleInteractionLocked), keyEquivalent: "")
+    private let liteMenuItem = NSMenuItem(title: "简洁模式（只管提醒，最省电）", action: #selector(handleToggleLiteMode), keyEquivalent: "")
+    private let playRootItem = NSMenuItem(title: "桌面玩具与幻化坐具", action: nil, keyEquivalent: "")
     private let playSubmenu = NSMenu()
     private var activeToyMode: PetToyMode = .none
     private var isSittingOnWindow: Bool = false
@@ -78,12 +83,17 @@ final class StatusBarController: NSObject {
         isHiddenByFullscreen: Bool,
         isMuted: Bool,
         isInteractionLocked: Bool,
+        isLiteMode: Bool,
+        hidesDesktopPlay: Bool,
         pomodoroFocusMinutes: Int,
         pendingTodoCount: Int,
         bossKeyEnabled: Bool,
         bossKeyShortcut: BossKeyShortcut,
-        hotKeyStatus: HotKeyRegistrationStatus
+        hotKeyStatus: HotKeyRegistrationStatus,
+        callName: String
     ) {
+        headpatItem.title = "摸摸\(callName)头 ♥"
+        chatItem.title = "和\(callName)聊一句…"
         self.activeToyMode = activeToyMode
         self.isSittingOnWindow = isSittingOnWindow
         self.activeAerialSeat = activeAerialSeat
@@ -142,6 +152,9 @@ final class StatusBarController: NSObject {
         lockMenuItem.title = isInteractionLocked ? "解除位置穿透锁定" : "锁定位置穿透（按住 ⌥ 临时操作）"
         lockMenuItem.state = isInteractionLocked ? .on : .off
 
+        liteMenuItem.state = isLiteMode ? .on : .off
+        playRootItem.isHidden = hidesDesktopPlay
+
         rebuildConversationsSubmenu(snapshot.conversations)
         rebuildRecentAlertsSubmenuIfNeeded(snapshot.recentAlerts)
         rebuildQuickPlaySubmenu()
@@ -173,7 +186,7 @@ final class StatusBarController: NSObject {
         if isMuted { tipParts.append("已静音") }
         if isLocked { tipParts.append("已锁定穿透") }
         if hotKeyStatus.isConflict { tipParts.append("老板键冲突") }
-        button.toolTip = tipParts.joined(separator: " · ") + "（右键猫娘打开快捷互动环）"
+        button.toolTip = tipParts.joined(separator: " · ") + "（右键她打开快捷互动环）"
     }
 
     private func configureMenu() {
@@ -185,7 +198,7 @@ final class StatusBarController: NSObject {
         menu.addItem(.separator())
 
         // 1. 摸摸猫娘头 & 她在哪：客厅 / 卧室 / 桌面
-        let headpatItem = NSMenuItem(title: "摸摸猫娘头 ♥", action: #selector(handleHeadpat), keyEquivalent: "")
+        headpatItem.action = #selector(handleHeadpat)
         headpatItem.target = self
         menu.addItem(headpatItem)
 
@@ -213,15 +226,14 @@ final class StatusBarController: NSObject {
         menu.addItem(stopPomodoroItem)
 
         // 4. 快捷玩具与空中幻化坐具子菜单
-        let playRoot = NSMenuItem(title: "桌面玩具与幻化坐具", action: nil, keyEquivalent: "")
-        playRoot.submenu = playSubmenu
-        menu.addItem(playRoot)
+        playRootItem.submenu = playSubmenu
+        menu.addItem(playRootItem)
 
         // 5. 今日待办与按需轻聊
         todoMenuItem.target = self
         menu.addItem(todoMenuItem)
 
-        let chatItem = NSMenuItem(title: "和猫娘聊一句…", action: #selector(handleOpenQuickChat), keyEquivalent: "")
+        chatItem.action = #selector(handleOpenQuickChat)
         chatItem.target = self
         menu.addItem(chatItem)
 
@@ -236,6 +248,9 @@ final class StatusBarController: NSObject {
 
         lockMenuItem.target = self
         menu.addItem(lockMenuItem)
+
+        liteMenuItem.target = self
+        menu.addItem(liteMenuItem)
 
         menu.addItem(.separator())
 
@@ -417,6 +432,7 @@ final class StatusBarController: NSObject {
     @objc private func handleToggleHidePet() { callbacks.onToggleHidePet() }
     @objc private func handleToggleMute() { callbacks.onToggleMute() }
     @objc private func handleToggleInteractionLocked() { callbacks.onToggleInteractionLocked() }
+    @objc private func handleToggleLiteMode() { callbacks.onToggleLiteMode() }
     @objc private func handleOpenSettings() { callbacks.onOpenSettings() }
     @objc private func handleResetPosition() { callbacks.onResetPosition() }
     @objc private func handleQuit() { callbacks.onQuit() }

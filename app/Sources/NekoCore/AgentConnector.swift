@@ -36,12 +36,12 @@ public struct AgentConnector: Sendable {
     }
 
     /// 接入脚本认的工具名，和它要改的设置文件（相对用户目录，与 install_claude_hook.sh 保持一致）
-    private struct HookTarget {
+    struct HookTarget: Equatable {
         let tool: String
         let path: String
     }
 
-    private static func hookTargets(of agent: AgentKind) -> [HookTarget] {
+    static func hookTargets(of agent: AgentKind) -> [HookTarget] {
         switch agent {
         case .claudeCode: return [HookTarget(tool: "claude", path: ".claude/settings.json")]
         case .codex: return [HookTarget(tool: "codex", path: ".codex/hooks.json")]

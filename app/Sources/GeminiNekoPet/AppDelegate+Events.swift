@@ -17,6 +17,9 @@ extension AppDelegate {
     }
 
     func runPeriodicChecks() {
+        if let previewExpiredSnap = stateStore.expirePreviewIfNeeded() {
+            refreshUI(with: previewExpiredSnap)
+        }
         if let decayedSnap = stateStore.evaluateMoodDecay() {
             refreshUI(with: decayedSnap)
         }
@@ -34,6 +37,18 @@ extension AppDelegate {
         for stop in stateStore.takeDueDeferredStops() {
             handleIncomingEvent(stop)
         }
+        // 要赶在「看过即消」之前算，否则一回来碰下鼠标就全消了
+        let lastInput = IDEFocusSwitcher.lastUserInputDate()
+        if Date().timeIntervalSince(lastInput) >= config.awaySeconds {
+            awaySince = awaySince ?? lastInput
+        } else if let since = awaySince {
+            awaySince = nil
+            readConversationRecords()
+            if let summary = stateStore.welcomeBack(awaySince: since) {
+                appendAuditLine("\(Self.auditDateFormatter.string(from: Date())) kind=welcome_back unread=\(summary.unreadCount)\n")
+                refreshUI(with: summary)
+            }
+        }
         let current = stateStore.snapshot()
         // 有未读时每次都读，好及时消掉；平时只是补标题，隔一会儿读一次就够
         let titlesDue = Date().timeIntervalSince(conversationRecordsReadAt) >= config.conversationTitleRefreshSeconds
@@ -43,7 +58,7 @@ extension AppDelegate {
         }
         if current.hasUnreadAlert,
            let seen = stateStore.acknowledgeSeenAlerts(
-               lastInputAt: IDEFocusSwitcher.lastUserInputDate(),
+               lastInputAt: lastInput,
                views: conversationRecords.compactMapValues(\.view),
                isFrontmost: { IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: $0) }
            ) {
@@ -115,7 +130,7 @@ extension AppDelegate {
 
         // 小房间模式下：将任务完成/报错作为一次性事件消费（按任务时长分级庆祝，不被 10s 回落截断）
         if !event.isSubagent && event.kind == .stop && event.fullyIdle != false {
-            if effect.soundCue == .completion {
+            if effect.soundCue == .completion || effect.soundCue == .attention {
                 windowController?.notifyRoomTaskCompleted(durationSeconds: workDurationBeforeEvent)
             } else if effect.soundCue == .apology {
                 windowController?.notifyRoomTaskFailed()
@@ -134,9 +149,14 @@ extension AppDelegate {
         }
 
         // 仅对外部真实 Stop 的普通完成音做前台静默与短延迟取消门控；报错音 .apology 与预览试播绝不拦截
-        if !bypassAudioGate && event.kind == .stop && effect.soundCue == .completion {
-            if !config.shouldPlaySound(for: .completion) {
+        if !bypassAudioGate && event.kind == .stop, let cue = effect.soundCue, cue != .apology {
+            if !config.shouldPlaySound(for: cue) {
                 appendEventAuditLog(event: event, effect: effect, gate: "sound_muted")
+                applyEffect(effect, suppressAudio: true)
+                return
+            }
+            if cue == .completion && config.isQuickTask(seconds: workDurationBeforeEvent) {
+                appendEventAuditLog(event: event, effect: effect, gate: "quick_muted")
                 applyEffect(effect, suppressAudio: true)
                 return
             }
@@ -174,6 +194,7 @@ extension AppDelegate {
         delay: TimeInterval
     ) {
         pendingCompletionSoundItems[conversationId]?.cancel()
+        let cue = effect.soundCue ?? .completion
         let phraseKey = effect.voicePhraseKey
         let voiceText = effect.voiceText
         let convPrefix = String(conversationId.prefix(8))
@@ -190,7 +211,7 @@ extension AppDelegate {
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_stale_skipped\n")
                 return
             }
-            guard self.config.shouldPlaySound(for: .completion) else {
+            guard self.config.shouldPlaySound(for: cue) else {
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_sound_muted\n")
                 return
             }
@@ -198,8 +219,8 @@ extension AppDelegate {
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_frontmost_muted\n")
                 return
             }
-            self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_played cue=completion\n")
-            self.voiceEngine.playEffect(cue: .completion, phraseKey: phraseKey, text: voiceText)
+            self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_played cue=\(cue.rawValue)\n")
+            self.voiceEngine.playEffect(cue: cue, phraseKey: phraseKey, text: voiceText)
         }
         pendingCompletionSoundItems[conversationId] = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
@@ -330,54 +351,32 @@ extension AppDelegate {
     }
 
     func previewSleepy() {
-        acknowledgeAlerts()
-        let idleEffect = stateStore.handle(PetEvent(kind: .idle, conversationId: "preview"))
-        refreshUI(with: idleEffect.snapshot)
+        playPreview(.sleepy)
         windowController?.previewSleepy()
     }
 
-    func triggerSedentaryNow() {
-        let effect = stateStore.triggerSedentaryReminderNow()
-        applyEffect(effect)
+    func previewSedentary() {
+        playPreview(.sedentary)
+    }
+
+    func previewWaiting() {
+        playPreview(.waiting)
     }
 
     func previewMood(_ mood: PetMood) {
-        switch mood {
-        case .idle:
-            acknowledgeAlerts()
-            let idleEffect = stateStore.handle(PetEvent(kind: .idle, conversationId: "preview"))
-            refreshUI(with: idleEffect.snapshot)
-        case .thinking:
-            handleIncomingEvent(PetEvent(
-                kind: .preInvocation,
-                conversationId: "preview",
-                message: "正在努力思考最优方案中喵…",
-                project: "gemini-neko-pet"
-            ))
-        case .coding:
-            handleIncomingEvent(PetEvent(
-                kind: .preToolUse,
-                conversationId: "preview",
-                message: "全速敲代码执行工具中 ✦",
-                project: "gemini-neko-pet",
-                toolName: "edit_file"
-            ))
-        case .celebrating:
-            handleIncomingEvent(PetEvent(
-                kind: .stop,
-                conversationId: "preview",
-                status: "ok",
-                message: "任务完成啦！主人快来看看喵 ★",
-                project: "gemini-neko-pet"
-            ), bypassAudioGate: true)
-        case .apologizing:
-            handleIncomingEvent(PetEvent(
-                kind: .stop,
-                conversationId: "preview",
-                status: "error",
-                message: "呜呜出错啦，需要主人确认一下喵…",
-                project: "gemini-neko-pet"
-            ), bypassAudioGate: true)
+        playPreview(.mood(mood))
+    }
+
+    /// 设置页无害试播：只切换展示态并播对应提示音/语音，不走真实事件管线、不记日志、不改动养成或未读
+    private func playPreview(_ kind: PetStateStore.PreviewKind) {
+        let effect = stateStore.preview(kind)
+        refreshUI(with: effect.snapshot)
+        if let cue = effect.soundCue {
+            voiceEngine.playEffect(
+                cue: cue,
+                phraseKey: effect.voicePhraseKey,
+                text: effect.voiceText
+            )
         }
     }
 
@@ -424,7 +423,7 @@ extension AppDelegate {
 
     func handleContinuousPetting() {
         let effect = stateStore.triggerContinuousPetting()
-        if config.renderMode == .sprite {
+        if config.shown.renderMode == .sprite {
             windowController?.triggerNativePoke(region: "head")
         }
         if !effect.debounced {

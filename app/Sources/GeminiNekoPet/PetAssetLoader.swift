@@ -19,6 +19,12 @@ enum PetSpritePose: String, CaseIterable, Hashable, Sendable {
     case walk2 = "walk_2"
     case dragged = "dragged"
     case sleepy = "sleepy"
+    /// 等你确认
+    case waiting = "waiting"
+    /// 各人的三个招牌动作
+    case special = "special"
+    case special2 = "special2"
+    case special3 = "special3"
 
     /// 缺失帧时的优先回退顺序，确保 Lv.2/Lv.3 尚未铺满全帧时也 100% 流畅不崩
     var fallbackChain: [PetSpritePose] {
@@ -38,6 +44,8 @@ enum PetSpritePose: String, CaseIterable, Hashable, Sendable {
         case .walk2: return [.walk1, .idle]
         case .dragged: return [.apologizing, .idle]
         case .sleepy: return [.blink, .idle]
+        case .waiting: return [.thinking, .idle]
+        case .special, .special2, .special3: return [.idle]
         }
     }
 }
@@ -49,6 +57,8 @@ struct StageSpritePack {
     let masks: [PetSpritePose: AlphaHitMask]
     /// 实际存在于磁盘的原始姿势集合（用于判断是否拥有真正的双帧迈步/敲键盘等）
     let nativePoses: Set<PetSpritePose>
+    /// 会动的版本（带透明的循环小视频），没有就是空的
+    var clips: [PetSpritePose: URL] = [:]
 
     func image(for pose: PetSpritePose) -> NSImage? {
         if let direct = frames[pose] { return direct }
@@ -66,6 +76,11 @@ struct StageSpritePack {
         return masks[.idle]
     }
 
+    func clip(for pose: PetSpritePose) -> URL? {
+        // 待着那段自己会眨眼
+        clips[pose == .blink ? .idle : pose]
+    }
+
     func hasNative(_ pose: PetSpritePose) -> Bool {
         nativePoses.contains(pose)
     }
@@ -74,7 +89,9 @@ struct StageSpritePack {
 /// 猫娘多阶段多帧透明精灵加载器（按当前活跃成长阶段按需加载并释放非活跃阶段，守住超省内存底线）
 @MainActor
 final class PetAssetLoader {
-    private var loadedStage: PetGrowthStage?
+    /// 用哪个角色的 Q 版图；nil 表示还没定，按成长阶段走
+    var litePersona: PersonaVoice?
+    private var loadedFolder: String?
     private var activePack: StageSpritePack?
     private var legacyCache: [PetMood: NSImage] = [:]
 
@@ -82,13 +99,22 @@ final class PetAssetLoader {
         preloadLegacyFallback()
     }
 
+    private static func liteFolder(for persona: PersonaVoice) -> String {
+        switch persona {
+        case .neko: return "gemini"
+        case .lady: return "claude"
+        case .dragon: return "gpt"
+        }
+    }
+
     /// 获取指定阶段的完整精灵包；切换阶段时释放旧阶段位图缓存，避免三阶 40+ 帧常驻吃内存
     func spritePack(for stage: PetGrowthStage) -> StageSpritePack {
-        if loadedStage == stage, let pack = activePack {
+        let folder = litePersona.map(Self.liteFolder) ?? stage.assetFolder
+        if loadedFolder == folder, let pack = activePack {
             return pack
         }
-        let pack = buildPack(for: stage)
-        loadedStage = stage
+        let pack = buildPack(for: litePersona == nil ? stage : .kitten, folder: folder)
+        loadedFolder = folder
         activePack = pack
         return pack
     }
@@ -107,17 +133,19 @@ final class PetAssetLoader {
         return pack.image(for: pose) ?? legacyCache[mood] ?? legacyCache[.idle]
     }
 
-    private func buildPack(for stage: PetGrowthStage) -> StageSpritePack {
+    private func buildPack(for stage: PetGrowthStage, folder: String) -> StageSpritePack {
         var frames: [PetSpritePose: NSImage] = [:]
         var masks: [PetSpritePose: AlphaHitMask] = [:]
         var nativePoses = Set<PetSpritePose>()
+        var clips: [PetSpritePose: URL] = [:]
 
         for pose in PetSpritePose.allCases {
-            if let img = loadStageImage(stage: stage, stem: pose.rawValue) {
+            if let img = Self.loadStageImage(folder: folder, stem: pose.rawValue) {
                 frames[pose] = img
                 masks[pose] = AlphaHitMask(from: img, size: 64, spriteInsetRatio: 0.05)
                 nativePoses.insert(pose)
             }
+            clips[pose] = Self.stageFileURL(folder: folder, name: "anim/\(pose.rawValue).mov")
         }
 
         // 若某阶段目录缺失，用旧版 assets/neko/ 兜底保证绝不白屏
@@ -141,7 +169,8 @@ final class PetAssetLoader {
             stage: stage,
             frames: frames,
             masks: masks,
-            nativePoses: nativePoses
+            nativePoses: nativePoses,
+            clips: clips
         )
     }
 
@@ -153,21 +182,19 @@ final class PetAssetLoader {
         }
     }
 
-    private func loadStageImage(stage: PetGrowthStage, stem: String) -> NSImage? {
-        let relPath = "\(stage.assetFolder)/\(stem).png"
-        for dir in candidateDirectories(subpath: "neko_v2") {
-            let fileURL = dir.appendingPathComponent(relPath)
-            if FileManager.default.fileExists(atPath: fileURL.path),
-               let image = NSImage(contentsOf: fileURL) {
-                return image
-            }
-        }
-        return nil
+    static func loadStageImage(folder: String, stem: String) -> NSImage? {
+        stageFileURL(folder: folder, name: "\(stem).png").flatMap { NSImage(contentsOf: $0) }
+    }
+
+    private static func stageFileURL(folder: String, name: String) -> URL? {
+        candidateDirectories(subpath: "neko_v2")
+            .map { $0.appendingPathComponent("\(folder)/\(name)") }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func loadLegacyImage(for mood: PetMood) -> NSImage? {
         let filename = "\(mood.rawValue).png"
-        for dir in candidateDirectories(subpath: "neko") {
+        for dir in Self.candidateDirectories(subpath: "neko") {
             let fileURL = dir.appendingPathComponent(filename)
             if FileManager.default.fileExists(atPath: fileURL.path),
                let image = NSImage(contentsOf: fileURL) {
@@ -177,7 +204,7 @@ final class PetAssetLoader {
         return nil
     }
 
-    private func candidateDirectories(subpath: String) -> [URL] {
+    private static func candidateDirectories(subpath: String) -> [URL] {
         var dirs: [URL] = []
         if let resourceURL = Bundle.main.resourceURL {
             dirs.append(resourceURL.appendingPathComponent(subpath, isDirectory: true))

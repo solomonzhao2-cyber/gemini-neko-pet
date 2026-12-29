@@ -318,6 +318,20 @@ struct UnixSocketServerTests {
         #expect(delivered.first(where: { $0.conversationId == "ipc-sub-file" })?.isSubagent == true)
     }
 
+    @Test("Antigravity 的最后一条回复：从记录末尾读；这一轮还没写进来就不显示，别拿上一轮的")
+    func antigravityReplyComesFromTranscriptTail() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("neko-reply-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let padding = #"{"type":"GENERIC","content":""# + String(repeating: "甲", count: 60_000) + #""}"# + "\n"
+        let answered = padding + #"{"type":"USER_INPUT","content":"改一下"}"# + "\n" + #"{"type":"PLANNER_RESPONSE","content":"改好了。"}"# + "\n"
+        try Data(answered.utf8).write(to: file)
+        #expect(AntigravityReplyReader.lastReply(atPath: file.path) == "改好了。")
+        try Data((answered + #"{"type":"USER_INPUT","content":"再改"}"# + "\n").utf8).write(to: file)
+        #expect(AntigravityReplyReader.lastReply(atPath: file.path) == nil)
+        #expect(AntigravityReplyReader.lastReply(atPath: file.path + ".none") == nil)
+        #expect(AntigravityReplyReader.lastReply(atPath: NSTemporaryDirectory()) == nil)
+    }
+
     private func sendRawHTTP(to socketPath: String, request: String) throws -> String {
         try sendChunkedHTTP(to: socketPath, chunks: [request])
     }

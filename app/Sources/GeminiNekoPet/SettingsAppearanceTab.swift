@@ -11,40 +11,17 @@ struct AppearanceSettingsTab: View {
     var body: some View {
         CharacterSettingsCard(viewModel: viewModel, callbacks: callbacks)
 
-        SettingsSectionCard(title: "形象渲染引擎") {
+        SettingsSectionCard(title: "\(character.title)的模式") {
             HStack(spacing: 10) {
-                EngineOptionCard(
-                    systemImage: "cube.transparent",
-                    title: "3D VRM",
-                    subtitle: "立体三阶 · 动捕",
-                    isSelected: viewModel.config.renderMode == .vrm
-                ) {
-                    callbacks.onSelectRenderMode(.vrm)
-                }
-                EngineOptionCard(
-                    systemImage: "sparkles",
-                    title: "外部 Live2D",
-                    subtitle: "立绘骨骼驱动",
-                    isSelected: viewModel.config.renderMode == .auto
-                ) {
-                    callbacks.onSelectRenderMode(.auto)
-                }
-                EngineOptionCard(
-                    systemImage: "heart.circle.fill",
-                    title: "2D 精灵",
-                    subtitle: "极省电 0.9% CPU",
-                    isSelected: viewModel.config.renderMode == .sprite
-                ) {
-                    callbacks.onSelectRenderMode(.sprite)
-                }
+                modeCard(.vrm, "cube.transparent", "3D", "会走动 · 能进房间", missing: "缺模型文件")
+                modeCard(.sprite, "sparkles", "动画版", "Q 版动画 · 省电", missing: "还没做")
+                modeCard(.lite, "leaf.fill", "简洁模式", "只管提醒 · 最省电", missing: "还没做")
             }
         }
 
         AppearanceDisplayControlsCard(viewModel: viewModel, callbacks: callbacks)
 
-        VRMWardrobeSettingsCard(viewModel: viewModel, callbacks: callbacks)
-
-        SettingsSectionCard(title: "三阶成长与 3D 表现") {
+        SettingsSectionCard(title: "成长与 3D 表现") {
             NekoFormRow(title: "成长形态", subtitle: viewModel.snapshot.growth.summaryText) {
                 NekoSegmentedControl(
                     items: PetGrowthSelection.allCases,
@@ -67,21 +44,8 @@ struct AppearanceSettingsTab: View {
 
             NekoFormDivider()
 
-            NekoFormRow(title: "Gemini 四角星发饰") {
-                Toggle("", isOn: Binding(
-                    get: { viewModel.config.vrmShowStarClip },
-                    set: { _ in callbacks.onToggleVRMStarClip() }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
-
-            NekoFormDivider()
-
             HStack(spacing: 8) {
                 Menu("3D 模型（\(viewModel.availableVRMModels.count)）") {
-                    Button("跟随成长自动切换三阶") { callbacks.onSelectVRMModel(nil) }
-                    Divider()
                     ForEach(viewModel.availableVRMModels, id: \.relativePath) { m in
                         Button(m.displayName) { callbacks.onSelectVRMModel(m.relativePath) }
                     }
@@ -104,12 +68,7 @@ struct AppearanceSettingsTab: View {
             }
         }
 
-        // 正在用 Live2D 时，切换模型是常用操作，直接露出来
-        if viewModel.config.renderMode == .auto {
-            live2DCard
-        }
-
-        SettingsAdvancedGroup(tab: .appearance, hint: "打光与镜头、Q 版大头、Live2D", viewModel: viewModel) {
+        SettingsAdvancedGroup(tab: .appearance, hint: "打光与镜头、Q 版大头", viewModel: viewModel) {
             VRMStudioSettingsCard(viewModel: viewModel, callbacks: callbacks)
 
             SettingsSectionCard(title: "实验") {
@@ -122,33 +81,32 @@ struct AppearanceSettingsTab: View {
                     .toggleStyle(.switch)
                 }
             }
-
-            if viewModel.config.renderMode != .auto {
-                live2DCard
-            }
         }
     }
 
-    private var live2DCard: some View {
-        SettingsSectionCard(title: "外部 Live2D 运行时") {
-            NekoFormRow(
-                title: "Cubism 运行时与本地模型",
-                subtitle: "Cubism4 \(viewModel.hasCubism4Core ? "✓" : "未放") · Cubism2 \(viewModel.hasCubism2Core ? "✓" : "未放") · 已检测到 \(viewModel.availableLive2DModels.count) 套"
-            ) {
-                HStack(spacing: 8) {
-                    Menu("切换模型") {
-                        ForEach(viewModel.availableLive2DModels, id: \.relativePath) { m in
-                            Button(m.displayName) { callbacks.onSelectLive2DModel(m.relativePath) }
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(viewModel.availableLive2DModels.isEmpty)
+    private var character: PetCharacter { .current(in: viewModel.config) }
 
-                    NekoSubtleButton(title: "重载", action: callbacks.onReloadLive2D)
-                    NekoSubtleButton(title: "打开目录…", action: callbacks.onOpenLive2DFolder)
-                }
-            }
+    private func isAvailable(_ mode: RenderMode) -> Bool {
+        guard character.supports(mode) else { return false }
+        guard mode == .vrm else { return true }
+        // 没指定模型时用默认的，有任意一个就行
+        guard let path = viewModel.config.selectedVRMModel else { return !viewModel.availableVRMModels.isEmpty }
+        return viewModel.availableVRMModels.contains { $0.relativePath == path }
+    }
+
+    private func modeCard(_ mode: RenderMode, _ systemImage: String, _ title: String, _ subtitle: String, missing: String) -> some View {
+        let available = isAvailable(mode)
+        let selected = viewModel.config.renderMode == mode
+        return EngineOptionCard(
+            systemImage: systemImage,
+            title: title,
+            subtitle: available ? subtitle : missing,
+            isSelected: selected
+        ) {
+            if !selected { callbacks.onSelectRenderMode(mode) }
         }
+        .disabled(!available)
+        .opacity(available ? 1 : 0.4)
     }
 
     private func growthShortLabel(_ sel: PetGrowthSelection) -> String {

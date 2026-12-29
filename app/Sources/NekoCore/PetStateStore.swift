@@ -7,11 +7,27 @@ import Foundation
 public final class PetStateStore {
     public static let maxAlertHistoryCount: Int = 20
 
+    /// 设置页无害试播类型（只短暂覆写展示态与试播气泡，绝不改真实会话、币/亲密度/经验、未读或久坐计时）
+    public enum PreviewKind: Sendable, Equatable {
+        case mood(PetMood)
+        case waiting
+        case sleepy
+        case sedentary
+    }
+
+    struct PreviewOverride: Equatable {
+        let mood: PetMood
+        let needsYou: Bool
+        let bubble: BubbleMessage?
+        let expiresAt: Date
+    }
+
     public private(set) var config: AppConfig
     var sessions: [String: ConversationSessionState] = [:]
     var subagentConversationIds: Set<String> = []
     var subagentInsertionOrder: [String] = []
     var currentBubble: BubbleMessage?
+    var previewOverride: PreviewOverride?
     var alertHistory: [AlertHistoryItem] = []
     var systemUnreadAlerts: Int = 0
     var careEngine: GrowthCareEngine
@@ -86,14 +102,25 @@ public final class PetStateStore {
     }
 
     public func snapshot(now: Date = Date()) -> PetSnapshot {
+        let activePreview: PreviewOverride? = {
+            guard let preview = previewOverride, preview.expiresAt > now else { return nil }
+            return preview
+        }()
+
         let activeBubble: BubbleMessage?
-        if let bubble = currentBubble, bubble.expiresAt > now {
+        if let preview = activePreview {
+            if let bubble = preview.bubble, bubble.expiresAt > now {
+                activeBubble = bubble
+            } else {
+                activeBubble = nil
+            }
+        } else if let bubble = currentBubble, bubble.expiresAt > now {
             activeBubble = bubble
         } else {
             activeBubble = nil
         }
 
-        let aggregatedMood = sessions.values.map(\.mood).max() ?? .idle
+        let aggregatedMood = activePreview?.mood ?? (sessions.values.map(\.mood).max() ?? .idle)
         let activeCount = sessions.values.filter { $0.mood != .idle }.count
         let activity = resolvedActivity(now: now)
         let unread = totalUnreadCount
@@ -102,24 +129,134 @@ public final class PetStateStore {
             activity: activity,
             hasUnreadAlert: unread > 0
         )
+        let persona = config.personaVoice
         return PetSnapshot(
             mood: aggregatedMood,
             activity: activity,
             effectivePose: effectivePose,
             activeSessionCount: activeCount,
-            bubble: activeBubble,
+            bubble: activeBubble?.voiced(by: persona),
             unreadCount: unread,
             headpatCount: careEngine.headpatCount,
             growth: careEngine.currentProgress(config: config),
             care: careState,
             pomodoro: pomodoroEngine.snapshot(now: now),
             lastSourceApp: lastSourceApp,
-            recentAlerts: alertHistory,
+            recentAlerts: alertHistory.map { $0.voiced(by: persona) },
             unreadAgents: AgentKind.allCases.filter { kind in sessions.values.contains { $0.agent == kind && $0.unreadAlerts > 0 } },
             unreadAlertIDs: Set(sessions.values.filter { $0.unreadAlerts > 0 }.compactMap(\.alertBubbleID)),
             conversations: conversationSummaries(now: now),
+            previewNeedsYou: activePreview?.needsYou ?? false,
             lastUpdatedAt: lastUpdatedAt
         )
+    }
+
+    /// 无害试播：短暂覆写展示态与非告警气泡，不写 sessions / 奖励 / 未读 / 提醒历史 / 久坐计时
+    @discardableResult
+    public func preview(_ kind: PreviewKind, now: Date = Date()) -> EventEffect {
+        let baseDuration = max(config.bubbleDisplaySeconds, 6.0)
+        let mood: PetMood
+        let needsYou: Bool
+        let duration: TimeInterval
+        let bubble: BubbleMessage?
+        let soundCue: SoundCue?
+        let voicePhraseKey: VoicePhraseKey?
+        let voiceText: String?
+
+        switch kind {
+        case .mood(.idle):
+            mood = .idle
+            needsYou = false
+            duration = baseDuration
+            bubble = nil
+            soundCue = nil
+            voicePhraseKey = nil
+            voiceText = nil
+        case .mood(.thinking):
+            mood = .thinking
+            needsYou = false
+            duration = baseDuration
+            let body = "正在努力思考最优方案中喵…"
+            bubble = makeBubble(title: "思考中", body: body, mood: .thinking, project: nil, sourceApp: nil, now: now, isAlert: false, displaySeconds: duration)
+            soundCue = nil
+            voicePhraseKey = nil
+            voiceText = nil
+        case .mood(.coding):
+            mood = .coding
+            needsYou = false
+            duration = baseDuration
+            let body = "全速敲代码执行工具中 ✦"
+            bubble = makeBubble(title: "干活中", body: body, mood: .coding, project: nil, sourceApp: nil, now: now, isAlert: false, displaySeconds: duration)
+            soundCue = nil
+            voicePhraseKey = nil
+            voiceText = nil
+        case .mood(.celebrating):
+            mood = .celebrating
+            needsYou = false
+            duration = baseDuration
+            let body = "任务完成啦！主人快来看看喵 ★"
+            bubble = makeBubble(title: "任务完成", body: body, mood: .celebrating, project: nil, sourceApp: nil, now: now, isAlert: false, displaySeconds: duration)
+            soundCue = .completion
+            voicePhraseKey = .stopOk
+            voiceText = body
+        case .mood(.apologizing):
+            mood = .apologizing
+            needsYou = false
+            duration = baseDuration
+            let body = "呜呜出错啦，需要主人确认一下喵…"
+            bubble = makeBubble(title: "需要关注", body: body, mood: .apologizing, project: nil, sourceApp: nil, now: now, isAlert: false, displaySeconds: duration)
+            soundCue = .apology
+            voicePhraseKey = .stopError
+            voiceText = body
+        case .waiting:
+            mood = .thinking
+            needsYou = true
+            duration = baseDuration
+            let body = "有件事等你拿主意，主人快来看看喵～"
+            bubble = makeBubble(title: "等你确认", body: body, mood: .thinking, project: nil, sourceApp: nil, now: now, isAlert: false, displaySeconds: duration)
+            soundCue = .attention
+            voicePhraseKey = .approvalWait
+            voiceText = body
+        case .sleepy:
+            mood = .idle
+            needsYou = false
+            duration = 12.0
+            bubble = nil
+            soundCue = nil
+            voicePhraseKey = nil
+            voiceText = nil
+        case .sedentary:
+            mood = .celebrating
+            needsYou = false
+            duration = baseDuration
+            let body = "主人已经坐很久啦，快站起来喝口水、伸个懒腰活动一下喵～"
+            bubble = makeBubble(title: "久坐提醒 ☕", body: body, mood: .celebrating, project: nil, sourceApp: nil, now: now, isAlert: false, displaySeconds: duration)
+            soundCue = .attention
+            voicePhraseKey = .sedentary
+            voiceText = body
+        }
+
+        previewOverride = PreviewOverride(
+            mood: mood,
+            needsYou: needsYou,
+            bubble: bubble,
+            expiresAt: now.addingTimeInterval(duration)
+        )
+        return EventEffect(
+            debounced: false,
+            soundCue: soundCue,
+            voicePhraseKey: voicePhraseKey,
+            voiceText: voiceText,
+            bubble: bubble?.voiced(by: config.personaVoice),
+            snapshot: snapshot(now: now)
+        )
+    }
+
+    @discardableResult
+    public func expirePreviewIfNeeded(now: Date = Date()) -> PetSnapshot? {
+        guard let preview = previewOverride, preview.expiresAt <= now else { return nil }
+        previewOverride = nil
+        return snapshot(now: now)
     }
 
     @discardableResult
@@ -179,6 +316,9 @@ public final class PetStateStore {
                 )
             }
         }
+
+        // 真实事件到达时结束设置页试播，避免试播盖住刚到的真实 AI 状态
+        previewOverride = nil
 
         var soundCue: SoundCue?
         var voicePhraseKey: VoicePhraseKey?
@@ -336,14 +476,17 @@ public final class PetStateStore {
             if event.continuationActive != true || session.unreadAlerts == 0 {
                 session.unreadAlerts += 1
             }
-            session.alertPhase = failed ? .failed : .done
-            soundCue = failed ? .apology : .completion
+            let digest = failed || !config.replyDigestEnabled ? nil : event.reply.flatMap(ReplyDigest.init)
+            let asksUser = digest?.asksUser == true
+            session.alertPhase = failed ? .failed : (asksUser ? .needsYou : .done)
+            soundCue = failed ? .apology : (asksUser ? .attention : .completion)
 
-            let title = session.agent == nil ? (failed ? "任务异常" : "任务完成") : (failed ? "出错了" : "完成了")
+            let title = asksUser ? "等你拿主意"
+                : session.agent == nil ? (failed ? "任务异常" : "任务完成") : (failed ? "出错了" : "完成了")
             let defaultBody = failed ? "任务执行中断或报错了，主人快来看看喵～" : "任务完成啦，主人快来看喵！"
-            var body = event.message ?? defaultBody
+            var body = event.message ?? digest?.line ?? defaultBody
             let isLongTask = workedSeconds >= PetRoomDirector.longTaskCelebrationThreshold
-            if isLongTask {
+            if isLongTask && !asksUser {
                 body = "\(body)\n这次跑了 \(Self.durationText(workedSeconds))"
             }
             if !failed {
@@ -359,11 +502,12 @@ public final class PetStateStore {
                     body = "\(body)\n解锁新称呼「\(firstTitle)」✦"
                 }
             }
-            voicePhraseKey = failed ? .stopError : .stopOk
-            voiceText = body
+            // 回复内容只显示不朗读，免得在外面被念出来
+            voicePhraseKey = failed ? .stopError : (asksUser ? nil : .stopOk)
+            voiceText = asksUser ? "有件事要你拿主意，主人快来看看喵～" : (digest == nil ? body : defaultBody)
             session.statusMessage = body
             newBubble = makeBubble(
-                title: evolvedStage?.evolutionBubbleTitle ?? title,
+                title: asksUser ? title : (evolvedStage?.evolutionBubbleTitle ?? title),
                 body: body,
                 mood: targetMood,
                 project: session.displayName,
@@ -371,7 +515,9 @@ public final class PetStateStore {
                 agent: session.agent,
                 now: timestamp,
                 isAlert: true,
-                displaySeconds: isLongTask ? config.longTaskAlertDisplaySeconds : nil
+                // 还有别的对话在等你时，普通完成冒个泡就让位
+                displaySeconds: asksUser || (isLongTask && (failed || !hasHeldBubble(except: event.conversationId, now: timestamp)))
+                    ? config.longTaskAlertDisplaySeconds : nil
             )
 
         case .notification:
@@ -393,7 +539,8 @@ public final class PetStateStore {
                 sourceApp: session.sourceApp,
                 agent: session.agent,
                 now: timestamp,
-                isAlert: true
+                isAlert: true,
+                displaySeconds: failed ? nil : config.longTaskAlertDisplaySeconds
             )
 
         case .idle:
@@ -423,6 +570,7 @@ public final class PetStateStore {
             if newBubble.isAlert {
                 sessions[event.conversationId]?.alertBubbleID = newBubble.id
                 sessions[event.conversationId]?.alertedAt = timestamp
+                sessions[event.conversationId]?.heldBubble = session.alertPhase == .needsYou ? newBubble : nil
             }
         }
 
@@ -585,6 +733,7 @@ public final class PetStateStore {
 
     @discardableResult
     public func acknowledgeAlerts(now: Date = Date()) -> PetSnapshot {
+        previewOverride = nil
         systemUnreadAlerts = 0
         currentBubble = nil
         for (id, var session) in sessions {
@@ -611,8 +760,12 @@ public final class PetStateStore {
 
     @discardableResult
     public func expireBubbleIfNeeded(now: Date = Date()) -> PetSnapshot {
+        if let preview = previewOverride, preview.expiresAt <= now {
+            previewOverride = nil
+        }
         if let bubble = currentBubble, bubble.expiresAt <= now {
             currentBubble = nil
+            raiseHeldBubble(now: now)
         }
         return snapshot(now: now)
     }

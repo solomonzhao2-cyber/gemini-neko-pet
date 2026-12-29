@@ -10,7 +10,7 @@ OUT_DIR="$ROOT_DIR/dist/release"
 APP="$OUT_DIR/GeminiNekoPet.app"
 RES="$APP/Contents/Resources"
 
-MODEL="gemini_tripo.vrm"
+MODELS=(gemini_tripo claude_lady gpt_bailong)
 ANIMATIONS=(
   idle_loop
   Walk_Loop Jog_Fwd_Loop Crouch_Idle_Loop Crouch_Fwd_Loop Jump_Start Jump_Loop Jump_Land
@@ -38,7 +38,9 @@ fi
 
 echo "[build_release] 放入可分发的模型与动作..."
 mkdir -p "$RES/vrm_bundle/models" "$RES/vrm_bundle/animations"
-cp "$VRM_DIR/models/$MODEL" "$RES/vrm_bundle/models/"
+for name in "${MODELS[@]}"; do
+  cp "$VRM_DIR/models/$name.vrm" "$RES/vrm_bundle/models/"
+done
 for name in "${ANIMATIONS[@]}"; do
   cp "$VRM_DIR/animations/$name.vrma" "$RES/vrm_bundle/animations/"
 done
@@ -56,7 +58,7 @@ echo "[build_release] 核对包内素材..."
 VRM_COUNT="$(find "$APP" -name '*.vrm' | wc -l | tr -d ' ')"
 VRMA_COUNT="$(find "$APP" -name '*.vrma' | wc -l | tr -d ' ')"
 MP3_COUNT="$(find "$APP" -name '*.mp3' | wc -l | tr -d ' ')"
-if [[ "$VRM_COUNT" != 1 || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$MP3_COUNT" != 0 ]]; then
+if [[ "$VRM_COUNT" != "${#MODELS[@]}" || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$MP3_COUNT" != 0 ]]; then
   echo "[build_release] 失败：素材数量不对（模型 $VRM_COUNT，动作 $VRMA_COUNT，语音 $MP3_COUNT）" >&2
   exit 1
 fi

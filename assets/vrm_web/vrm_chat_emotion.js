@@ -98,6 +98,26 @@ export const CHAT_EMOTIONS = {
   }
 };
 
+// 冷淡系角色的「开心」：不捧脸不大笑，微微歪头点一下，浅浅一笑
+const COOL_HAPPY = {
+  tail: 'idle', blush: 0.45, expr: {},
+  pose: (t) => ({
+    head: [Math.max(0, osc(t, 0.5)) * 0.08 * Math.exp(-t * 0.5), 0.05, 0.09],
+    face: { Fcl_MTH_Fun: 0.62 }
+  })
+};
+
+// 大蓬裙的「难过」：双手叠在腰前。原来的位置在裙子里，会被裙面推散
+const COOL_SAD = {
+  ...CHAT_EMOTIONS.sad,
+  pose: (t) => ({
+    ...CHAT_EMOTIONS.sad.pose(t),
+    left: { frame: 'chest', p: [0.13, -0.26, 0.40], fingers: [-1, -0.30, 0.15], back: [0.1, 0.35, 1], curl: 0.6 },
+    right: { frame: 'chest', p: [-0.13, -0.25, 0.46], fingers: [1, -0.30, 0.10], back: [-0.1, 0.35, 1], curl: 0.6 }
+  })
+};
+const COOL = { happy: COOL_HAPPY, sad: COOL_SAD };
+
 const FADE_IN = 0.45;
 const FADE_OUT = 0.6;
 
@@ -131,7 +151,7 @@ export function createChatEmotion() {
       return true;
     },
     getKey: () => key,
-    update(dtSec, { blocked }) {
+    update(dtSec, { blocked, cool = false }) {
       if (!key) return null;
       elapsed += dtSec;
       const ending = blocked || queued || elapsed >= endAt - FADE_OUT;
@@ -144,7 +164,7 @@ export function createChatEmotion() {
         if (!next) return null;
         start(next.key, next.sec);
       }
-      const spec = CHAT_EMOTIONS[key];
+      const spec = (cool && COOL[key]) || CHAT_EMOTIONS[key];
       return {
         key,
         weight: weight * weight * (3.0 - 2.0 * weight),

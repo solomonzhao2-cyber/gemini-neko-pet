@@ -13,9 +13,10 @@ enum QuickActionPage {
 final class QuickActionViewModel {
     var snapshot: PetSnapshot
     var renderMode: RenderMode
+    var animatesChibi: Bool = false
     var displayMode: PetDisplayMode = .cozyRoom
     var roomScene: RoomSceneKind = .livingRoom
-    var renderStatus: String = "2D 精灵动画"
+    var renderStatus: String = "Q 版动画"
     var activeToyMode: PetToyMode = .none
     var activeAerialSeat: PetAerialSeatKind = .none
     var isLoungingOnSofa: Bool = false
@@ -54,6 +55,7 @@ struct QuickActionCallbacks {
     /// 去客厅 / 卧室；nil 表示回到桌面
     let onGoToPlace: (RoomSceneKind?) -> Void
     let onCycleRenderMode: () -> Void
+    let onToggleLiteMode: () -> Void
     let onOpenSettings: () -> Void
 }
 
@@ -84,6 +86,7 @@ final class QuickActionOverlayController {
     func update(
         snapshot: PetSnapshot,
         renderMode: RenderMode,
+        animatesChibi: Bool,
         displayMode: PetDisplayMode,
         roomScene: RoomSceneKind,
         renderStatus: String,
@@ -100,6 +103,7 @@ final class QuickActionOverlayController {
             || viewModel.snapshot.recentAlerts.count != snapshot.recentAlerts.count
         viewModel.snapshot = snapshot
         viewModel.renderMode = renderMode
+        viewModel.animatesChibi = animatesChibi
         viewModel.displayMode = displayMode
         viewModel.roomScene = roomScene
         viewModel.renderStatus = renderStatus
@@ -171,6 +175,7 @@ final class QuickActionOverlayController {
                 onToggleCloseUp: { [weak self] in self?.hide(); self?.callbacks.onToggleCloseUp() },
                 onGoToPlace: { [weak self] scene in self?.hide(); self?.callbacks.onGoToPlace(scene) },
                 onCycleRenderMode: { [weak self] in self?.hide(); self?.callbacks.onCycleRenderMode() },
+                onToggleLiteMode: { [weak self] in self?.hide(); self?.callbacks.onToggleLiteMode() },
                 onOpenSettings: { [weak self] in self?.hide(); self?.callbacks.onOpenSettings() }
             )
             let hosting = NSHostingView(rootView: QuickActionPanelView(

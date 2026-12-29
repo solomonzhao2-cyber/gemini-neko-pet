@@ -64,7 +64,6 @@ struct TodoHUDView: View {
             HStack(spacing: 9) {
                 NekoAvatarBadge(
                     image: viewModel.avatarImage,
-                    stage: viewModel.avatarStage,
                     size: 28,
                     cornerRadius: 8
                 )
@@ -263,7 +262,7 @@ struct TodoHUDView: View {
                         Text("今天清单很清爽 ✦")
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(.white.opacity(0.84))
-                        Text("记一条小目标，勾选完成就能给猫娘攒星尘币喵～")
+                        Text("记一条小目标，勾选完成就能给她攒星尘币")
                             .font(.system(size: 11))
                             .foregroundStyle(.white.opacity(0.50))
                     }

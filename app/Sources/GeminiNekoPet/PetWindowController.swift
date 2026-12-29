@@ -2,7 +2,7 @@ import AppKit
 import NekoCore
 import SwiftUI
 
-/// 管理主桌宠 Panel（3D VRM / 外部 Live2D / 2D 精灵动画）与独立气泡子 Panel；
+/// 管理主桌宠 Panel（3D VRM / 2D 动画）与独立气泡子 Panel；
 /// 运动物理与追踪节流分别委派给 PetMotionController 与 PetTrackingCoordinator。
 @MainActor
 final class PetWindowController {
@@ -51,7 +51,6 @@ final class PetWindowController {
     var onOrbitPreviewStudio: ((VRMStudioConfig) -> Void)?
     var onOrbitCommitStudio: ((VRMStudioConfig) -> Void)?
     var onActiveVRMModelChanged: ((String?) -> Void)?
-    var onAccessoryLoadFailed: ((String) -> Void)?
     var onRoomPreferencesChanged: ((RoomWeatherMode, RoomCameraPreset, Bool) -> Void)?
     var onRoomWindowSizePresetChanged: ((RoomWindowSizePreset) -> Void)?
     var onRoomReadingDodgeChanged: ((Bool) -> Void)?
@@ -59,12 +58,12 @@ final class PetWindowController {
     var onRequestDisplayModeChange: ((PetDisplayMode) -> Void)?
     /// 点了未读角标
     var onUnreadBadgeClicked: (() -> Void)?
+    var onSignatureMove: ((LitePose) -> Void)?
     var onRoomBedroomDoorClicked: (() -> Void)?
     var onRoomSceneChanged: ((RoomSceneKind) -> Void)?
     var onRoomBedroomMirrorClicked: (() -> Void)?
     var onRoomBedNapClicked: (() -> Void)?
 
-    var currentActiveVRMModelID: String? { activeVRMRelativePath }
     var isCozyRoomActive: Bool { config.displayMode == .cozyRoom && config.renderMode == .vrm }
     private var isPetPanelShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && !isRoomEdgeDocked }
     private var isEdgeDockShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && isCozyRoomActive && isRoomEdgeDocked }
@@ -94,7 +93,7 @@ final class PetWindowController {
     var isEffectivelyHidden: Bool { visibilityState.isEffectivelyHidden }
 
     init(
-        config: AppConfig,
+        config savedConfig: AppConfig,
         viewModel: PetViewModel,
         assetLoader: PetAssetLoader,
         live2DCatalog: Live2DModelCatalog,
@@ -112,6 +111,9 @@ final class PetWindowController {
         onBubbleExpired: @escaping () -> Void,
         onRenderStatusChanged: @escaping (String) -> Void
     ) {
+        let config = savedConfig.shown
+        viewModel.renderMode = config.renderMode
+        viewModel.animatesChibi = savedConfig.animatesChibi
         self.config = config
         self.viewModel = viewModel
         self.assetLoader = assetLoader
@@ -129,7 +131,7 @@ final class PetWindowController {
         self.onBubbleExpired = onBubbleExpired
         self.onRenderStatusChanged = onRenderStatusChanged
 
-        let initialSize = PetMotionController.panelSize(for: config, stage: viewModel.currentStage)
+        let initialSize = PetMotionController.panelSize(for: config, stage: viewModel.currentStage, animatesChibi: viewModel.animatesChibi)
         self.roomDirector = PetRoomDirector(
             weather: config.roomWeatherMode,
             cameraPreset: config.roomCameraPreset,
@@ -196,6 +198,7 @@ final class PetWindowController {
                 self?.handleScreenParametersChanged()
             }
         }
+        trackingCoordinator.onSignatureMove = { [weak self] pose in self?.onSignatureMove?(pose) }
         trackingCoordinator.onContinuousPetting = { [weak self] in
             self?.onContinuousPetting()
         }
@@ -232,6 +235,7 @@ final class PetWindowController {
         trackingCoordinator.interactionLocked = config.interactionLocked
         trackingCoordinator.readingDodgeEnabled = config.roomReadingDodgeEnabled
         trackingCoordinator.syncBaseOpacity(CGFloat(PetPositionGeometry.clampOpacity(config.petOpacity)))
+        syncLiteMode()
         applyDisplayModeState(resizePanel: false)
         motionController.restoreSavedPositionOrReset(dt: PetTrackingCoordinator.trackingTickSeconds)
         motionController.startWanderTimer()
@@ -239,9 +243,10 @@ final class PetWindowController {
         applyRenderMode(forceReload: false, playEvolutionBurst: false)
     }
 
-    func updateConfig(_ newConfig: AppConfig, reloadRenderer: Bool = false) {
+    func updateConfig(_ savedConfig: AppConfig, reloadRenderer: Bool = false) {
+        let newConfig = savedConfig.shown
         let modeChanged = newConfig.renderMode != config.renderMode
-            || newConfig.selectedLive2DModel != config.selectedLive2DModel
+            || savedConfig.animatesChibi != viewModel.animatesChibi
             || newConfig.selectedVRMModel != config.selectedVRMModel
         let displayModeChanged = newConfig.displayMode != config.displayMode
         let roomPrefsChanged = newConfig.roomWeatherMode != config.roomWeatherMode
@@ -252,7 +257,6 @@ final class PetWindowController {
         let readingDodgeChanged = newConfig.roomReadingDodgeEnabled != config.roomReadingDodgeEnabled
         let selectionChanged = newConfig.growthSelection != config.growthSelection
         let chibiChanged = newConfig.vrmChibiHeadScaleEnabled != config.vrmChibiHeadScaleEnabled
-        let starChanged = newConfig.vrmShowStarClip != config.vrmShowStarClip
         let qualityChanged = newConfig.vrmQualityMode != config.vrmQualityMode
         let studioChanged = newConfig.vrmStudio != config.vrmStudio
         let autoHideFullscreenChanged = newConfig.autoHideInFullscreen != config.autoHideInFullscreen
@@ -260,6 +264,8 @@ final class PetWindowController {
         let opacityChanged = abs(newConfig.petOpacity - config.petOpacity) > 0.001
         self.config = newConfig
         viewModel.renderMode = newConfig.renderMode
+        viewModel.animatesChibi = savedConfig.animatesChibi
+        syncLiteMode()
         viewModel.displayMode = newConfig.displayMode
         if displayModeChanged { viewModel.isRoomCloseUp = false }
         viewModel.roomWindowSizePreset = newConfig.roomWindowSizePreset
@@ -311,9 +317,6 @@ final class PetWindowController {
         if chibiChanged && config.renderMode == .vrm {
             live2DHostView.setVRMChibiHeadScale(newConfig.vrmChibiHeadScaleEnabled)
         }
-        if starChanged && config.renderMode == .vrm {
-            live2DHostView.setVRMShowStarClip(newConfig.vrmShowStarClip)
-        }
         if qualityChanged && config.renderMode == .vrm {
             live2DHostView.setVRMQualityMode(newConfig.vrmQualityMode)
         }
@@ -331,13 +334,9 @@ final class PetWindowController {
             if config.renderMode == .vrm {
                 switchVRMForStageIfNeeded(targetStage, playBurst: true)
             } else if config.renderMode == .sprite {
-                onRenderStatusChanged("2D 精灵动画 · \(targetStage.shortLabel)")
+                onRenderStatusChanged("Q 版图片 · \(targetStage.shortLabel)")
             }
         }
-    }
-
-    func reloadLive2DModel() {
-        applyRenderMode(forceReload: true, playEvolutionBurst: false)
     }
 
     func triggerEvolutionSparkle() {
@@ -847,6 +846,7 @@ final class PetWindowController {
 
         viewModel.snapshot = snapshot
         viewModel.soundMode = soundMode
+        defer { trackingCoordinator.kickLite() }
         roomEdgeDockController.updateStatus(mood: snapshot.mood, unreadCount: snapshot.unreadCount)
 
         // 未读提醒到达时记录脉冲起始时间（仅前 8 秒做脉动动画，随后静态常亮消灭 30fps 空转）
@@ -903,7 +903,7 @@ final class PetWindowController {
             if config.renderMode == .vrm {
                 switchVRMForStageIfNeeded(newStage, playBurst: evolved)
             } else if config.renderMode == .sprite {
-                onRenderStatusChanged("2D 精灵动画 · \(newStage.shortLabel)")
+                onRenderStatusChanged("Q 版图片 · \(newStage.shortLabel)")
             }
         } else if evolved && viewModel.isLive2DActive {
             live2DHostView.triggerEvolutionEffect()
@@ -948,11 +948,6 @@ final class PetWindowController {
         }
         config.vrmStudio = studio
         live2DHostView.setVRMStudioParamsJSON(studio.toBridgeJSONString(isSystemDark: isSystemDarkAppearance))
-    }
-
-    /// 下发当前 3D 模型对应的换装 JSON（支持单模型独立穿搭记忆）
-    func applyVRMWardrobeJSON(_ json: String) {
-        live2DHostView.setVRMWardrobeJSON(json)
     }
 
     /// 响应系统明暗外观切换（仅当用户开启「跟随系统明暗」时实时同步 3D 影棚灯光）
@@ -1023,7 +1018,7 @@ final class PetWindowController {
             self.live2DHostView.isHidden = true
             self.trackingCoordinator.webAlphaMask = nil
             self.motionController.dismissAerialSeat(dropToFloor: true)
-            self.onRenderStatusChanged("2D 精灵动画（VRM 回退）")
+            self.onRenderStatusChanged("Q 版图片（VRM 回退）")
         }
         live2DHostView.onModelReady = { [weak self] model in
             guard let self else { return }
@@ -1040,7 +1035,7 @@ final class PetWindowController {
             self.viewModel.isLive2DActive = false
             self.live2DHostView.isHidden = true
             self.trackingCoordinator.webAlphaMask = nil
-            self.onRenderStatusChanged("2D 精灵动画（Live2D 回退）")
+            self.onRenderStatusChanged("Q 版图片（Live2D 回退）")
         }
         live2DHostView.onAlphaMaskUpdated = { [weak self] mask in
             self?.trackingCoordinator.webAlphaMask = mask
@@ -1050,9 +1045,6 @@ final class PetWindowController {
         }
         live2DHostView.onRoomInteract = { [weak self] target in
             self?.handleRoomObjectInteract(target)
-        }
-        live2DHostView.onAccessoryLoadFailed = { [weak self] reason in
-            self?.onAccessoryLoadFailed?(reason)
         }
     }
 
@@ -1089,7 +1081,7 @@ final class PetWindowController {
 
     private func switchVRMForStageIfNeeded(_ stage: PetGrowthStage, playBurst: Bool) {
         guard config.renderMode == .vrm else { return }
-        guard let nextVRM = vrmCatalog.resolveModel(for: stage, preferredRelativePath: config.selectedVRMModel) else {
+        guard let nextVRM = vrmCatalog.resolveActiveModel(preferredRelativePath: config.selectedVRMModel) else {
             return
         }
         if nextVRM.relativePath == activeVRMRelativePath {
@@ -1105,22 +1097,17 @@ final class PetWindowController {
             model: nextVRM,
             facingLeft: viewModel.facingLeft,
             chibiHead: config.vrmChibiHeadScaleEnabled,
-            showStarClip: config.vrmShowStarClip,
             qualityMode: config.vrmQualityMode
         )
     }
 
     private func applyRenderMode(forceReload: Bool, playEvolutionBurst: Bool) {
-        live2DCatalog.ensureDirectoriesExist()
         vrmCatalog.ensureDirectoriesExist()
 
         switch config.renderMode {
         case .vrm:
-            guard let activeVRM = vrmCatalog.resolveModel(
-                for: viewModel.currentStage,
-                preferredRelativePath: config.selectedVRMModel
-            ) else {
-                fallbackToSprite(status: "2D 精灵动画（未放 .vrm 模型）")
+            guard let activeVRM = vrmCatalog.resolveActiveModel(preferredRelativePath: config.selectedVRMModel) else {
+                fallbackToSprite(status: "Q 版图片（未放 .vrm 模型）")
                 return
             }
             activeVRMRelativePath = activeVRM.relativePath
@@ -1132,7 +1119,6 @@ final class PetWindowController {
                     model: activeVRM,
                     facingLeft: viewModel.facingLeft,
                     chibiHead: config.vrmChibiHeadScaleEnabled,
-                    showStarClip: config.vrmShowStarClip,
                     qualityMode: config.vrmQualityMode
                 )
             } else {
@@ -1140,29 +1126,23 @@ final class PetWindowController {
                     model: activeVRM,
                     facingLeft: viewModel.facingLeft,
                     chibiHead: config.vrmChibiHeadScaleEnabled,
-                    showStarClip: config.vrmShowStarClip,
                     qualityMode: config.vrmQualityMode
                 )
             }
 
         case .sprite:
-            fallbackToSprite(status: "2D 精灵动画 · \(viewModel.currentStage.shortLabel)")
+            fallbackToSprite(status: "Q 版图片 · \(viewModel.currentStage.shortLabel)")
 
-        case .auto:
-            activeVRMRelativePath = nil
-            pendingVRMEvolutionBurst = false
-            motionController.dismissAerialSeat(dropToFloor: true)
-            guard let activeModel = live2DCatalog.resolveActiveModel(preferredRelativePath: config.selectedLive2DModel) else {
-                fallbackToSprite(status: "2D 精灵动画（未放 Live2D）")
-                return
-            }
-            live2DHostView.isHidden = false
-            if forceReload {
-                live2DHostView.reloadPageAndModel(model: activeModel, facingLeft: viewModel.facingLeft)
-            } else {
-                live2DHostView.load(model: activeModel, facingLeft: viewModel.facingLeft)
-            }
+        case .lite:
+            fallbackToSprite(status: viewModel.animatesChibi ? "Q 版动画" : "简洁模式")
         }
+    }
+
+    /// 换图和换计时方式都要赶在重新渲染之前
+    private func syncLiteMode() {
+        // 3D 加载失败临时换成图片时，也得是同一个人
+        assetLoader.litePersona = config.personaVoice
+        trackingCoordinator.setLiteMode(config.renderMode == .lite)
     }
 
     private func fallbackToSprite(status: String) {
@@ -1205,9 +1185,11 @@ final class PetWindowController {
         }
         overlay.onDragMoved = { [weak self] tilt in
             self?.motionController.handleDragMoved(tilt: tilt)
+            self?.trackingCoordinator.kickLite()
         }
         overlay.onDragEnded = { [weak self] releaseVelocity in
             self?.motionController.handleDragEnded(releaseVelocity: releaseVelocity)
+            self?.trackingCoordinator.kickLite()
         }
         overlay.onRightClick = { [weak self] in
             self?.onRightClickPet()

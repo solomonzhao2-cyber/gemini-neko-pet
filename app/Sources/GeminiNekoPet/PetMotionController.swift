@@ -112,6 +112,10 @@ final class PetMotionController {
         if !newConfig.edgePeekingEnabled && isEdgePeeking {
             exitEdgePeekIfNeeded()
         }
+        if newConfig.renderMode == .lite && windowSittingTracker.isAttached {
+            windowSittingTracker.detach()
+            onWindowSittingChanged?(false, nil)
+        }
         if newConfig.renderMode != .vrm && (activeAerialSeat != .none || aerialFlightTarget != nil) {
             dismissAerialSeat(dropToFloor: true)
         }
@@ -128,7 +132,9 @@ final class PetMotionController {
     }
 
     /// 隐藏态暂停或恢复漫游定时器与位移状态，避免后台空转改坐标
-    func setPaused(_ paused: Bool) {
+    /// 简洁模式不溜达、不下落，一直按暂停算
+    func setPaused(_ requested: Bool) {
+        let paused = requested || config.renderMode == .lite
         guard isPaused != paused else { return }
         isPaused = paused
         if paused {
@@ -470,6 +476,13 @@ final class PetMotionController {
             live2DHostView.setGrabState(isGrabbed: false, tiltRad: 0)
         } else {
             spriteAnimator.setDragState(isDragged: false, tiltRad: 0)
+        }
+
+        // 简洁模式：放哪儿就待在哪儿
+        if config.renderMode == .lite {
+            snapToNearestScreenEdgeIfClose()
+            saveCurrentPositionIfStable()
+            return
         }
 
         // 按配置上限限幅松手抛掷速度
@@ -1135,7 +1148,7 @@ final class PetMotionController {
         }
     }
 
-    static func panelSize(for config: AppConfig, stage: PetGrowthStage) -> NSSize {
+    static func panelSize(for config: AppConfig, stage: PetGrowthStage, animatesChibi: Bool) -> NSSize {
         if config.displayMode == .cozyRoom && config.renderMode == .vrm {
             // 治愈客厅模式：使用独立三档画幅（compact 260×170 / standard 400×250 / large 540×338），彻底与透明桌宠 petScale 解耦
             return NSSize(
@@ -1148,8 +1161,8 @@ final class PetMotionController {
         switch config.renderMode {
         case .vrm, .sprite:
             baseSize = NSSize(width: stage.windowWidth, height: stage.windowHeight)
-        case .auto:
-            baseSize = NSSize(width: config.petWindowWidth, height: config.petWindowHeight)
+        case .lite:
+            baseSize = animatesChibi ? NSSize(width: 240, height: 276) : NSSize(width: 176, height: 202)
         }
         return NSSize(
             width: (baseSize.width * scale).rounded(),
@@ -1160,7 +1173,7 @@ final class PetMotionController {
     /// 脚底中点锚定平滑缩放：形态从 Q 版 → 元气 → 星辰 成长时脚底稳稳踩住原位往上长高
     func resizePanelForCurrentMode(stageOverride: PetGrowthStage? = nil, animated: Bool) {
         let targetStage = stageOverride ?? viewModel.currentStage
-        let targetSize = Self.panelSize(for: config, stage: targetStage)
+        let targetSize = Self.panelSize(for: config, stage: targetStage, animatesChibi: viewModel.animatesChibi)
         let currentFrame = petPanel.frame
         guard abs(currentFrame.width - targetSize.width) > 1.0 || abs(currentFrame.height - targetSize.height) > 1.0 else {
             return

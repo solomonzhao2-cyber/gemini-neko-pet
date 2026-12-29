@@ -8,13 +8,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let configStore = AppConfigStore()
     let careStateStore = CareStateStore()
     let todoStore = TodoStore()
-    let wardrobeStore = WardrobeStore()
     lazy var chatMemory = ChatMemoryModel()
     let live2DCatalog = Live2DModelCatalog()
     let vrmCatalog = VRMModelCatalog()
     lazy var config = configStore.load()
     lazy var todoState = todoStore.load()
-    lazy var wardrobeState = wardrobeStore.load()
     lazy var stateStore = PetStateStore(config: config, careState: careStateStore.load())
     lazy var audioManager = AudioManager(config: config)
     lazy var voiceEngine = VoiceEngine(config: config, audioManager: audioManager)
@@ -30,13 +28,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let conversationRecordReader = ConversationRecordReader()
     var conversationRecords: [String: ConversationRecord] = [:]
     var conversationRecordsReadAt = Date.distantPast
+    /// 你离开时最后一次动键鼠的时刻；nil 表示人在
+    var awaySince: Date?
     var quickChatController: QuickChatWindowController?
     var todoController: TodoWindowController?
     var socketServer: UnixSocketServer?
     var periodicCheckTimer: Timer?
     var appNapActivityToken: NSObjectProtocol?
+    private var isPowerRelaxed = false
+    /// 进房间前用的模式，回桌面时换回去；只记在内存里
+    var modeBeforeRoom: RenderMode?
     var signalSources: [DispatchSourceSignal] = []
-    var renderStatusText: String = "2D 精灵动画"
+    var renderStatusText: String = "Q 版动画"
     var lastNonMutedSoundMode: SoundMode = .all
     var hotKeyStatus: HotKeyRegistrationStatus = .disabled
     var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
@@ -48,16 +51,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingStudioPreviewValue: VRMStudioConfig?
     var pendingCompletionSoundItems: [String: DispatchWorkItem] = [:]
     var appearanceObservation: NSKeyValueObservation?
+    var lastSignatureLineAt: Date = .distantPast
+    static let signatureLineCooldown: TimeInterval = 600
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 无 Dock 图标后台常驻双保险（配合 Info.plist LSUIElement=YES）
         NSApp.setActivationPolicy(.accessory)
 
         // 禁用 macOS App Nap，避免长时间待机后本地 IPC 延迟或定时提醒停摆
-        appNapActivityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-            reason: "Keep GeminiNekoPet local Unix Socket and floating overlay responsive"
-        )
+        syncPowerActivity()
 
         // 启动时同步落盘 persona_enabled 标记与本地 Live2D / VRM 目录结构
         let isFirstLaunch = !FileManager.default.fileExists(atPath: configStore.fileURL.path)
@@ -69,15 +71,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let connect = Bundle.main.resourceURL?.appendingPathComponent("connect", isDirectory: true) {
             ConnectKitInstaller.install(from: connect, to: NekoIPCDefaults.socketDirectoryURL.appendingPathComponent("connect", isDirectory: true))
         }
-        if isFirstLaunch, let filename = PetCharacter.gemini.modelFilename,
-           vrmCatalog.scanModels().contains(where: { $0.relativePath == filename }) {
-            config.renderMode = .vrm
-            config.selectedVRMModel = filename
+        // 没选过角色，或选的模型已经停用、被删：换成 Gemini 娘。口吻和设置里的「使用中」都看这一项
+        let models = vrmCatalog.scanModels().map(\.relativePath)
+        if models.contains(VRMModelCatalog.defaultModelFilename) {
+            if isFirstLaunch { config.renderMode = .vrm }
+            if isFirstLaunch || config.selectedVRMModel.map({ !models.contains($0) }) ?? true {
+                config.selectedVRMModel = VRMModelCatalog.defaultModelFilename
+            }
         }
         configStore.save(config)
         lastNonMutedSoundMode = (config.soundMode == .muted) ? .all : config.soundMode
         launchAtLoginStatus = LaunchAtLoginManager.currentStatus()
-        live2DCatalog.ensureDirectoriesExist()
 
         let initialSnapshot = stateStore.snapshot()
         let initialPack = assetLoader.spritePack(for: initialSnapshot.growth.effectiveStage)
@@ -91,12 +95,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let windowController = makePetWindowController(viewModel: viewModel)
         self.windowController = windowController
+        windowController.onSignatureMove = { [weak self] pose in self?.speakSignatureLine(for: pose) }
         self.statusBarController = makeStatusBarController()
         self.settingsWindowController = makeSettingsWindowController(initialSnapshot: initialSnapshot)
         self.quickActionController = makeQuickActionController(initialSnapshot: initialSnapshot)
 
         windowController.show()
-        syncCurrentVRMWardrobe()
         setupTypingMonitor()
         setupGlobalHotKey()
         setupFullscreenMonitor()
@@ -160,10 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func refreshSettingsCatalogs() {
         settingsWindowController?.refreshCatalogs(
             availableVRMModels: vrmCatalog.scanModels(),
-            availableVRMAnimations: vrmCatalog.scanAnimations(),
-            availableCustomAccessories: vrmCatalog.scanCustomAccessories(),
-            availableModels: live2DCatalog.scanModels(),
-            catalog: live2DCatalog
+            availableVRMAnimations: vrmCatalog.scanAnimations()
         )
     }
 
@@ -180,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stateStore.updateConfig(config)
         audioManager.updateConfig(config)
         voiceEngine.updateConfig(config)
+        syncPowerActivity()
         windowController?.updateConfig(config, reloadRenderer: reloadRenderer)
         quickChatController?.updateConfig(config)
         fullscreenMonitor?.setEnabled(config.autoHideInFullscreen)
@@ -187,6 +189,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshSettingsCatalogs()
         }
         refreshUI(with: stateStore.snapshot())
+    }
+
+    /// 始终不让系统把我们打入休眠（否则提醒会迟到）；简洁模式放宽延迟要求，让系统合并唤醒来省电
+    private func syncPowerActivity() {
+        let relaxed = config.shown.renderMode == .lite
+        guard appNapActivityToken == nil || relaxed != isPowerRelaxed else { return }
+        if let old = appNapActivityToken { ProcessInfo.processInfo.endActivity(old) }
+        isPowerRelaxed = relaxed
+        appNapActivityToken = ProcessInfo.processInfo.beginActivity(
+            options: relaxed ? .userInitiatedAllowingIdleSystemSleep : [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Keep GeminiNekoPet local Unix Socket and floating overlay responsive"
+        )
     }
 
     func copySocketPathToPasteboard() {
@@ -226,15 +240,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isHiddenByFullscreen: hiddenByFullscreen,
             isMuted: isMuted,
             isInteractionLocked: config.interactionLocked,
+            isLiteMode: config.renderMode == .lite,
+            hidesDesktopPlay: config.shown.renderMode == .lite,
             pomodoroFocusMinutes: config.pomodoroFocusMinutes,
             pendingTodoCount: todoState.pendingCount,
             bossKeyEnabled: config.bossKeyEnabled,
             bossKeyShortcut: config.bossKeyShortcut,
-            hotKeyStatus: hotKeyStatus
+            hotKeyStatus: hotKeyStatus,
+            callName: config.personaVoice.callName
         )
         quickActionController?.update(
             snapshot: snapshot,
-            renderMode: config.renderMode,
+            renderMode: config.shown.renderMode,
+            animatesChibi: config.animatesChibi,
             displayMode: config.displayMode,
             roomScene: config.roomScene,
             renderStatus: renderStatusText,
@@ -249,16 +267,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         todoController?.update(
             todoState: todoState,
             snapshot: snapshot,
-            avatarImage: assetLoader.image(for: snapshot.growth.effectiveStage, mood: .idle),
-            avatarStage: snapshot.growth.effectiveStage
+            avatarImage: assetLoader.image(for: snapshot.growth.effectiveStage, mood: .idle)
         )
-        let activeModelID = activeWardrobeModelID()
-        let activeModelLabel = activeModelID.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "默认模型"
         settingsWindowController?.update(
             snapshot: snapshot,
             config: config,
-            wardrobeOutfit: wardrobeState.outfit(for: activeModelID),
-            activeVRMModelDisplayName: activeModelLabel,
             renderStatus: renderStatusText,
             activeToyMode: activeToy,
             isSittingOnWindow: sitting,

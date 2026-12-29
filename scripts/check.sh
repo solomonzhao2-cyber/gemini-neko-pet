@@ -103,7 +103,7 @@ for web_file in index.html viewer.js vendor/pixi.min.js vendor/pixi-live2d-displ
     exit 1
   fi
 done
-for vrm_file in index.html vrm_viewer.js vrm_renderer.js vrm_vrma.js vrm_pose.js vrm_arm_ik.js vrm_idle_acts.js vrm_chat_emotion.js vrm_spring_life.js vrm_leg_space.js vrm_drop.js vrm_fx.js vrm_accessories.js vrm_furniture.js vrm_living.js vrm_living_furniture.js vrm_living_textures.js vrm_bedroom.js vrm_bedroom_kit.js vrm_bedroom_textures.js vrm_bedroom_bed.js vrm_bedroom_gaming.js vrm_bedroom_sleep.js vrm_pajama.js vrm_scene_wipe.js vrm_room.js vrm_emote_fx.js furniture/manifest.json vendor/three.module.min.js vendor/three-vrm.module.min.js vendor/three-vrm-animation.module.min.js vendor/loaders/GLTFLoader.js vendor/utils/BufferGeometryUtils.js; do
+for vrm_file in index.html vrm_viewer.js vrm_renderer.js vrm_vrma.js vrm_pose.js vrm_arm_ik.js vrm_idle_acts.js vrm_chat_emotion.js vrm_spring_life.js vrm_skirt.js vrm_skirt_hands.js vrm_kimono.js vrm_leg_space.js vrm_drop.js vrm_fx.js vrm_furniture.js vrm_living.js vrm_living_furniture.js vrm_living_textures.js vrm_bedroom.js vrm_bedroom_kit.js vrm_bedroom_textures.js vrm_bedroom_bed.js vrm_bedroom_gaming.js vrm_bedroom_sleep.js vrm_pajama.js vrm_scene_wipe.js vrm_room.js vrm_emote_fx.js furniture/manifest.json vendor/three.module.min.js vendor/three-vrm.module.min.js vendor/three-vrm-animation.module.min.js vendor/loaders/GLTFLoader.js vendor/utils/BufferGeometryUtils.js; do
   if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/vrm_web/${vrm_file}" ]]; then
     echo "[check] 失败：.app Bundle 缺少离线 VRM 前端资源 ${vrm_file}" >&2
     exit 1
@@ -117,6 +117,29 @@ for stage in kitten maiden mature; do
     fi
   done
 done
+
+for who in gemini claude gpt; do
+  for state in idle blink working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3; do
+    if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/${state}.png" ]]; then
+      echo "[check] 失败：.app Bundle 缺少简洁模式素材 neko_v2/${who}/${state}.png" >&2
+      exit 1
+    fi
+  done
+done
+
+for who in gemini claude gpt; do
+  for state in idle working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3; do
+    if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/anim/${state}.mov" ]]; then
+      echo "[check] 失败：.app Bundle 缺少 Q 版动画 neko_v2/${who}/anim/${state}.mov" >&2
+      exit 1
+    fi
+  done
+done
+
+if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/coming/silhouette.png" ]]; then
+  echo "[check] 失败：.app Bundle 缺少选角色用的人影图 neko_v2/coming/silhouette.png" >&2
+  exit 1
+fi
 
 if [[ "$RUN_RENDER_SMOKE" -eq 1 ]]; then
   echo "[check] + 渲染层冒烟回归（3D VRM 防叠模/防拧头/休眠 + Live2D 防叠模/停帧）..."

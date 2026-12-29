@@ -276,11 +276,16 @@ public final class UnixSocketServer: @unchecked Sendable {
                     transcriptPath: rawEvent.transcriptPath,
                     explicitHint: rawEvent.isSubagent
                 )
-                let finalEvent = resolvedSubagent == rawEvent.isSubagent
+                var finalEvent = resolvedSubagent == rawEvent.isSubagent
                     ? rawEvent
                     : rawEvent.withSubagent(resolvedSubagent)
+                if finalEvent.kind == .stop, finalEvent.reply == nil, finalEvent.agent == .antigravity,
+                   !resolvedSubagent, let path = finalEvent.transcriptPath {
+                    finalEvent.reply = AntigravityReplyReader.lastReply(atPath: path)
+                }
+                let event = finalEvent
                 targetQueue.async {
-                    handler(finalEvent)
+                    handler(event)
                 }
             }
         } catch {

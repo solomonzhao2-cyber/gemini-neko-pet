@@ -1,0 +1,136 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+
+/// 循环播放一段带透明的小视频。换动作时旧画面留到新画面能显示为止，中间不闪空
+struct ChibiAnimationView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> ChibiPlayerView {
+        let view = ChibiPlayerView()
+        view.play(url)
+        return view
+    }
+
+    func updateNSView(_ view: ChibiPlayerView, context: Context) {
+        view.play(url)
+    }
+
+    static func dismantleNSView(_ view: ChibiPlayerView, coordinator: ()) {
+        view.stop()
+    }
+}
+
+@MainActor
+final class ChibiPlayerView: NSView {
+    @MainActor
+    private final class Clip {
+        let url: URL
+        let player = AVQueuePlayer()
+        let layer: AVPlayerLayer
+        private let looper: AVPlayerLooper
+        var readyObservation: NSKeyValueObservation?
+
+        init(url: URL) {
+            self.url = url
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            player.isMuted = true
+            // 默认会让屏幕一直不熄灭
+            player.preventsDisplaySleepDuringVideoPlayback = false
+            layer = AVPlayerLayer(player: player)
+            layer.videoGravity = .resizeAspect
+            // 不指定带透明的格式，背景会变成黑色
+            layer.pixelBufferAttributes = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        }
+
+        func tearDown() {
+            readyObservation?.invalidate()
+            looper.disableLooping()
+            player.pause()
+            player.removeAllItems()
+            layer.removeFromSuperlayer()
+        }
+    }
+
+    private var shown: Clip?
+    private var incoming: Clip?
+    private var occlusionObserver: NSObjectProtocol?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) 不支持") }
+
+    func play(_ url: URL) {
+        if let incoming {
+            if incoming.url == url { return }
+            incoming.tearDown()
+            self.incoming = nil
+        }
+        guard shown?.url != url else { return }
+        let clip = Clip(url: url)
+        incoming = clip
+        clip.layer.frame = bounds
+        clip.layer.opacity = 0
+        layer?.addSublayer(clip.layer)
+        clip.readyObservation = clip.layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self, weak clip] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            Task { @MainActor in
+                guard let self, let clip, self.incoming === clip else { return }
+                self.reveal(clip)
+            }
+        }
+        syncPlayback()
+    }
+
+    func stop() {
+        shown?.tearDown()
+        incoming?.tearDown()
+        shown = nil
+        incoming = nil
+    }
+
+    private func reveal(_ clip: Clip) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        clip.layer.opacity = 1
+        shown?.tearDown()
+        CATransaction.commit()
+        shown = clip
+        incoming = nil
+    }
+
+    /// 被全屏挡住或藏起来时暂停，不白费电
+    private func syncPlayback() {
+        let visible = window?.occlusionState.contains(.visible) ?? false
+        for clip in [shown, incoming].compactMap({ $0 }) {
+            if visible { clip.player.play() } else { clip.player.pause() }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shown?.layer.frame = bounds
+        incoming?.layer.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+        if let window {
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.syncPlayback() }
+            }
+        }
+        syncPlayback()
+    }
+}

@@ -21,15 +21,41 @@ extension AppDelegate {
     /// 逗猫棒、毛线球、坐具、跳窗都靠移动桌宠窗口实现，在小房间里会把整间房拖走。
     /// 所以先让她走出房间回到桌面，等窗口缩回桌宠大小再开始；本来就在桌面则立即执行
     func runOnDesktop(_ action: @escaping @MainActor () -> Void) {
+        // 简洁模式不玩这些
+        guard config.renderMode != .lite else { return }
+        guard !config.animatesChibi else { explainChibiOnDesktop(); return }
         guard windowController?.isCozyRoomActive == true else {
             action()
             return
         }
+        // 动画版、简洁模式里没有这些动作，出来以后得留在 3D
+        modeBeforeRoom = nil
         goToPlace(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             guard let self, self.windowController?.isCozyRoomActive == false else { return }
             action()
         }
+    }
+
+    /// 放招牌动作时偶尔搭句话；正有气泡、有没看的提醒或刚说过时不出声
+    func speakSignatureLine(for pose: LitePose) {
+        let now = Date()
+        let snapshot = stateStore.snapshot(now: now)
+        guard now.timeIntervalSince(lastSignatureLineAt) >= Self.signatureLineCooldown,
+              snapshot.bubble == nil, !snapshot.hasUnreadAlert,
+              let line = config.personaVoice.signatureLines(for: pose).randomElement() else { return }
+        lastSignatureLineAt = now
+        refreshUI(with: stateStore.showCustomBubble(title: line.title, body: line.body, mood: .idle, duration: 6))
+    }
+
+    /// 动画版没有对应动作，点了要告诉人为什么没反应
+    func explainChibiOnDesktop() {
+        refreshUI(with: stateStore.showCustomBubble(
+            title: "动画版的我做不了这个",
+            body: "想看我走动、坐下、玩玩具，去设置里把模式换成「3D」就行。",
+            mood: .idle,
+            duration: 6
+        ))
     }
 
     func handleToggleToy(_ mode: PetToyMode) {
@@ -123,6 +149,7 @@ extension AppDelegate {
     }
 
     func handlePerformIntimacyAction(_ action: IntimacySpecialAction) {
+        guard !config.animatesChibi else { explainChibiOnDesktop(); return }
         windowController?.wakeFromUser()
         let (performed, effect) = stateStore.performIntimacyAction(action)
         if performed {
@@ -203,9 +230,8 @@ extension AppDelegate {
     }
 
     func handleOpenQuickChat() {
-        let currentStage = stateStore.snapshot().growth.effectiveStage
         let currentAvatar = assetLoader.image(
-            for: currentStage,
+            for: stateStore.snapshot().growth.effectiveStage,
             mood: .idle
         )
         if quickChatController == nil {
@@ -237,14 +263,14 @@ extension AppDelegate {
                         mood: .idle,
                         duration: 7.5
                     )
-                    self.refreshUI(with: snap, headpatTriggered: self.config.renderMode != .vrm)
+                    self.refreshUI(with: snap, headpatTriggered: self.config.shown.renderMode != .vrm)
                     self.voiceEngine.playEffect(cue: .headpat, phraseKey: nil, text: reply)
                 }
             )
         }
-        quickChatController?.updateConfig(config, avatarImage: currentAvatar, avatarStage: currentStage)
+        quickChatController?.updateConfig(config, avatarImage: currentAvatar)
         let frame = windowController?.currentPetFrame ?? NSRect(x: 800, y: 120, width: 260, height: 300)
-        quickChatController?.showNear(petFrame: frame, avatarImage: currentAvatar, avatarStage: currentStage)
+        quickChatController?.showNear(petFrame: frame, avatarImage: currentAvatar)
     }
 
     /// 菜单栏与右键面板主番茄钟操作：空闲启动，运行/暂停直达暂停与恢复（绝不误点销毁进度）
@@ -293,21 +319,43 @@ extension AppDelegate {
     func handleCycleRenderMode() {
         let next: RenderMode
         switch config.renderMode {
-        case .vrm: next = .auto
-        case .auto: next = .sprite
-        case .sprite: next = .vrm
+        case .vrm: next = config.personaVoice == .lady ? .lite : .sprite
+        case .sprite, .lite: next = .vrm
         }
+        modeBeforeRoom = nil
         mutateConfig(reloadRenderer: true) { $0.renderMode = next }
+    }
+
+    /// 简洁模式开关；关掉时有 3D 模型就回 3D，没有就回会走动的 2D
+    func handleToggleLiteMode() {
+        windowController?.wakeFromUser()
+        let entering = config.renderMode != .lite
+        modeBeforeRoom = nil
+        let next: RenderMode = entering ? .lite : (vrmCatalog.scanModels().isEmpty ? .sprite : .vrm)
+        mutateConfig(reloadRenderer: true) { $0.renderMode = next }
+        guard entering else { return }
+        refreshUI(with: stateStore.showCustomBubble(
+            title: "简洁模式开啦",
+            body: "我就安安静静待着，有消息再叫你。想换回来：右键我，点「退出简洁」。",
+            mood: .idle,
+            duration: 6
+        ))
     }
 
     /// 去客厅 / 卧室；传 nil 表示回到桌面（透明桌宠）
     func goToPlace(_ scene: RoomSceneKind?) {
         windowController?.wakeFromUser()
         guard let scene else {
-            mutateConfig { $0.displayMode = .desktopFloat }
+            let mode = modeBeforeRoom
+            modeBeforeRoom = nil
+            mutateConfig(reloadRenderer: mode != nil) {
+                $0.displayMode = .desktopFloat
+                if let mode { $0.renderMode = mode }
+            }
             return
         }
         if scene == .bedroom && !ensureBedroomUnlockedOrExplain() { return }
+        if config.renderMode != .vrm { modeBeforeRoom = config.renderMode }
         mutateConfig(reloadRenderer: config.renderMode != .vrm) {
             $0.displayMode = .cozyRoom
             $0.renderMode = .vrm

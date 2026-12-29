@@ -1,30 +1,69 @@
 import NekoCore
 import SwiftUI
 
-/// 可选角色；还没做出来的只露灰色剪影和「敬请期待」
-/// WHY-NOT: 剪影是自己画的通用造型，别换成各家公司的标志或网上同人图，那些有商标 / 版权。
+/// 可选角色；还没做出来的只露黑色人影和「敬请期待」，不写名字
+/// WHY-NOT: 人影只用作者允许再创作的原画涂黑，别用各家公司的标志或网上同人图；也别用图形拼，用户嫌丑。
 enum PetCharacter: String, CaseIterable, Identifiable {
     case gemini
-    case chatgpt
-    case deepseek
-    case grok
     case claude
+    case gpt
+    case upcoming
 
     var id: String { rawValue }
+
+    /// 卡片上摆出来的角色。「敬请期待」先收起：现在的人影就是 GPT 娘，换成下一位的再放回来
+    static let shown = allCases.filter { $0 != .upcoming }
 
     var title: String {
         switch self {
         case .gemini: return "Gemini 娘"
-        case .chatgpt: return "ChatGPT 娘"
-        case .deepseek: return "DeepSeek 娘"
-        case .grok: return "Grok 娘"
         case .claude: return "Claude 娘"
+        case .gpt: return "GPT 娘"
+        case .upcoming: return "敬请期待"
         }
     }
 
     /// 对应的模型文件名；nil 表示还没做出来
     var modelFilename: String? {
-        self == .gemini ? "gemini_tripo.vrm" : nil
+        switch self {
+        case .gemini: return VRMModelCatalog.defaultModelFilename
+        case .claude: return PersonaVoice.ladyModelFilename
+        case .gpt: return PersonaVoice.dragonModelFilename
+        case .upcoming: return nil
+        }
+    }
+
+    /// 这个角色有没有这种模式；没有的在设置里灰掉
+    func supports(_ mode: RenderMode) -> Bool {
+        switch self {
+        case .gemini, .claude, .gpt: return true
+        case .upcoming: return false
+        }
+    }
+
+    /// 桌面上现在是谁
+    static func current(in config: AppConfig) -> PetCharacter {
+        switch config.personaVoice {
+        case .neko: return .gemini
+        case .lady: return .claude
+        case .dragon: return .gpt
+        }
+    }
+
+    @MainActor private static var portraitCache: [PetCharacter: NSImage] = [:]
+
+    /// 卡片上的人物图
+    @MainActor var portrait: NSImage? {
+        if let cached = Self.portraitCache[self] { return cached }
+        let image: NSImage?
+        switch self {
+        case .gemini: image = PetAssetLoader.loadStageImage(folder: "gemini", stem: "idle")
+        case .claude: image = PetAssetLoader.loadStageImage(folder: "claude", stem: "idle")
+        case .gpt: image = PetAssetLoader.loadStageImage(folder: "gpt", stem: "idle")
+        case .upcoming: image = PetAssetLoader.loadStageImage(folder: "coming", stem: "silhouette")
+        }
+        Self.portraitCache[self] = image
+        return image
     }
 }
 
@@ -36,7 +75,7 @@ struct CharacterSettingsCard: View {
     var body: some View {
         SettingsSectionCard(title: "选角色") {
             HStack(spacing: 8) {
-                ForEach(PetCharacter.allCases) { character in
+                ForEach(PetCharacter.shown) { character in
                     let path = modelPath(of: character)
                     CharacterTile(
                         character: character,
@@ -58,16 +97,22 @@ struct CharacterSettingsCard: View {
 
     private func modelPath(of character: PetCharacter) -> String? {
         guard let filename = character.modelFilename else { return nil }
+        // 简洁模式和动画版用的是自带的图，不需要 3D 模型
+        let mode = viewModel.config.renderMode
+        if mode != .vrm && character.supports(mode) { return filename }
         return viewModel.availableVRMModels.first { $0.relativePath == filename }?.relativePath
     }
 
     private func isSelected(_ path: String?) -> Bool {
         guard let path else { return false }
+        if viewModel.config.renderMode != .vrm {
+            return path == PetCharacter.current(in: viewModel.config).modelFilename
+        }
         return viewModel.config.renderMode == .vrm && viewModel.config.selectedVRMModel == path
     }
 
     private func note(for character: PetCharacter, path: String?) -> String {
-        if character.modelFilename == nil { return "敬请期待" }
+        if character.modelFilename == nil { return "" }
         if path == nil { return "缺模型文件" }
         return isSelected(path) ? "使用中" : "点击使用"
     }
@@ -86,14 +131,14 @@ private struct CharacterTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                CharacterSilhouette(character: character, isReady: isReady)
-                    .frame(width: 66, height: 66)
+                CharacterPortrait(character: character, isReady: isReady)
+                    .frame(height: 104)
                 Text(character.title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(isReady ? Color.primary : Color.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                Text(note)
+                Text(note.isEmpty ? " " : note)
                     .font(.system(size: 10))
                     .foregroundStyle(isSelected ? NekoTheme.accentBright(for: colorScheme) : Color.secondary)
             }
@@ -111,114 +156,30 @@ private struct CharacterTile: View {
         }
         .buttonStyle(NekoPressButtonStyle(scale: 0.98))
         .disabled(!isReady)
-        .help(isReady ? character.title : "\(character.title)还没做好，敬请期待")
-        .accessibilityLabel("\(character.title)，\(note)")
+        .help(character.title)
+        .accessibilityLabel(note.isEmpty ? character.title : "\(character.title)，\(note)")
     }
 }
 
-/// 100×100 坐标里画的半身剪影：靠发型和头饰区分是谁
-private struct CharacterSilhouette: View {
+/// 做好的角色用 Q 版立绘，没做好的用原画压暗的人影
+private struct CharacterPortrait: View {
     let character: PetCharacter
     let isReady: Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let hair = isReady ? Color(red: 0.47, green: 0.45, blue: 0.95) : Color(white: isDark ? 0.40 : 0.62)
-        let skin = isReady ? Color(red: 1.0, green: 0.88, blue: 0.84) : Color(white: isDark ? 0.52 : 0.74)
-        let cloth = isReady ? Color(red: 0.30, green: 0.34, blue: 0.72) : Color(white: isDark ? 0.33 : 0.55)
-        let accent = isReady ? Color(red: 0.62, green: 0.86, blue: 1.0) : Color(white: isDark ? 0.70 : 0.42)
-
-        Canvas { context, size in
-            context.scaleBy(x: size.width / 100, y: size.height / 100)
-            func fill(_ color: Color, _ build: (inout Path) -> Void) {
-                var path = Path()
-                build(&path)
-                context.fill(path, with: .color(color))
-            }
-            func polygon(_ color: Color, _ points: [(CGFloat, CGFloat)]) {
-                fill(color) { $0.addLines(points.map { CGPoint(x: $0.0, y: $0.1) }); $0.closeSubpath() }
-            }
-            func ellipse(_ color: Color, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
-                fill(color) { $0.addEllipse(in: CGRect(x: x, y: y, width: w, height: h)) }
-            }
-            func box(_ color: Color, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) {
-                fill(color) { $0.addRoundedRect(in: CGRect(x: x, y: y, width: w, height: h), cornerSize: CGSize(width: r, height: r)) }
-            }
-
-            // 后发
-            switch character {
-            case .gemini: box(hair, 22, 26, 56, 70, 24)
-            case .chatgpt: box(hair, 23, 24, 54, 46, 20)
-            case .deepseek: box(hair, 24, 24, 52, 74, 18)
-            case .grok:
-                box(hair, 25, 24, 50, 40, 20)
-                polygon(hair, [(66, 26), (92, 34), (88, 78), (76, 60)])
-            case .claude:
-                box(hair, 24, 26, 52, 40, 20)
-                ellipse(hair, 14, 50, 20, 34)
-                ellipse(hair, 66, 50, 20, 34)
-            }
-
-            // 身体与脸
-            box(cloth, 24, 76, 52, 34, 18)
-            box(skin, 44, 64, 12, 16, 4)
-            ellipse(skin, 31, 32, 38, 40)
-
-            // 刘海
-            fill(hair) {
-                $0.move(to: CGPoint(x: 28, y: 52))
-                $0.addQuadCurve(to: CGPoint(x: 50, y: 20), control: CGPoint(x: 26, y: 20))
-                $0.addQuadCurve(to: CGPoint(x: 72, y: 52), control: CGPoint(x: 74, y: 20))
-                $0.addLine(to: CGPoint(x: 62, y: 42))
-                $0.addLine(to: CGPoint(x: 55, y: 48))
-                $0.addLine(to: CGPoint(x: 48, y: 41))
-                $0.addLine(to: CGPoint(x: 39, y: 48))
-                $0.closeSubpath()
-            }
-
-            // 头饰
-            switch character {
-            case .gemini:
-                polygon(hair, [(25, 36), (24, 8), (46, 24)])
-                polygon(hair, [(75, 36), (76, 8), (54, 24)])
-                fill(accent) {
-                    $0.move(to: CGPoint(x: 66, y: 26))
-                    $0.addQuadCurve(to: CGPoint(x: 75, y: 35), control: CGPoint(x: 67, y: 34))
-                    $0.addQuadCurve(to: CGPoint(x: 66, y: 44), control: CGPoint(x: 67, y: 36))
-                    $0.addQuadCurve(to: CGPoint(x: 57, y: 35), control: CGPoint(x: 65, y: 36))
-                    $0.addQuadCurve(to: CGPoint(x: 66, y: 26), control: CGPoint(x: 65, y: 34))
-                }
-            case .chatgpt:
-                // 聊天气泡发夹
-                box(accent, 58, 14, 28, 19, 7)
-                polygon(accent, [(63, 30), (72, 32), (62, 40)])
-                for x in [65.0, 71.0, 77.0] { ellipse(cloth, x - 1.8, 21.5, 3.6, 3.6) }
-            case .deepseek:
-                // 头顶的鲸鱼尾巴
-                fill(accent) {
-                    $0.move(to: CGPoint(x: 47, y: 24))
-                    $0.addQuadCurve(to: CGPoint(x: 24, y: 6), control: CGPoint(x: 44, y: 12))
-                    $0.addQuadCurve(to: CGPoint(x: 50, y: 9), control: CGPoint(x: 40, y: 1))
-                    $0.addQuadCurve(to: CGPoint(x: 76, y: 6), control: CGPoint(x: 60, y: 1))
-                    $0.addQuadCurve(to: CGPoint(x: 53, y: 24), control: CGPoint(x: 56, y: 12))
-                    $0.closeSubpath()
-                }
-            case .grok:
-                // 斜着的星环
-                var ring = context
-                ring.translateBy(x: 50, y: 24)
-                ring.rotate(by: .degrees(-16))
-                ring.stroke(Path(ellipseIn: CGRect(x: -36, y: -8, width: 72, height: 16)), with: .color(accent), lineWidth: 3.6)
-            case .claude:
-                // 贝雷帽与圆框眼镜
-                ellipse(accent, 22, 10, 52, 22)
-                box(accent, 45, 5, 5, 9, 2.5)
-                for x in [36.0, 52.0] {
-                    context.stroke(Path(ellipseIn: CGRect(x: x, y: 49, width: 12, height: 12)), with: .color(cloth), lineWidth: 2.2)
-                }
-            }
+        if let image = character.portrait {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                // 深色界面里再压暗一点，免得融进底色
+                .brightness(!isReady && colorScheme == .dark ? -0.08 : 0)
+        } else {
+            Image(systemName: "person.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(Color.secondary)
         }
     }
 }

@@ -82,14 +82,19 @@ struct AudioSettingsTab: View {
             }
 
             SettingsSectionCard(title: "全状态表情与语音试播") {
-                HStack(spacing: 7) {
-                    NekoSubtleButton(title: "待机") { callbacks.onPreviewMood(.idle) }
-                    NekoSubtleButton(title: "思考") { callbacks.onPreviewMood(.thinking) }
-                    NekoSubtleButton(title: "干活") { callbacks.onPreviewMood(.coding) }
-                    NekoSubtleButton(title: "庆祝") { callbacks.onPreviewMood(.celebrating) }
-                    NekoSubtleButton(title: "报错") { callbacks.onPreviewMood(.apologizing) }
-                    NekoSubtleButton(title: "打盹", action: callbacks.onPreviewSleepy)
-                    NekoSubtleButton(title: "久坐提醒", action: callbacks.onTestSedentary)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        NekoSubtleButton(title: "待机") { callbacks.onPreviewMood(.idle) }
+                        NekoSubtleButton(title: "思考") { callbacks.onPreviewMood(.thinking) }
+                        NekoSubtleButton(title: "干活") { callbacks.onPreviewMood(.coding) }
+                        NekoSubtleButton(title: "等你确认", action: callbacks.onPreviewWaiting)
+                    }
+                    HStack(spacing: 7) {
+                        NekoSubtleButton(title: "庆祝") { callbacks.onPreviewMood(.celebrating) }
+                        NekoSubtleButton(title: "报错") { callbacks.onPreviewMood(.apologizing) }
+                        NekoSubtleButton(title: "打盹", action: callbacks.onPreviewSleepy)
+                        NekoSubtleButton(title: "久坐提醒", action: callbacks.onTestSedentary)
+                    }
                 }
             }
         }
@@ -210,8 +215,22 @@ struct CompanionSettingsTab: View {
             }
         }
 
-        SettingsAdvancedGroup(tab: .companion, hint: "审批猜测、说话语气、跟着敲键盘", viewModel: viewModel) {
+        SettingsAdvancedGroup(tab: .companion, hint: "提醒内容、审批猜测、说话语气、跟着敲键盘", viewModel: viewModel) {
             SettingsSectionCard(title: "AI 编程伴随提醒与敲键节拍") {
+                NekoFormRow(
+                    title: "提醒里显示 AI 最后说的话",
+                    subtitle: "只在这台电脑上截取一句，不上传、不朗读；关掉就只说「完成了」"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { viewModel.config.replyDigestEnabled },
+                        set: { _ in callbacks.onToggleReplyDigest() }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+
+                NekoFormDivider()
+
                 NekoFormRow(
                     title: "等太久就猜是在等你点允许（实验性）",
                     subtitle: "默认关闭 · 快速工具 \(Int(viewModel.config.fastToolApprovalTimeoutSeconds))s / 慢速工具 \(Int(viewModel.config.slowToolApprovalTimeoutSeconds))s 未响应自动提醒"

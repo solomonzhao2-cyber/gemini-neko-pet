@@ -24,7 +24,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     var onAlphaMaskUpdated: ((AlphaHitMask) -> Void)?
     var onPokeResult: ((String, [String]) -> Void)?
     var onRoomInteract: ((String) -> Void)?
-    var onAccessoryLoadFailed: ((String) -> Void)?
 
     private enum WebPageKind: Equatable {
         case pixi
@@ -33,7 +32,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
 
     private enum RenderTarget {
         case live2D(Live2DModelDescriptor)
-        case vrm(model: VRMModelDescriptor, chibiHead: Bool, showStarClip: Bool, qualityMode: VRMQualityMode)
+        case vrm(model: VRMModelDescriptor, chibiHead: Bool, qualityMode: VRMQualityMode)
     }
 
     private let localLive2DRoot: URL
@@ -61,7 +60,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     private var lastFlightVelY: Double = 0.0
     private var lastSleepy = false
     private var lastStudioJSON: String?
-    private var lastWardrobeJSON: String?
     private var lastDisplayMode: PetDisplayMode = .cozyRoom
     private var lastRoomSnapshotJSON: String?
     private var isPowerSuspendedDesired = false
@@ -94,14 +92,12 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         model: VRMModelDescriptor,
         facingLeft: Bool,
         chibiHead: Bool,
-        showStarClip: Bool,
         qualityMode: VRMQualityMode = .balanced
     ) {
         self.pendingFacingLeft = facingLeft
         self.pendingTarget = .vrm(
             model: model,
             chibiHead: chibiHead,
-            showStarClip: showStarClip,
             qualityMode: qualityMode
         )
         ensureWebViewInitialized(for: .vrm, forceReloadPage: false)
@@ -115,14 +111,12 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         model: VRMModelDescriptor,
         facingLeft: Bool,
         chibiHead: Bool,
-        showStarClip: Bool,
         qualityMode: VRMQualityMode = .balanced
     ) {
         self.pendingFacingLeft = facingLeft
         self.pendingTarget = .vrm(
             model: model,
             chibiHead: chibiHead,
-            showStarClip: showStarClip,
             qualityMode: qualityMode
         )
         ensureWebViewInitialized(for: .vrm, forceReloadPage: true)
@@ -131,11 +125,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     func setVRMChibiHeadScale(_ enabled: Bool) {
         guard currentPageKind == .vrm, isPageReady, isEngineActive else { return }
         evalJS("window.nekoBridge && window.nekoBridge.setChibiHeadScale(\(enabled ? "true" : "false"));")
-    }
-
-    func setVRMShowStarClip(_ enabled: Bool) {
-        guard currentPageKind == .vrm, isPageReady, isEngineActive else { return }
-        evalJS("window.nekoBridge && window.nekoBridge.setShowStarClip(\(enabled ? "true" : "false"));")
     }
 
     func setVRMQualityMode(_ mode: VRMQualityMode) {
@@ -148,13 +137,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         lastStudioJSON = json
         guard currentPageKind == .vrm, isPageReady, isEngineActive else { return }
         evalJS("window.nekoBridge && window.nekoBridge.setStudioParams && window.nekoBridge.setStudioParams(\(json));")
-    }
-
-    /// 缓存并下发 3D 换装穿搭 JSON（切模型/画质/上下文重建自动重放）
-    func setVRMWardrobeJSON(_ json: String) {
-        lastWardrobeJSON = json
-        guard currentPageKind == .vrm, isPageReady, isEngineActive else { return }
-        evalJS("window.nekoBridge && window.nekoBridge.setWardrobe && window.nekoBridge.setWardrobe(\(json));")
     }
 
     /// 缓存并下发展示模式（cozy_room / desktop_float），重载或切模自动重放
@@ -230,7 +212,11 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         isPageReady = false
         isEngineActive = false
         if let wv = webView {
+            // WHY-NOT: 必须严格按同步顺序解绑 delegate/handler 后再 stopLoading 并移除；
+            // 严禁异步 evalJS 或 loadHTMLString("")，避免误触发 onVRMFailed 把简洁模式踢回 2D 或引发连切竞态。
+            wv.navigationDelegate = nil
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "nekoLive2D")
+            wv.stopLoading()
             wv.removeFromSuperview()
             webView = nil
         }
@@ -411,13 +397,14 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             if forceReloadPage, let url = URL(string: targetURLString) {
                 isPageReady = false
                 isEngineActive = false
-                scheduleLoadTimeout(seconds: 8.0, reason: "渲染引擎重新加载超时，已自动回退 2D 精灵")
+                scheduleLoadTimeout(seconds: 8.0, reason: "渲染引擎重新加载超时，已自动换成 Q 版图片")
                 existing.load(URLRequest(url: url))
             }
             return
         }
 
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(
             Live2DSchemeHandler(
                 appWebRoot: appWebRoot,
@@ -446,7 +433,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         self.currentPageKind = kind
         self.isPageReady = false
         self.isEngineActive = false
-        scheduleLoadTimeout(seconds: 8.0, reason: "渲染引擎初始化超时，已自动回退 2D 精灵")
+        scheduleLoadTimeout(seconds: 8.0, reason: "渲染引擎初始化超时，已自动换成 Q 版图片")
 
         if let url = URL(string: targetURLString) {
             wv.load(URLRequest(url: url))
@@ -461,22 +448,22 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             let modelURL = "neko-live2d://local/models/\(encodedPath)"
             self.pendingLive2DURL = modelURL
             let escapedURL = modelURL.replacingOccurrences(of: "'", with: "\\'")
-            scheduleLoadTimeout(seconds: 12.0, reason: "Live2D 模型加载超时，已自动回退 2D 精灵")
+            scheduleLoadTimeout(seconds: 12.0, reason: "Live2D 模型加载超时，已自动换成 Q 版图片")
             evalJS("window.nekoBridge && window.nekoBridge.loadModel('\(escapedURL)', \(pendingFacingLeft ? "true" : "false"));")
-        case let .vrm(model, chibiHead, showStarClip, qualityMode):
+        case let .vrm(model, chibiHead, qualityMode):
             let encodedPath = Self.encodeURLPath(model.relativePath)
             let modelURL = "neko-live2d://vrmlocal/models/\(encodedPath)"
             self.pendingVRMURL = modelURL
             let escapedURL = modelURL.replacingOccurrences(of: "'", with: "\\'")
-            scheduleLoadTimeout(seconds: 25.0, reason: "3D VRM 加载超时（25s），本次已临时回退 2D 精灵")
+            scheduleLoadTimeout(seconds: 25.0, reason: "3D VRM 加载超时（25s），本次已临时换成 Q 版图片")
             evalJS(
-                "window.nekoBridge && window.nekoBridge.loadVRM('\(escapedURL)', \(pendingFacingLeft ? "true" : "false"), { chibiHead: \(chibiHead ? "true" : "false"), showStarClip: \(showStarClip ? "true" : "false"), qualityMode: '\(qualityMode.rawValue)' });"
+                "window.nekoBridge && window.nekoBridge.loadVRM('\(escapedURL)', \(pendingFacingLeft ? "true" : "false"), { chibiHead: \(chibiHead ? "true" : "false"), qualityMode: '\(qualityMode.rawValue)' });"
             )
         }
     }
 
     /// 刚装好的第一次，房间材质要现场准备；等第一帧画完再撤加载画面，不然会露出只有人、没有房间的空窗口。
-    /// 画不出来或迟迟没回音时，最多等 8 秒也要撤，不能让用户一直看着加载画面
+    /// 画不出来或迟迟没回音时，最多等 45 秒也要撤（新装的机器实测要十几秒），不能让用户一直看着加载画面
     private func revealRoomWhenDrawn(model: VRMModelDescriptor, reveal: @escaping () -> Void) {
         let startedAt = Date()
         roomRevealWorkItem?.cancel()
@@ -487,7 +474,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             guard !revealed else { return }
             revealed = true
             // 等的时候可能已经换了模型或停掉了引擎，过期的结果不算
-            guard let self, self.isEngineActive, case let .vrm(current, _, _, _) = self.activeTarget,
+            guard let self, self.isEngineActive, case let .vrm(current, _, _) = self.activeTarget,
                   current.relativePath == model.relativePath else { return }
             fputs(String(format: "[Live2DHostView] 房间首帧：%@，用时 %.1f 秒\n", note, Date().timeIntervalSince(startedAt)), stderr)
             reveal()
@@ -499,7 +486,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             item.perform()
             item.cancel()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: item)
     }
 
     private func cancelLoadTimeout() {
@@ -548,9 +535,9 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         fputs("[Live2DHostView] WebKit WebContent 进程连续异常终止，已自动回退 2D 精灵\n", stderr)
         unload()
         if case .vrm = failedTarget {
-            onVRMFailed?("3D 渲染进程连续异常，本次已临时回退 2D 精灵")
+            onVRMFailed?("3D 渲染进程连续异常，本次已临时换成 Q 版图片")
         } else if case .live2D = failedTarget {
-            onModelFailed?("Live2D 渲染进程异常重启，本次已临时回退 2D 精灵")
+            onModelFailed?("Live2D 渲染进程异常重启，本次已临时换成 Q 版图片")
         }
     }
 
@@ -609,7 +596,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
                 return
             }
             cancelLoadTimeout()
-            if case let .vrm(model, _, _, _) = pendingTarget {
+            if case let .vrm(model, _, _) = pendingTarget {
                 activeTarget = pendingTarget
                 isEngineActive = true
                 webProcessRecoveryCount = 0
@@ -621,9 +608,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
                 if lastSleepy { setSleepy(true) }
                 if let studioJSON = lastStudioJSON {
                     evalJS("window.nekoBridge && window.nekoBridge.setStudioParams && window.nekoBridge.setStudioParams(\(studioJSON));")
-                }
-                if let wardrobeJSON = lastWardrobeJSON {
-                    evalJS("window.nekoBridge && window.nekoBridge.setWardrobe && window.nekoBridge.setWardrobe(\(wardrobeJSON));")
                 }
                 evalJS("window.nekoBridge && window.nekoBridge.setDisplayMode && window.nekoBridge.setDisplayMode('\(lastDisplayMode.rawValue)');")
                 if let roomJSON = lastRoomSnapshotJSON {
@@ -665,9 +649,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
                 if let studioJSON = lastStudioJSON {
                     evalJS("window.nekoBridge && window.nekoBridge.setStudioParams && window.nekoBridge.setStudioParams(\(studioJSON));")
                 }
-                if let wardrobeJSON = lastWardrobeJSON {
-                    evalJS("window.nekoBridge && window.nekoBridge.setWardrobe && window.nekoBridge.setWardrobe(\(wardrobeJSON));")
-                }
                 evalJS("window.nekoBridge && window.nekoBridge.setDisplayMode && window.nekoBridge.setDisplayMode('\(lastDisplayMode.rawValue)');")
                 if let roomJSON = lastRoomSnapshotJSON {
                     evalJS("window.nekoBridge && window.nekoBridge.setRoomSnapshot && window.nekoBridge.setRoomSnapshot(\(roomJSON));")
@@ -707,8 +688,6 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             if let target = region {
                 onRoomInteract?(target)
             }
-        case "accessoryLoadFailed":
-            onAccessoryLoadFailed?(reason ?? "外置配饰加载失败")
         case "contextLost":
             fputs("[Live2DHostView] WebGL 上下文丢失，尝试恢复\n", stderr)
         case "contextRestored":

@@ -2059,8 +2059,11 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
       navYaw = toAnchorSpec.yaw;
       currentPhase = 'idle';
       currentSeatBlend = toAnchorSpec.isSeated ? 1.0 : 0.0;
-      rendererCtx.avatarNavRoot.position.set(navX, 0, navZ);
-      rendererCtx.avatarNavRoot.rotation.set(0, navYaw, 0);
+      // WHY-NOT: 桌面模式下换模型后也会补发一次房间快照，这时不能搬人，否则新角色会站到窗口外面
+      if (isEnabled) {
+        rendererCtx.avatarNavRoot.position.set(navX, 0, navZ);
+        rendererCtx.avatarNavRoot.rotation.set(0, navYaw, 0);
+      }
       if (forceSnapPosition || (anchorChanged && jumped > 0.05)) {
         if (onTeleportResetSpringBones) onTeleportResetSpringBones();
       }

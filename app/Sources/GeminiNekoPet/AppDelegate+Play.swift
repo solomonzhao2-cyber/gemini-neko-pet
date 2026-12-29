@@ -91,11 +91,10 @@ extension AppDelegate {
         todoController?.update(
             todoState: todoState,
             snapshot: snap,
-            avatarImage: avatar,
-            avatarStage: snap.growth.effectiveStage
+            avatarImage: avatar
         )
         let frame = windowController?.currentPetFrame ?? NSRect(x: 800, y: 120, width: 260, height: 300)
-        todoController?.showNear(petFrame: frame, avatarImage: avatar, avatarStage: snap.growth.effectiveStage)
+        todoController?.showNear(petFrame: frame, avatarImage: avatar)
     }
 
     func handleAddTodo(title: String, category: TodoCategory, isPriority: Bool, remindAt: Date?) {
@@ -171,101 +170,5 @@ extension AppDelegate {
             appendPeriodicAuditLog(source: "todo_summary", effect: effect)
             applyEffect(effect)
         }
-    }
-
-    // MARK: - 3D VRM 模块化换装与星尘币解锁
-
-    func activeWardrobeModelID() -> String? {
-        windowController?.currentActiveVRMModelID ?? config.selectedVRMModel
-    }
-
-    func syncCurrentVRMWardrobe() {
-        let modelID = activeWardrobeModelID()
-        let json = wardrobeState.toBridgeJSONString(for: modelID)
-        windowController?.applyVRMWardrobeJSON(json)
-    }
-
-    func handleTapWardrobeAccessory(_ accessory: WardrobeAccessory) {
-        let snap = stateStore.snapshot()
-        if !snap.care.isAccessoryUnlocked(accessory) {
-            let (result, effect) = stateStore.unlockWardrobeAccessory(accessory)
-            applyEffect(effect, headpatTriggered: true)
-            if case .insufficientCoins = result {
-                return
-            }
-        }
-        let modelID = activeWardrobeModelID()
-        var outfit = wardrobeState.outfit(for: modelID)
-        outfit.toggleAccessory(accessory)
-        wardrobeState.setOutfit(outfit, for: modelID)
-        wardrobeStore.save(wardrobeState)
-        syncCurrentVRMWardrobe()
-        refreshUI(with: stateStore.snapshot())
-    }
-
-    func handleClearWardrobeSlot(_ slot: WardrobeSlot) {
-        let modelID = activeWardrobeModelID()
-        var outfit = wardrobeState.outfit(for: modelID)
-        outfit.clearSlot(slot)
-        wardrobeState.setOutfit(outfit, for: modelID)
-        wardrobeStore.save(wardrobeState)
-        syncCurrentVRMWardrobe()
-        refreshUI(with: stateStore.snapshot())
-    }
-
-    func handleSelectWardrobeTheme(_ theme: WardrobeColorTheme) {
-        let modelID = activeWardrobeModelID()
-        var outfit = wardrobeState.outfit(for: modelID)
-        outfit.colorTheme = theme
-        wardrobeState.setOutfit(outfit, for: modelID)
-        wardrobeStore.save(wardrobeState)
-        syncCurrentVRMWardrobe()
-        refreshUI(with: stateStore.snapshot())
-    }
-
-    func handleResetWardrobeOutfit() {
-        let modelID = activeWardrobeModelID()
-        wardrobeState.resetOutfit(for: modelID)
-        wardrobeStore.save(wardrobeState)
-        syncCurrentVRMWardrobe()
-        refreshUI(with: stateStore.snapshot())
-    }
-
-    func handleSelectCustomGLB(relativePath: String?, slot: WardrobeSlot) {
-        let modelID = activeWardrobeModelID()
-        var outfit = wardrobeState.outfit(for: modelID)
-        if let rel = relativePath, !rel.isEmpty {
-            let prevTransform = (outfit.customGLB?.relativePath == rel) ? (outfit.customGLB?.transform ?? .default) : .default
-            outfit.customGLB = CustomGLBAttachment(relativePath: rel, slot: slot, transform: prevTransform)
-        } else {
-            outfit.customGLB = nil
-        }
-        wardrobeState.setOutfit(outfit, for: modelID)
-        wardrobeStore.save(wardrobeState)
-        syncCurrentVRMWardrobe()
-        refreshUI(with: stateStore.snapshot())
-    }
-
-    func handlePreviewCustomGLBTransform(_ transform: CustomGLBTransform) {
-        let modelID = activeWardrobeModelID()
-        var tempState = wardrobeState
-        var outfit = tempState.outfit(for: modelID)
-        guard var custom = outfit.customGLB else { return }
-        custom.transform = transform
-        outfit.customGLB = custom
-        tempState.setOutfit(outfit, for: modelID)
-        windowController?.applyVRMWardrobeJSON(tempState.toBridgeJSONString(for: modelID))
-    }
-
-    func handleCommitCustomGLBTransform(_ transform: CustomGLBTransform) {
-        let modelID = activeWardrobeModelID()
-        var outfit = wardrobeState.outfit(for: modelID)
-        guard var custom = outfit.customGLB else { return }
-        custom.transform = transform
-        outfit.customGLB = custom
-        wardrobeState.setOutfit(outfit, for: modelID)
-        wardrobeStore.save(wardrobeState)
-        syncCurrentVRMWardrobe()
-        refreshUI(with: stateStore.snapshot())
     }
 }

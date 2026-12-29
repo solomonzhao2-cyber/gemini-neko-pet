@@ -12,7 +12,7 @@ const BLANK_UV = [0.004, 0.004];
 const HIDE_BONE = /skirt|ribbon|sleeve/i;
 const KEEP_BONE = /hair|tail|ear|ahoge|bang/i;
 const HIDE_MAT = /_CLOTH|Shoes|Tops|Onepiece|Bottoms|Accessory_.*CLOTH/i;
-const SKIP_MAT = /Face|Eye|Hair|CatEar|Neck/i;
+const SKIP_MAT = /Face|Eye|Lids|Mouth|Hair|Horn|Dragon|CatEar|Neck/i;
 const BONES = ['hips', 'spine', 'chest', 'upperChest', 'neck', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightUpperArm', 'rightLowerArm', 'rightHand',
   'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg', 'rightLowerLeg', 'rightFoot'];
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
@@ -293,6 +293,24 @@ function limbFrames(points, count, ref) {
 function sampleSkin(info) {
   const m = info.meshes.find((q) => !q.cloth && q.mesh === info.body);
   const src = Array.isArray(m.mesh.material) ? m.mesh.material[0] : m.mesh.material;
+  // 没有贴图、颜色画在顶点上的模型（白龙娘）：直接取手上顶点的平均色，本来就是线性值
+  if (!src.map) {
+    const col = m.mesh.geometry.attributes.color;
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let i = 0; col && i < col.count; i++) {
+      if (!/Hand$/.test(m.region[i])) continue;
+      sum[0] += col.getX(i); sum[1] += col.getY(i); sum[2] += col.getZ(i); n++;
+    }
+    if (!n) throw new Error('取不到肤色');
+    const flat = src.clone();
+    flat.ignoreVertexColor = true;
+    flat.color = src.color.clone().multiply(new THREE.Color(sum[0] / n, sum[1] / n, sum[2] / n));
+    if (src.shadeColorFactor) flat.shadeColorFactor = src.shadeColorFactor.clone().multiply(new THREE.Color(sum[0] / n, sum[1] / n, sum[2] / n));
+    flat.name = 'NekoPajama_SkinFill';
+    flat.needsUpdate = true;
+    return flat;
+  }
   const cv = document.createElement('canvas');
   cv.width = cv.height = 512;
   const g = cv.getContext('2d', { willReadFrequently: true });
@@ -321,6 +339,14 @@ function sampleSkin(info) {
   mat.normalMap = null;
   mat.color = src.color.clone().multiply(color);
   if (src.shadeColorFactor) mat.shadeColorFactor = src.shadeColorFactor.clone().multiply(color);
+  // 手若另有带自身亮度的皮肤材质，补出的手臂跟着同样亮，否则手腕处会断成两截颜色
+  const lit = info.meshes.map((q) => [].concat(q.mesh.material)[0]).find((q) => q.name === 'Body_Skin' && q.emissiveMap && q.emissive);
+  if (lit) {
+    mat.emissiveMap = null;
+    mat.emissive = lit.emissive.clone().multiply(color);
+    mat.emissiveIntensity = lit.emissiveIntensity;
+    if (lit.shadeColorFactor) mat.shadeColorFactor = lit.shadeColorFactor.clone().multiply(color);
+  }
   mat.name = 'NekoPajama_SkinFill';
   mat.needsUpdate = true;
   return mat;
@@ -631,8 +657,16 @@ function build(vrm) {
   const garment = buildGarment(info);
   const { mesh, skinMesh, shoeMesh, floorShoes } = garment;
   const swaps = [];
+  // 手另有独立网格的模型，裙子可以整层收起；否则袖口和披肩的碎边会从睡衣里露出来
+  const materialName = (m) => [].concat(m.mesh.material)[0].name || '';
+  const ownHands = info.meshes.some((m) => materialName(m) === 'Body_Hand');
+  const bareHands = Boolean([].concat(info.body.material)[0].userData.nekoVertexColor); // 手和身体是一整块，衣服全都能收
   for (const m of info.meshes) {
     const geo = m.mesh.geometry;
+    if ((ownHands && materialName(m) === 'Body_Dress') || (bareHands && m.cloth)) {
+      swaps.push({ mesh: m.mesh, wasVisible: m.mesh.visible });
+      continue;
+    }
     if (m.cloth) {
       const hands = handIndex(m);
       if (hands) swaps.push({ handMesh: m.mesh, geo, before: geo.index, after: hands, material: m.mesh.material, skin: skinMesh.material });
@@ -641,7 +675,10 @@ function build(vrm) {
     }
     swaps.push({ geo, before: geo.index, after: coveredIndex(m, garment), groups: geo.groups.map((q) => ({ ...q })) });
   }
-  return { vrm, mesh, skinMesh, shoeMesh, floorShoes, swaps, worn: false };
+  // 龙尾和翅膀盖不进被子，躺下时收起
+  const dragon = [];
+  vrm.scene.traverse((o) => { if (o.isMesh && [].concat(o.material)[0].name === 'Dragon') dragon.push(o); });
+  return { vrm, mesh, skinMesh, shoeMesh, floorShoes, swaps, dragon, worn: false };
 }
 
 function apply(suit, worn) {
@@ -688,6 +725,7 @@ export function createPajamaController() {
       if (!suit || suit.failed) return;
       const show = off && suit.worn;
       suit.shoeMesh.visible = suit.worn && !off;
+      for (const o of suit.dragon) o.visible = !show;
       if (!show) { suit.floorShoes.removeFromParent(); return; }
       if (suit.floorShoes.parent === parent) return;
       const { offset, flip } = suit.floorShoes.userData;

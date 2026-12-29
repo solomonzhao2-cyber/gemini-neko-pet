@@ -1,3 +1,5 @@
+import { updateSkirtSit, crispSmile, isCool, isDragon } from './vrm_skirt.js';
+import { keepHandsOffSkirt, releaseSkirtPose } from './vrm_skirt_hands.js';
 import * as THREE from 'three';
 import { clamp } from './vrm_renderer.js';
 import { measureArm, solveArm } from './vrm_arm_ik.js';
@@ -518,6 +520,7 @@ export function createPoseController() {
       };
     }
     const keyboard = rendererCtx.hologramKeyboard;
+    keyboard.setTheme(isDragon(vrm) ? 'pearl' : isCool(vrm) ? 'warm' : 'star');
     keyboard.update(dtSec, ctx.wantHologramKeyboard, state.simTime, kbAnchor);
 
     const onDesk = ctx.isRoomDeskCoding && room.typingSurface;
@@ -548,7 +551,9 @@ export function createPoseController() {
 
     const lose = ctx.isRoomGaming && armSpec && !busy ? gameLoseFrame(room) : null;
     if (lose && lose.w > 0.001) placeLoseHands(humanoid, room, lose);
-    const react = ctx.isRoomGaming && armSpec && !busy ? gameReactFrame(room.gameRound) : null;
+    const cool = isCool(vrm);
+    const noCheer = cool && room && room.gameRound && room.gameRound.kind === 'cheer';
+    const react = ctx.isRoomGaming && armSpec && !busy && !noCheer ? gameReactFrame(room.gameRound) : null;
 
     // 待机小动作
     const calm = state.currentMood === 'idle' || (state.currentMood === 'celebrating' && state.celebratingHandDropped);
@@ -556,7 +561,7 @@ export function createPoseController() {
     const placeOk = isRoomMode
       ? (room.phase === 'idle' && (room.activity === 'rug_idle' || room.activity === 'window_gaze' || room.activity === 'sofa_sit'))
       : (loco === 'idle' || loco === 'loungeSit' || loco === 'sitIdle') && !state.isWalking && !ctx.isAerialSeat;
-    chatFrame = chatEmotion.update(dtSec, { blocked: busy });
+    chatFrame = chatEmotion.update(dtSec, { blocked: busy, cool });
     state.chatEmotionKey = chatEmotion.getKey();
     // 手在忙（敲键盘 / 托腮 / 走路 / 吃东西 / 播整身动作）时只用表情、头和尾巴回应，不抢手
     const wantChatHands = Boolean(chatFrame) && Boolean(armSpec) && !coding && calm && placeOk
@@ -569,7 +574,7 @@ export function createPoseController() {
       : (coding ? !ctx.isRoomGaming : (calm && placeOk)) && state.pettingGlow < 0.1 && state.simTime >= state.pokeExprUntil
         && !state.microIdleKind && !vrmaCtrl.getActiveIdleVarietyKey());
     const seated = ctx.isRoomSeated || ctx.isLounge || state.activity === 'sitting' || loco === 'sitIdle';
-    const act = idleActs.update(dtSec, { allowed, seated, coding });
+    const act = idleActs.update(dtSec, { allowed, seated, coding, cool });
     state.idleActKey = act ? act.key : null;
     state.idleActWeight = act ? act.weight : 0.0;
 
@@ -667,12 +672,16 @@ export function createPoseController() {
             ? (room.isGaming && room.gameLoseT < 0.0 ? (room.gameRound && room.gameRound.kind === 'cheer' ? 'celebrating' : 'petting') : 'angry')
           : (state.microIdleKind === 'happyWiggle' ? 'celebrating' : state.currentMood)),
       seated,
+      still: isRoomMode ? room.phase === 'idle' : (loco === 'idle' && !state.isWalking && !state.isGrabbed && !ctx.isAerialSeat),
+      tuck: isRoomMode && room.activity === 'bed_change',
+      aerial: !isRoomMode && ctx.isAerialSeat,
+      loco: isRoomMode ? null : (state.isGrabbed ? 'dragged' : loco),
       rootNode: root,
       deskY: isRoomMode && room.seatedAnchor === 'desk' && room.phase === 'idle' ? room.typingSurface.deskY + 0.012 : null
     });
   }
 
-  function updatePoseAndExpressions({ vrm, dtSec, state, rendererCtx, vrmaCtrl, accessories }) {
+  function updatePoseAndExpressions({ vrm, dtSec, state, rendererCtx, vrmaCtrl }) {
     if (!vrm) return;
     state.simTime += dtSec;
 
@@ -1741,39 +1750,6 @@ export function createPoseController() {
         vrm, dtSec, state, rendererCtx, vrmaCtrl, room, loco, wantHologramKeyboard, isRoomDeskCoding, isRoomGaming, isRoomSeated, isRoomMode, isLounge, isAerialSeat, isJumpPhase, isRoomDeskThinking,
         legsPosed: wantProc > 0.5 && !isRoomWalking && loco !== 'walk' && loco !== 'jog' && loco !== 'crouchWalk'
       });
-
-      if (accessories.ahogeMesh) {
-        const microAhoge = state.microIdleKind === 'happyWiggle' ? Math.sin(state.simTime * 11.0) * 0.16 : 0;
-        accessories.ahogeMesh.rotation.z = Math.sin(state.simTime * 2.6) * 0.05 + pokeW * 0.16 + state.pettingGlow * 0.18 + microAhoge;
-      }
-      if (accessories.catTailRig) {
-        const tailRig = accessories.catTailRig;
-        const tailSitTarget = (isRoomSeated || isLounge || state.activity === 'sitting') ? 1.0 : 0.0;
-        tailRig.sitBlend = (tailRig.sitBlend || 0.0) + (tailSitTarget - (tailRig.sitBlend || 0.0)) * Math.min(1.0, dtSec * 8.0);
-        const sb = tailRig.sitBlend;
-        // 坐姿时猫尾自然侧绕臀旁并柔和微翘搭于凳侧/沙发垫；书桌坐姿加大侧绕角彻底避开弧形椅背零穿模
-        const isDeskSeat = isRoomMode && activeSeatedAnchor === 'desk' && isRoomSeated;
-        if (tailRig.root && tailRig.basePos) {
-          tailRig.root.position.set(
-            tailRig.basePos.x - (isDeskSeat ? 0.058 : 0.032) * sb,
-            tailRig.basePos.y + (isDeskSeat ? 0.085 : 0.048) * sb,
-            tailRig.basePos.z + (isDeskSeat ? 0.045 : 0.025) * sb
-          );
-          tailRig.root.rotation.set(
-            (isDeskSeat ? 0.42 : 0.26) * sb,   // 柔和托起尾身避开椅背与坐垫
-            (isDeskSeat ? -1.08 : -0.52) * sb, // 贴身顺势侧绕至身体右外侧
-            -0.22 * sb                         // 保持自然 S 形猫尾弧度
-          );
-        }
-        const excitedTail = state.currentMood === 'celebrating' || state.pettingGlow > 0.2 || state.microIdleKind === 'happyWiggle';
-        const drowsyTail = state.isSleepy || isLoungeNap;
-        const wagSpeed = excitedTail ? 7.2 : (drowsyTail ? 0.85 : (isLoungeSit ? 1.85 : 2.3));
-        const wagAmp = excitedTail ? 0.21 : (drowsyTail ? 0.045 : (isLoungeSit ? 0.12 : 0.11));
-        for (const j of tailRig.joints) {
-          j.node.rotation.z = j.base.z + Math.sin(state.simTime * wagSpeed) * wagAmp + pokeW * 0.12;
-          j.node.rotation.x = j.base.x + Math.cos(state.simTime * wagSpeed * 0.7) * wagAmp * 0.32;
-        }
-      }
     }
 
     // 7. 眼珠追踪（小房间态直指世界注视目标且限幅防反撇；敲代码时叠加自然左右扫读；透明桌宠态按大角度侧/背视衰减）
@@ -2057,11 +2033,15 @@ export function createPoseController() {
         }
       }
 
+      const shutEyes = isStretch || (isRoomGaming && room.gameLoseT >= 0.0)
+        || Boolean(idleActFrame && ['yawnCover', 'sleepy', 'sad'].includes(idleActFrame.key));
+      blinkVal = Math.max(blinkVal, crispSmile(vrm, targets, microTargets, shutEyes));
+
       const exprLerp = Math.min(1.0, dtSec * 9.5);
       for (const k of ['happy', 'sad', 'surprised', 'relaxed']) {
         exprCurrent[k] += (targets[k] - exprCurrent[k]) * exprLerp;
         // WHY-NOT: 有的模型把 relaxed/happy 标为 overrideBlink=block，权重只要大于 0 就闭不上眼，睡着时必须给 0
-        safeSet(k, isRoomBedSleep ? 0.0 : exprCurrent[k]);
+        safeSet(k, isDrowsyClosed ? 0.0 : exprCurrent[k]);
       }
       safeSet('blink', blinkVal);
       // 单眼 Wink 走 VRM 标准 blinkRight 表达式（兼容 VRMUtils.combineMorphs，绝不失效）
@@ -2156,6 +2136,11 @@ export function createPoseController() {
       }
     }
 
+    updateSkirtSit(vrm);
+    const roomNow = state.roomPose;
+    const strolling = roomNow && roomNow.active ? Boolean(roomNow.isWalking || roomNow.phase === 'walking') : /walk|jog/i.test(state.locomotionState || (state.isWalking ? 'walk' : ''));
+    keepHandsOffSkirt(vrm, dtSec, strolling);
+
     // 10. SpringBone 物理、Humanoid 与 ExpressionManager：
     // 正常帧间隔按真实时间推进，当 dtSec > 0.05s（如 eco 8fps ≈ 0.125s 或轻微掉帧）拆成多个 <= 1/30s 的小步更新，
     // 既彻底消除低帧率慢动作，又避免单步过大导致 SpringBone 长发/裙摆发散炸发。
@@ -2169,6 +2154,7 @@ export function createPoseController() {
         vrm.update(subDt);
       }
     }
+    releaseSkirtPose(vrm);
 
     // 10.5 将左右手食指~小指指尖换算至全息键盘局部坐标系（用于精确校验横向均落在 ±0.19m 键面内且两手分居左右不穿板）
     lastCodingHandsDebug = null;

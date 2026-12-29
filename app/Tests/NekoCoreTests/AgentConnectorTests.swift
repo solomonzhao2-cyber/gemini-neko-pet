@@ -157,4 +157,33 @@ struct AgentConnectorTests {
         guard case .failed = connector.disconnect(.antigravity) else { Issue.record("不认识的文件夹不该删"); return }
         #expect(fm.fileExists(atPath: plugin.appendingPathComponent("a.txt").path))
     }
+
+    @Test("Swift 工具表与 install_claude_hook.sh 的工具名和设置路径保持一致")
+    func swiftTargetsMatchInstallScript() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let scriptText = try String(contentsOf: repo.appendingPathComponent("scripts/install_claude_hook.sh"), encoding: .utf8)
+        var inCase = false
+        var scriptTargets: [String: String] = [:]
+        for raw in scriptText.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line == #"case "$TOOL" in"# { inCase = true; continue }
+            if inCase && line == "esac" { break }
+            guard inCase, !line.hasPrefix("*"),
+                  let toolEnd = line.firstIndex(of: ")"),
+                  let pathRange = line.range(of: #"DEFAULT_SETTINGS=""#),
+                  let quoteEnd = line[pathRange.upperBound...].firstIndex(of: "\"") else { continue }
+            let tool = String(line[..<toolEnd]).trimmingCharacters(in: .whitespaces)
+            let normalized = String(line[pathRange.upperBound..<quoteEnd])
+                .replacingOccurrences(of: "${CODEX_HOME:-$HOME/", with: "")
+                .replacingOccurrences(of: "}/", with: "/")
+                .replacingOccurrences(of: "$HOME/", with: "")
+            scriptTargets[tool] = normalized
+        }
+        let swiftList = AgentKind.allCases.flatMap { AgentConnector.hookTargets(of: $0) }
+        let swiftTargets = Dictionary(uniqueKeysWithValues: swiftList.map { ($0.tool, $0.path) })
+        #expect(!scriptTargets.isEmpty)
+        #expect(swiftList.count == swiftTargets.count)
+        #expect(swiftTargets == scriptTargets)
+    }
 }

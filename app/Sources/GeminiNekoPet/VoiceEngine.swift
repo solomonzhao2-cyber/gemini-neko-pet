@@ -65,14 +65,16 @@ final class VoiceEngine {
         }
 
         // Level 1：优先命中预缓存高频猫娘语音包（零延迟 + 250ms 蓝牙静音头）
-        if let phraseKey, let bundledURL = locateBundledVoice(for: phraseKey) {
+        // 语音包是猫娘口吻录的，其他角色改走实时朗读
+        let persona = config.personaVoice
+        if persona == .neko, let phraseKey, let bundledURL = locateBundledVoice(for: phraseKey) {
             if audioManager.playVoiceFileWithLeadSilence(url: bundledURL) {
                 return
             }
         }
 
         // 清理文本准备动态朗读
-        let cleanText = text?
+        let cleanText = text.map { persona.adapt($0) }?
             .replacingOccurrences(of: "♥", with: "")
             .replacingOccurrences(of: "✦", with: "")
             .replacingOccurrences(of: "★", with: "")

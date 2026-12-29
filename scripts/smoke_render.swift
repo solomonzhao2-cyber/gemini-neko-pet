@@ -186,7 +186,7 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
             for (i, file) in seq.enumerated() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.02) { [weak self] in
                     self?.webView.evaluateJavaScript(
-                        "window.nekoBridge.loadVRM('neko-live2d://vrmlocal/models/\(file)', false, { chibiHead: false, showStarClip: true, qualityMode: 'balanced' });",
+                        "window.nekoBridge.loadVRM('neko-live2d://vrmlocal/models/\(file)', false, { chibiHead: false, qualityMode: 'balanced' });",
                         completionHandler: nil
                     )
                 }

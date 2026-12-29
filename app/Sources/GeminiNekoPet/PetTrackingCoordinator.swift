@@ -9,6 +9,7 @@ import NekoCore
 final class PetTrackingCoordinator {
     static let trackingTickSeconds: TimeInterval = 1.0 / 30.0
     private static let lookAtActiveRadius: CGFloat = 480.0
+    private static let liteNearDistance: CGFloat = 160.0
 
     private unowned let petPanel: NonActivatingPanel
     private let viewModel: PetViewModel
@@ -31,6 +32,13 @@ final class PetTrackingCoordinator {
     var onContinuousPetting: (() -> Void)?
 
     private var trackingTimer: Timer?
+    /// 简洁模式的动作导演；非 nil 即处于简洁模式，此时没有固定频率的计时器，每次按需定下一次
+    private var liteDirector: LitePetDirector?
+    /// 动画版刚开始放招牌动作
+    var onSignatureMove: ((LitePose) -> Void)?
+    private var isStarted = false
+    private var liteLastMouse: NSPoint = .zero
+    private var liteMouseMovedAt: Date = .distantPast
     private var tickCounter: Int = 0
     private var nativeIdleTickCounter: Int = 0
     private var lastSentLookX: Double = .nan
@@ -68,7 +76,12 @@ final class PetTrackingCoordinator {
 
     func start() {
         installPowerObservers()
+        isStarted = true
         trackingTimer?.invalidate()
+        guard liteDirector == nil else {
+            stepLite()
+            return
+        }
         trackingTimer = Timer.scheduledTimer(withTimeInterval: Self.trackingTickSeconds, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.stepTracking()
@@ -77,6 +90,7 @@ final class PetTrackingCoordinator {
     }
 
     func stop() {
+        isStarted = false
         trackingTimer?.invalidate()
         trackingTimer = nil
         let center = NSWorkspace.shared.notificationCenter
@@ -190,6 +204,7 @@ final class PetTrackingCoordinator {
             lastAppliedPanelAlpha = petPanel.alphaValue
         }
         live2DHostView.setPowerSuspended(next)
+        kickLite()
     }
 
     private func applyTargetPanelAlpha(_ target: CGFloat, animated: Bool) {
@@ -206,6 +221,72 @@ final class PetTrackingCoordinator {
         } else {
             petPanel.alphaValue = target
         }
+    }
+
+    /// 进出简洁模式：切换计时方式
+    func setLiteMode(_ enabled: Bool) {
+        guard (liteDirector != nil) != enabled else { return }
+        liteDirector = enabled ? LitePetDirector(now: Date().timeIntervalSinceReferenceDate) : nil
+        if isStarted { start() }
+    }
+
+    /// 状态变了（来提醒、被摸头、被拎起），马上更新一次，不等下次醒来
+    func kickLite() {
+        guard liteDirector != nil, isStarted else { return }
+        stepLite()
+    }
+
+    private func stepLite() {
+        trackingTimer?.invalidate()
+        // 看不见时彻底停表，恢复可见由 syncEffectiveSuspension 再叫醒
+        guard liteDirector != nil, !appliedSuspended else { return }
+
+        let mouse = NSEvent.mouseLocation
+        let frame = petPanel.frame
+        // 命中判断里触发摸头会绕回来再调一次 stepLite，所以导演状态放在它后面取
+        stepDesktopHitTest(mouse: mouse, frame: frame)
+        guard var director = liteDirector else { return }
+
+        let date = Date()
+        let now = date.timeIntervalSinceReferenceDate
+        let patted = viewModel.lastHeadpatDate.map { date.timeIntervalSince($0) < 1.35 } ?? false
+        if !patted, viewModel.lastHeadpatDate != nil { viewModel.lastHeadpatDate = nil }
+        if viewModel.activeSpecialAction != nil {
+            viewModel.activeSpecialAction = nil
+            viewModel.specialActionStartedAt = nil
+        }
+        director.playsSignature = viewModel.animatesChibi
+        let pose = director.step(
+            LiteInputs(snapshot: viewModel.snapshot, isDragged: motionController.isDraggingPet, isHeadpatted: patted),
+            now: now,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
+        liteDirector = director
+        let next = SpriteRenderState(lite: pose)
+        let signatureBegan = LitePose.signatures.contains(pose.pose) && next.pose != viewModel.renderState.pose
+        if next != viewModel.renderState { viewModel.renderState = next }
+        if signatureBegan { onSignatureMove?(pose.pose) }
+        if patted { viewModel.fxClock = now }
+
+        if mouse != liteLastMouse {
+            liteLastMouse = mouse
+            liteMouseMovedAt = date
+        }
+        // 鼠标靠近才勤快地看，免得点不中；离得远慢一些，人不在电脑前更慢
+        let mouseDelay: TimeInterval
+        if frame.insetBy(dx: -Self.liteNearDistance, dy: -Self.liteNearDistance).contains(mouse) {
+            mouseDelay = date.timeIntervalSince(liteMouseMovedAt) < 2 ? 0.05 : 0.2
+        } else {
+            mouseDelay = date.timeIntervalSince(liteMouseMovedAt) < 5 ? 0.25 : 0.5
+        }
+        let delay = min(mouseDelay, director.delayUntilNextStep(now: now))
+        trackingTimer?.invalidate()
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.stepLite() }
+        }
+        timer.tolerance = delay * 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        trackingTimer = timer
     }
 
     private func stepTracking() {
@@ -260,33 +341,7 @@ final class PetTrackingCoordinator {
                 resetReadingDodgeIfNeeded()
             }
 
-            if motionController.isDraggingPet || isOrbitingCamera {
-                if petPanel.ignoresMouseEvents {
-                    petPanel.ignoresMouseEvents = false
-                }
-                resetContinuousPettingStroke()
-            } else if interactionLocked && !optionOverrideHeld {
-                if !petPanel.ignoresMouseEvents {
-                    petPanel.ignoresMouseEvents = true
-                }
-                resetContinuousPettingStroke()
-            } else if mouseInsideFrame {
-                if motionController.isEdgePeeking {
-                    motionController.exitEdgePeekIfNeeded()
-                }
-                let nx = Double((mouse.x - frame.minX) / max(1.0, frame.width))
-                let nyTopDown = 1.0 - Double((mouse.y - frame.minY) / max(1.0, frame.height))
-                let hit = isPointOpaqueOrBadge(nx: nx, nyTopDown: nyTopDown)
-                if petPanel.ignoresMouseEvents == hit {
-                    petPanel.ignoresMouseEvents = !hit
-                }
-                evaluateContinuousHeadPetting(mouse: mouse, hit: hit, nyTopDown: nyTopDown)
-            } else {
-                if !petPanel.ignoresMouseEvents {
-                    petPanel.ignoresMouseEvents = true
-                }
-                resetContinuousPettingStroke()
-            }
+            stepDesktopHitTest(mouse: mouse, frame: frame)
         }
 
         if !isCozyRoomMode {
@@ -301,6 +356,37 @@ final class PetTrackingCoordinator {
             stepWebGLSync(mouse: mouse, frame: frame)
         } else {
             stepNativeSpriteMode()
+        }
+    }
+
+    /// 透明桌宠的命中判断：点到她身上才接鼠标，点到空白处穿过去
+    private func stepDesktopHitTest(mouse: NSPoint, frame: NSRect) {
+        if motionController.isDraggingPet || isOrbitingCamera {
+            if petPanel.ignoresMouseEvents {
+                petPanel.ignoresMouseEvents = false
+            }
+            resetContinuousPettingStroke()
+        } else if interactionLocked && !NSEvent.modifierFlags.contains(.option) {
+            if !petPanel.ignoresMouseEvents {
+                petPanel.ignoresMouseEvents = true
+            }
+            resetContinuousPettingStroke()
+        } else if frame.contains(mouse) {
+            if motionController.isEdgePeeking {
+                motionController.exitEdgePeekIfNeeded()
+            }
+            let nx = Double((mouse.x - frame.minX) / max(1.0, frame.width))
+            let nyTopDown = 1.0 - Double((mouse.y - frame.minY) / max(1.0, frame.height))
+            let hit = isPointOpaqueOrBadge(nx: nx, nyTopDown: nyTopDown)
+            if petPanel.ignoresMouseEvents == hit {
+                petPanel.ignoresMouseEvents = !hit
+            }
+            evaluateContinuousHeadPetting(mouse: mouse, hit: hit, nyTopDown: nyTopDown)
+        } else {
+            if !petPanel.ignoresMouseEvents {
+                petPanel.ignoresMouseEvents = true
+            }
+            resetContinuousPettingStroke()
         }
     }
 

@@ -211,17 +211,6 @@ public struct CareState: Codable, Sendable, Equatable {
         return true
     }
 
-    /// 判断某 3D 换装配饰当前是否已可佩戴（免费、已购买或达到亲密度免币门槛）
-    public func isAccessoryUnlocked(_ accessory: WardrobeAccessory) -> Bool {
-        if accessory.isFreeByDefault || unlockedAccessories.contains(accessory.id) {
-            return true
-        }
-        if let req = accessory.freeUnlockIntimacy, intimacy >= req {
-            return true
-        }
-        return false
-    }
-
     /// 检查并解锁亲密度里程碑称呼与动作，返回本次新解锁的称呼列表
     @discardableResult
     public mutating func evaluateMilestoneUnlocks() -> [String] {

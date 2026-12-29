@@ -131,25 +131,55 @@ export function createContactShadowDisc() {
 // =========================================================================
 // 敲代码态专属 3D 悬浮发光全息星辰键盘（进入 coding 态丝滑浮现，退出自动隐去）
 // =========================================================================
-function buildHologramKeyboardTexture() {
+const KEYBOARD_THEMES = {
+  // 星夜蓝紫：Gemini 娘
+  star: {
+    board: ['rgba(30, 56, 118, 0.78)', 'rgba(64, 48, 138, 0.82)', 'rgba(92, 46, 136, 0.78)'],
+    border: 'rgba(130, 232, 255, 0.96)',
+    key: 'rgba(132, 224, 255, 0.68)',
+    keyAccent: 'rgba(224, 178, 255, 0.88)',
+    space: 'rgba(166, 238, 255, 0.85)',
+    ring: 0x7ae4ff
+  },
+  // 奶白配橘：Claude 娘
+  warm: {
+    board: ['rgba(255, 250, 242, 0.94)', 'rgba(255, 244, 230, 0.94)', 'rgba(255, 236, 216, 0.94)'],
+    border: 'rgba(232, 112, 48, 0.98)',
+    key: 'rgba(250, 196, 150, 0.95)',
+    keyAccent: 'rgba(236, 116, 52, 0.95)',
+    space: 'rgba(244, 152, 92, 0.95)',
+    ring: 0xff9a4d
+  },
+  // 珠白配淡紫：GPT 娘
+  pearl: {
+    board: ['rgba(252, 250, 255, 0.94)', 'rgba(244, 240, 254, 0.94)', 'rgba(232, 226, 250, 0.94)'],
+    border: 'rgba(150, 126, 214, 0.98)',
+    key: 'rgba(206, 194, 240, 0.95)',
+    keyAccent: 'rgba(150, 126, 214, 0.95)',
+    space: 'rgba(180, 162, 228, 0.95)',
+    ring: 0xb9a4f0
+  }
+};
+
+function buildHologramKeyboardTexture(theme) {
   const cv = document.createElement('canvas');
   cv.width = 512;
   cv.height = 224;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, 512, 224);
 
-  // 深邃星夜蓝紫半透明全息底板（在深色/浅色桌面上都清晰锐利不发虚）
+  // 半透明全息底板（在深色/浅色桌面上都清晰锐利不发虚）
   const bg = ctx.createLinearGradient(0, 0, 512, 224);
-  bg.addColorStop(0.0, 'rgba(30, 56, 118, 0.78)');
-  bg.addColorStop(0.5, 'rgba(64, 48, 138, 0.82)');
-  bg.addColorStop(1.0, 'rgba(92, 46, 136, 0.78)');
+  bg.addColorStop(0.0, theme.board[0]);
+  bg.addColorStop(0.5, theme.board[1]);
+  bg.addColorStop(1.0, theme.board[2]);
   ctx.fillStyle = bg;
   ctx.beginPath();
   ctx.roundRect(10, 10, 492, 204, 18);
   ctx.fill();
 
-  // 外发光青紫边框
-  ctx.strokeStyle = 'rgba(130, 232, 255, 0.96)';
+  // 外发光边框
+  ctx.strokeStyle = theme.border;
   ctx.lineWidth = 5;
   ctx.stroke();
 
@@ -168,14 +198,14 @@ function buildHologramKeyboardTexture() {
         if (c > 4) continue;
         const x = padX + c * (cellW + gap);
         const y = padY + r * (cellH + gap);
-        ctx.fillStyle = 'rgba(166, 238, 255, 0.85)';
+        ctx.fillStyle = theme.space;
         ctx.fillRect(x, y, cellW * 4 + gap * 3, cellH);
         continue;
       }
       const x = padX + c * (cellW + gap);
       const y = padY + r * (cellH + gap);
       const highlight = ((r + c) % 5 === 0);
-      ctx.fillStyle = highlight ? 'rgba(224, 178, 255, 0.88)' : 'rgba(132, 224, 255, 0.68)';
+      ctx.fillStyle = highlight ? theme.keyAccent : theme.key;
       ctx.fillRect(x, y, cellW, cellH);
     }
   }
@@ -191,11 +221,11 @@ export function createHologramKeyboard() {
   group.name = 'CodingHologramKeyboard';
   group.visible = false;
 
-  const keyTex = buildHologramKeyboardTexture();
+  let themeName = 'star';
   // 紧凑贴合十指跨度（0.38 × 0.165）并采用更平缓的 18° 倾角，便于指尖从上方轻敲并避让垂落广袖
   const boardGeo = new THREE.PlaneGeometry(0.38, 0.165);
   const boardMat = new THREE.MeshBasicMaterial({
-    map: keyTex,
+    map: buildHologramKeyboardTexture(KEYBOARD_THEMES[themeName]),
     transparent: true,
     opacity: 0.0,
     side: THREE.DoubleSide,
@@ -208,7 +238,7 @@ export function createHologramKeyboard() {
   // 键盘下方微弱星环光晕（仅光效轻脉动，位移严格保持稳态不抖）
   const ringGeo = new THREE.RingGeometry(0.10, 0.128, 32);
   const ringMat = new THREE.MeshBasicMaterial({
-    color: 0x7ae4ff,
+    color: KEYBOARD_THEMES[themeName].ring,
     transparent: true,
     opacity: 0.0,
     side: THREE.DoubleSide,
@@ -232,8 +262,16 @@ export function createHologramKeyboard() {
     resetAnchor() {
       placed = false;
     },
+    /** 按角色换配色：star / warm / pearl */
+    setTheme(name) {
+      if (name === themeName) return;
+      themeName = name;
+      boardMat.map.dispose();
+      boardMat.map = buildHologramKeyboardTexture(KEYBOARD_THEMES[name]);
+      ringMat.color.setHex(KEYBOARD_THEMES[name].ring);
+    },
     getDebugInfo() {
-      return { visible: group.visible, alpha: this.alpha, pos: group.position.toArray(), scale: fitScale };
+      return { theme: themeName, visible: group.visible, alpha: this.alpha, pos: group.position.toArray(), scale: fitScale };
     },
     /** anchor: { x, y, z, scale }，由躯干位置与臂长算出；慢速跟随身体重心，不受敲击影响 */
     update(dtSec, active, simTime, anchor) {
@@ -271,129 +309,6 @@ export function createHologramKeyboard() {
 // =========================================================================
 // 可选 Gemini 专属定制挂件（四角星发饰 + 纤巧呆毛 + 丝绒猫尾，仅用户显式勾选时附加）
 // =========================================================================
-function buildStarGeometry(outer, inner, depth) {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, outer);
-  shape.quadraticCurveTo(inner * 0.6, inner * 0.6, outer, 0);
-  shape.quadraticCurveTo(inner * 0.6, -inner * 0.6, 0, -outer);
-  shape.quadraticCurveTo(-inner * 0.6, -inner * 0.6, -outer, 0);
-  shape.quadraticCurveTo(-inner * 0.6, inner * 0.6, 0, outer);
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness: depth * 0.35,
-    bevelSize: depth * 0.30,
-    bevelSegments: 2
-  });
-  geo.center();
-  return geo;
-}
-
-export function createGeminiStarClipMesh(palette = null) {
-  const group = new THREE.Group();
-  group.name = 'GeminiStarClip';
-
-  const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xf6db8e,
-    emissive: 0x997324,
-    emissiveIntensity: 0.32,
-    roughness: 0.22,
-    metalness: 0.68
-  });
-  group.add(new THREE.Mesh(buildStarGeometry(0.029, 0.0095, 0.0048), goldMat));
-
-  const gemMat = new THREE.MeshStandardMaterial({
-    color: palette ? 0xfff0ec : 0xe2e6ff,
-    emissive: palette ? 0xf0707e : 0x9580ff,
-    emissiveIntensity: 0.78,
-    roughness: 0.14,
-    metalness: 0.20
-  });
-  const innerStar = new THREE.Mesh(buildStarGeometry(0.022, 0.0072, 0.0065), gemMat);
-  innerStar.position.z = 0.0014;
-  group.add(innerStar);
-
-  const charmStar = new THREE.Mesh(buildStarGeometry(0.0105, 0.0036, 0.0035), gemMat);
-  charmStar.position.set(0.004, -0.036, 0.001);
-  group.add(charmStar);
-
-  group.position.set(0.084, 0.130, 0.082);
-  group.rotation.set(0.0, 0.22, -0.18);
-  return group;
-}
-
-/** palette：模型自带的 [根部, 中段, 尾尖] 配色，缺省为蓝紫 */
-export function createGeminiAhogeMesh(palette = null) {
-  const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.0, 0.0, 0.0),
-    new THREE.Vector3(-0.005, 0.026, 0.004),
-    new THREE.Vector3(0.010, 0.048, 0.008),
-    new THREE.Vector3(0.031, 0.050, 0.006),
-    new THREE.Vector3(0.043, 0.035, 0.004)
-  ]);
-  const tubularSegs = 28;
-  const radialSegs = 10;
-  const geo = new THREE.TubeGeometry(curve, tubularSegs, 0.0060, radialSegs, false);
-  const pos = geo.attributes.position;
-  const v = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  for (let i = 0; i <= tubularSegs; i++) {
-    const t = i / tubularSegs;
-    curve.getPointAt(t, c);
-    const taper = Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.9) * (1.0 - t * 0.82);
-    for (let j = 0; j <= radialSegs; j++) {
-      const idx = i * (radialSegs + 1) + j;
-      v.fromBufferAttribute(pos, idx).sub(c);
-      v.x *= taper;
-      v.y *= taper;
-      v.z *= taper * 0.45;
-      pos.setXYZ(idx, c.x + v.x, c.y + v.y, c.z + v.z);
-    }
-  }
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshLambertMaterial({
-    color: palette ? palette[1] : 0x7a86fa,
-    emissive: palette ? 0x7a5a3c : 0x3b4296,
-    emissiveIntensity: 0.35
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = 'GeminiAhoge';
-  mesh.position.set(0.0, 0.172, 0.004);
-  return mesh;
-}
-
-function buildVelvetCatTailTexture(maxAniso, palette) {
-  const cv = document.createElement('canvas');
-  cv.width = 256;
-  cv.height = 512;
-  const ctx = cv.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 256, 0);
-  const stops = palette
-    ? [[0.0, palette[0]], [0.52, palette[1]], [0.90, palette[2]], [1.0, palette[2]]]
-    : [[0.0, '#6a78f7'], [0.52, '#9e80fb'], [0.86, '#eb99f8'], [1.0, '#fbc4fc']];
-  for (const [t, c] of stops) grad.addColorStop(t, c);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 512);
-
-  for (let i = 0; i < 64; i++) {
-    const y = (i / 64) * 512;
-    ctx.strokeStyle = (i % 2 === 0) ? 'rgba(255,255,255,0.10)' : 'rgba(65,50,130,0.08)';
-    ctx.lineWidth = 3.0;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(85, y + 6, 170, y - 6, 256, y + 2);
-    ctx.stroke();
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAniso;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * 自定义沿顶点法线外扩的二次元 BackSide 描边 Shader（禁用 scale 放大，彻底消除细长猫尾/尖端错位）
- */
 export function createNormalExtrudeOutlineMaterial(colorHex = 0x4b3869, outlineWidth = 0.0032, opacity = 0.82) {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -421,96 +336,6 @@ export function createNormalExtrudeOutlineMaterial(colorHex = 0x4b3869, outlineW
   });
 }
 
-function createCatTailToonGradient() {
-  const steps = [158, 212, 255];
-  const data = new Uint8Array(steps.length * 4);
-  for (let i = 0; i < steps.length; i++) {
-    const v = steps[i];
-    data[i * 4] = v;
-    data[i * 4 + 1] = v;
-    data[i * 4 + 2] = v;
-    data[i * 4 + 3] = 255;
-  }
-  const tex = new THREE.DataTexture(data, steps.length, 1, THREE.RGBAFormat);
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-export function createGeminiCatTailRig(maxAniso, palette = null) {
-  const root = new THREE.Group();
-  root.name = 'GeminiCatTailRoot';
-  root.position.set(0.0, -0.05, -0.10);
-
-  const swingPivot = new THREE.Group();
-  swingPivot.name = 'GeminiCatTailSwingPivot';
-  root.add(swingPivot);
-
-  const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.0, 0.0, 0.0),
-    new THREE.Vector3(-0.040, -0.15, -0.095),
-    new THREE.Vector3(-0.125, -0.32, -0.105),
-    new THREE.Vector3(-0.205, -0.44, -0.050),
-    new THREE.Vector3(-0.238, -0.46, 0.015),
-    new THREE.Vector3(-0.212, -0.39, 0.048)
-  ]);
-
-  const tubularSegs = 56;
-  const radialSegs = 16;
-  const geo = new THREE.TubeGeometry(curve, tubularSegs, 1.0, radialSegs, false);
-  const pos = geo.attributes.position;
-  const v = new THREE.Vector3();
-  const c = new THREE.Vector3();
-
-  for (let i = 0; i <= tubularSegs; i++) {
-    const t = i / tubularSegs;
-    curve.getPointAt(t, c);
-    const smoothTip = Math.pow(Math.max(0, 1.0 - t), 0.65);
-    const belly = 0.014 + Math.sin(Math.pow(t, 0.78) * Math.PI) * 0.036;
-    const radius = (i === tubularSegs) ? 0.0 : belly * smoothTip;
-    for (let j = 0; j <= radialSegs; j++) {
-      const idx = i * (radialSegs + 1) + j;
-      v.fromBufferAttribute(pos, idx).sub(c).multiplyScalar(radius);
-      pos.setXYZ(idx, c.x + v.x, c.y + v.y, c.z + v.z);
-    }
-  }
-  geo.computeVertexNormals();
-
-  // 二次元 3 阶 Toon 丝绒猫尾 + 沿顶点法线外扩 BackSide 描边（零尖端错位）
-  const mat = new THREE.MeshToonMaterial({
-    map: buildVelvetCatTailTexture(maxAniso, palette),
-    gradientMap: createCatTailToonGradient(),
-    emissive: palette ? 0x7a4a3c : 0x3b2d7a,
-    emissiveIntensity: 0.16
-  });
-  const tailMesh = new THREE.Mesh(geo, mat);
-  tailMesh.name = 'GeminiCatTailMesh';
-  tailMesh.castShadow = true;
-  tailMesh.receiveShadow = false;
-
-  const outlineMesh = new THREE.Mesh(geo, createNormalExtrudeOutlineMaterial(palette ? 0x7a4438 : 0x473566, 0.0030, 0.80));
-  outlineMesh.name = 'GeminiCatTailOutline';
-  outlineMesh.userData.isOutlineShell = true;
-  outlineMesh.castShadow = false;
-  outlineMesh.receiveShadow = false;
-  tailMesh.add(outlineMesh);
-
-  swingPivot.add(tailMesh);
-
-  return {
-    root,
-    basePos: { x: 0.0, y: -0.05, z: -0.10 },
-    sitBlend: 0.0,
-    joints: [{ node: swingPivot, base: { x: 0, y: 0, z: 0 } }]
-  };
-}
-
-// =========================================================================
-// 星辰魔法浮跃特效控制器（少女浮跃 / 偶像特效小蹦时脚下绽开淡金星紫魔法光环 + 飘散四角星尘）
-// =========================================================================
 function createMagicRingTexture() {
   const cv = document.createElement('canvas');
   cv.width = 256;

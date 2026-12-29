@@ -136,6 +136,7 @@ final class FullscreenMonitor {
         guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let myPID = ProcessInfo.processInfo.processIdentifier
         let primaryHeight = NSScreen.screens.first?.frame.height ?? CGDisplayBounds(CGMainDisplayID()).height
 
@@ -167,7 +168,9 @@ final class FullscreenMonitor {
                 layer: layer,
                 ownerName: owner,
                 bundleIdentifier: bundleID,
-                nsFrame: nsRect
+                nsFrame: nsRect,
+                isCapturable: (info[kCGWindowSharingState as String] as? Int ?? 1) != 0,
+                isFrontmostApp: pid == frontmostPID
             ))
         }
         return samples
