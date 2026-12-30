@@ -622,7 +622,15 @@ final class PetMotionController {
     }
 
     func restToyChase() {
+        let lift = usesPlayfulChase ? playfulChase.lift : hopChase.lift
+        if lift > 0 {
+            petPanel.setFrameOrigin(CGPoint(x: petPanel.frame.minX, y: petPanel.frame.minY - lift))
+            onRepositionBubble()
+        }
         playfulChase.rest()
+        if !usesPlayfulChase {
+            hopChase = ChibiHopChase()
+        }
     }
 
     /// 玩具收起：落回地上停住，记住位置

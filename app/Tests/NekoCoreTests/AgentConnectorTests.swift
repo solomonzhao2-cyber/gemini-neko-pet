@@ -167,6 +167,58 @@ struct AgentConnectorTests {
         #expect(fm.fileExists(atPath: plugin.appendingPathComponent("a.txt").path))
     }
 
+    @Test("Antigravity：插件开关被关掉时不谎报已接上，点一下只打开自己那一项并留备份")
+    func antigravityPluginSwitchedOff() throws {
+        let fm = FileManager.default
+        let (home, _, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+        try fm.createDirectory(at: home.appendingPathComponent(".gemini/antigravity"), withIntermediateDirectories: true)
+        #expect(connector.connect(.antigravity) == .done)
+
+        let folder = home.appendingPathComponent(".gemini/config")
+        let config = folder.appendingPathComponent("config.json")
+        func write(_ text: String) throws {
+            try Data(text.utf8).write(to: config)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+        }
+        func backups() throws -> [String] { try fm.contentsOfDirectory(atPath: folder.path).filter { $0.contains(".bak.neko.") } }
+
+        // 没提到我们，或者写着开：都算接上，也不去动文件
+        try write(#"{"plugins":{"别家":{"enabled":false}}}"#)
+        #expect(connector.status(of: .antigravity) == .connected)
+        #expect(connector.connect(.antigravity) == .done)
+        #expect(try backups().isEmpty)
+
+        let off = """
+        {
+          "plugins": {
+            "gmail": { "enabled": false },
+            "gemini-neko-pet": {
+              "enabled": false
+            },
+            "z": { "enabled": false }
+          },
+          "url": "a/b"
+        }
+        """
+        try write(off)
+        #expect(connector.status(of: .antigravity) == .disabled)
+        #expect(connector.connect(.antigravity) == .done)
+        #expect(connector.status(of: .antigravity) == .connected)
+        let expected = off.replacingOccurrences(of: "\"gemini-neko-pet\": {\n      \"enabled\": false", with: "\"gemini-neko-pet\": {\n      \"enabled\": true")
+        #expect(expected != off)
+        #expect(try String(contentsOf: config, encoding: .utf8) == expected)
+        #expect(try fm.attributesOfItem(atPath: config.path)[.posixPermissions] as? Int == 0o600)
+        let saved = try #require(try backups().first)
+        #expect(try String(contentsOf: folder.appendingPathComponent(saved), encoding: .utf8) == off)
+
+        // 取消过再接，开关还关着也要一并打开
+        #expect(connector.disconnect(.antigravity) == .done)
+        try write(off)
+        #expect(connector.connect(.antigravity) == .done)
+        #expect(connector.status(of: .antigravity) == .connected)
+    }
+
     @Test("Swift 工具表与 install_claude_hook.sh 的工具名和设置路径保持一致")
     func swiftTargetsMatchInstallScript() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

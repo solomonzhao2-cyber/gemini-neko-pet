@@ -46,9 +46,10 @@ extension AppDelegate {
             }
         }
         let current = stateStore.snapshot()
-        // 有未读时每次都读，好及时消掉；平时只是补标题，隔一会儿读一次就够
-        let titlesDue = Date().timeIntervalSince(conversationRecordsReadAt) >= config.conversationTitleRefreshSeconds
-        if current.hasUnreadAlert || (titlesDue && !current.conversations.isEmpty),
+        // 有未读时做 2.5s 轻节流避免每秒扫三层目录，同时保持同步契约不丢新对话标题与深链
+        let readInterval = current.hasUnreadAlert ? 2.5 : config.conversationTitleRefreshSeconds
+        let titlesDue = Date().timeIntervalSince(conversationRecordsReadAt) >= readInterval
+        if titlesDue && (current.hasUnreadAlert || !current.conversations.isEmpty),
            let renamed = stateStore.updateConversationTitles(readConversationRecords().compactMapValues(\.title)) {
             refreshUI(with: renamed)
         }
@@ -91,9 +92,13 @@ extension AppDelegate {
         do {
             try server.start()
             self.socketServer = server
+            self.ipcStartError = nil
             fputs("[GeminiNekoPet] IPC 监听已就绪: \(server.socketPath)\n", stderr)
         } catch {
-            fputs("[GeminiNekoPet] 启动 Unix Socket 服务失败: \(error)\n", stderr)
+            let reason = String(describing: error)
+            self.ipcStartError = reason
+            fputs("[GeminiNekoPet] 启动 Unix Socket 服务失败: \(reason)\n", stderr)
+            refreshUI(with: stateStore.snapshot())
         }
     }
 
@@ -137,26 +142,24 @@ extension AppDelegate {
             return
         }
 
-        // 仅对外部真实 Stop 的普通完成音做前台静默与短延迟取消门控；报错音 .apology 与预览试播绝不拦截
-        if !bypassAudioGate && event.kind == .stop, let cue = effect.soundCue, cue != .apology {
-            if !config.shouldPlaySound(for: cue) {
-                appendEventAuditLog(event: event, effect: effect, gate: "sound_muted")
+        // 仅对外部真实 Stop 的普通完成音（.completion）做短活静音、前台静默与短延迟取消门控；
+        // 报错（.apology）、后台超时与反问（.attention）一律即时响铃，不被延迟校验或前台静音吞掉。
+        if event.kind == .stop {
+            let isFrontmost = IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: event.sourceApp)
+            let decision = AudioGatePolicy.decideStopAudio(
+                cue: effect.soundCue,
+                bypassAudioGate: bypassAudioGate,
+                config: config,
+                workDurationSeconds: workDurationBeforeEvent,
+                isSourceFrontmost: isFrontmost
+            )
+            appendEventAuditLog(event: event, effect: effect, gate: decision.auditLabel)
+            switch decision {
+            case .playImmediate:
+                applyEffect(effect)
+            case .silent, .muted, .quickMuted, .frontmostMuted:
                 applyEffect(effect, suppressAudio: true)
-                return
-            }
-            if cue == .completion && config.isQuickTask(seconds: workDurationBeforeEvent) {
-                appendEventAuditLog(event: event, effect: effect, gate: "quick_muted")
-                applyEffect(effect, suppressAudio: true)
-                return
-            }
-            if config.muteWhenSourceAppActive && IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: event.sourceApp) {
-                appendEventAuditLog(event: event, effect: effect, gate: "frontmost_muted")
-                applyEffect(effect, suppressAudio: true)
-                return
-            }
-            let delay = config.stopSoundDebounceSeconds
-            if delay > 0.01 {
-                appendEventAuditLog(event: event, effect: effect, gate: String(format: "deferred_%.1fs", delay))
+            case .deferred(let delay):
                 applyEffect(effect, suppressAudio: true)
                 scheduleDeferredCompletionSound(
                     conversationId: event.conversationId,
@@ -164,8 +167,8 @@ extension AppDelegate {
                     effect: effect,
                     delay: delay
                 )
-                return
             }
+            return
         }
 
         let gateLabel: String = {
@@ -182,44 +185,49 @@ extension AppDelegate {
         effect: EventEffect,
         delay: TimeInterval
     ) {
-        pendingCompletionSoundItems[conversationId]?.cancel()
+        pendingCompletionSoundItems[conversationId]?.item.cancel()
         let cue = effect.soundCue ?? .completion
         let phraseKey = effect.voicePhraseKey
         let voiceText = effect.voiceText
         let convPrefix = String(conversationId.prefix(8))
-        var workItem: DispatchWorkItem!
-        workItem = DispatchWorkItem { [weak self] in
+        let token = UUID()
+        // WHY-NOT: 必须用值类型 UUID 令牌比对，严禁在闭包内捕获 workItem 自身导致永久循环引用泄漏。
+        let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            guard let active = self.pendingCompletionSoundItems[conversationId], active === workItem else {
+            guard let active = self.pendingCompletionSoundItems[conversationId], active.token == token else {
                 return
             }
             self.pendingCompletionSoundItems.removeValue(forKey: conversationId)
 
             let ts = Self.auditDateFormatter.string(from: Date())
-            guard self.stateStore.sessionState(for: conversationId)?.mood == .celebrating else {
+            let isFrontmost = IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: sourceApp)
+            let decision = AudioGatePolicy.evaluateDeferredCompletion(
+                sessionMood: self.stateStore.sessionState(for: conversationId)?.mood,
+                cue: cue,
+                config: self.config,
+                isSourceFrontmost: isFrontmost
+            )
+            switch decision {
+            case .staleSkipped:
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_stale_skipped\n")
-                return
-            }
-            guard self.config.shouldPlaySound(for: cue) else {
+            case .soundMuted:
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_sound_muted\n")
-                return
-            }
-            if self.config.muteWhenSourceAppActive && IDEFocusSwitcher.isSourceApplicationFrontmost(sourceApp: sourceApp) {
+            case .frontmostMuted:
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_frontmost_muted\n")
-                return
+            case .play:
+                self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_played cue=\(cue.rawValue)\n")
+                self.voiceEngine.playEffect(cue: cue, phraseKey: phraseKey, text: voiceText)
             }
-            self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_played cue=\(cue.rawValue)\n")
-            self.voiceEngine.playEffect(cue: cue, phraseKey: phraseKey, text: voiceText)
         }
-        pendingCompletionSoundItems[conversationId] = workItem
+        pendingCompletionSoundItems[conversationId] = (token: token, item: workItem)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     func cancelPendingCompletionSound(for conversationId: String, reason: String) {
-        guard let item = pendingCompletionSoundItems.removeValue(forKey: conversationId) else {
+        guard let entry = pendingCompletionSoundItems.removeValue(forKey: conversationId) else {
             return
         }
-        item.cancel()
+        entry.item.cancel()
         let convPrefix = String(conversationId.prefix(8))
         let line = "\(Self.auditDateFormatter.string(from: Date())) kind=audio_gate conv=\(convPrefix) gate=deferred_cancelled reason=\(reason)\n"
         appendAuditLine(line)
@@ -227,8 +235,8 @@ extension AppDelegate {
 
     func cancelAllPendingCompletionSounds(reason: String) {
         guard !pendingCompletionSoundItems.isEmpty else { return }
-        for item in pendingCompletionSoundItems.values {
-            item.cancel()
+        for entry in pendingCompletionSoundItems.values {
+            entry.item.cancel()
         }
         let count = pendingCompletionSoundItems.count
         pendingCompletionSoundItems.removeAll()

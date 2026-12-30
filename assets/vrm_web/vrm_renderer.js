@@ -554,7 +554,9 @@ export function createVRMRenderer(stageCanvas, postNative) {
     fitCameraToAvatar(vrm, false);
     if (vrm) {
       renderer.render(scene, camera);
-      setTimeout(() => sendAlphaMask(vrm), 60);
+      if (displayMode !== 'cozy_room') {
+        setTimeout(() => sendAlphaMask(vrm), 60);
+      }
     }
   }
 

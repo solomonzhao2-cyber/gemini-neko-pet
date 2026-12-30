@@ -125,7 +125,7 @@ struct UnixSocketServerTests {
         #expect(connectSocket(path: sockPath) < 0)
     }
 
-    @Test("20 路并发连接、超限 70KB 报文拦截与分片写入压测")
+    @Test("20 路并发连接、超限 1.1MB 报文拦截、200KB 长回复直通与分片写入压测")
     func concurrentStressOversizedAndChunkedPayloads() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("neko-stress-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -144,13 +144,22 @@ struct UnixSocketServerTests {
         try server.start()
         defer { server.stop() }
 
-        // 1) 超限 70KB 报文必须被拒绝（400），且不能打挂服务
-        let hugeBody = "{\"event\":\"Stop\",\"message\":\"" + String(repeating: "A", count: 70_000) + "\"}"
+        // 1) 超限 1.1MB 报文必须被拒绝（400），且不能打挂服务
+        let hugeBody = "{\"event\":\"Stop\",\"message\":\"" + String(repeating: "A", count: 1_100_000) + "\"}"
         let hugeResp = try sendRawHTTP(
             to: sockPath,
             request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: \(hugeBody.utf8.count)\r\n\r\n\(hugeBody)"
         )
         #expect(hugeResp.contains("HTTP/1.1 400 Bad Request") || hugeResp.isEmpty)
+
+        // 1b) 200KB 长回复 Stop 载荷（真实长对话场景）必须被完整接收解析，绝不再被 64KB 误杀
+        let longReply = String(repeating: "很长的代码报告。", count: 10_000) // ~240KB UTF-8
+        let longStopBody = #"{"hook_event_name":"Stop","session_id":"long-reply-1","last_assistant_message":""# + longReply + #""}"#
+        let longStopResp = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: \(longStopBody.utf8.count)\r\n\r\n\(longStopBody)"
+        )
+        #expect(longStopResp.contains("HTTP/1.1 200 OK"))
 
         // 2) 分片写入（Header 与 Body 分包发送）必须正确重组
         let chunkBody = #"{"hookEventName":"PreToolUse","conversationId":"chunk-1","toolCall":{"id":"c1","name":"run_command"}}"#
@@ -186,8 +195,78 @@ struct UnixSocketServerTests {
         #expect(allResponses.count == totalConcurrent)
         #expect(allResponses.allSatisfy { $0.contains("HTTP/1.1 200 OK") })
 
-        let delivered = collector.waitForCount(totalConcurrent + 1, timeout: 3.0)
-        #expect(delivered.count == totalConcurrent + 1)
+        let delivered = collector.waitForCount(totalConcurrent + 2, timeout: 3.0)
+        #expect(delivered.count == totalConcurrent + 2)
+        #expect(delivered.contains { $0.conversationId == "long-reply-1" && $0.kind == .stop })
+    }
+
+    @Test("空请求体靠 X-Neko-Event 兜底、慢连接受总时限约束、低限额拦截与多实例 inode 归属保护")
+    func emptyBodyHeaderFallbackSlowClientCapAndInodeOwnership() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neko-hard-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let sockPath = tempDir.appendingPathComponent("neko.sock").path
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let collector = EventCollector()
+        let deliverQueue = DispatchQueue(label: "test.ipc.hard.deliver")
+        let server1 = UnixSocketServer(
+            socketPath: sockPath,
+            maxRequestBytes: 64 * 1024,
+            requestReadTimeoutMs: 180,
+            dispatchQueue: deliverQueue,
+            onEvent: { collector.append($0) }
+        )
+        try server1.start()
+
+        // 1) 空 body 但带 X-Neko-Event: Stop 应成功解析（兼容在线零落盘管道直传空 stdin）
+        let emptyResp = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Event: Stop\r\nContent-Length: 0\r\n\r\n"
+        )
+        #expect(emptyResp.contains("HTTP/1.1 200 OK"))
+        let got = collector.waitForCount(1, timeout: 1.5)
+        #expect(got.first?.kind == .stop)
+
+        // 2) 显式 64KB 限额下，70KB 载荷仍被 400 拒绝
+        let over64K = "{\"event\":\"Stop\",\"message\":\"" + String(repeating: "B", count: 70_000) + "\"}"
+        let overResp = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: \(over64K.utf8.count)\r\n\r\n\(over64K)"
+        )
+        #expect(overResp.contains("HTTP/1.1 400 Bad Request") || overResp.isEmpty)
+
+        // 3) 恶意慢连接只发半截头不发体：受 180ms 总时限快速断开，不长时间阻塞后续请求
+        let slowFD = connectSocket(path: sockPath)
+        #expect(slowFD >= 0)
+        let partial = Data("POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\n\r\n{\"a\":".utf8)
+        partial.withUnsafeBytes { raw in
+            if let base = raw.baseAddress { _ = Darwin.write(slowFD, base, partial.count) }
+        }
+        let started = Date()
+        let followResp = try sendRawHTTP(
+            to: sockPath,
+            request: "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        Darwin.close(slowFD)
+        #expect(followResp.contains("HTTP/1.1 200 OK"))
+        #expect(elapsed < 0.8)
+
+        // 4) 第二个实例覆盖同一路径后，旧实例 stop() 绝不能误删新实例的 socket 文件
+        let server2 = UnixSocketServer(
+            socketPath: sockPath,
+            dispatchQueue: deliverQueue,
+            onEvent: { collector.append($0) }
+        )
+        try server2.start()
+        defer { server2.stop() }
+        server1.stop()
+        #expect(FileManager.default.fileExists(atPath: sockPath))
+        let healthAfterOldStop = try sendRawHTTP(
+            to: sockPath,
+            request: "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        )
+        #expect(healthAfterOldStop.contains("HTTP/1.1 200 OK"))
     }
 
     private func connectSocket(path: String) -> Int32 {

@@ -9,7 +9,7 @@ import { createVRMAController } from './vrm_vrma.js';
 import { createPoseController, preserveMicroMorphsBeforeCombine } from './vrm_pose.js';
 import { measureArm } from './vrm_arm_ik.js';
 import { createFurnitureController } from './vrm_furniture.js';
-import { createCozyRoomController } from './vrm_room.js';
+import { createCozyRoomController, validateAllRoomWalkPaths } from './vrm_room.js';
 import { createEmoteFXController } from './vrm_emote_fx.js';
 import { createStarFloatFXController } from './vrm_fx.js';
 
@@ -368,7 +368,9 @@ function loop(nowMs) {
 function disposeCurrentVrm() {
   stopLoopTimers();
   vrmaCtrl.reset();
-  poseCtrl.resetTransitionSnapshot();
+  // 必须在 VRMUtils.deepDispose 前先通知房间与姿态控制器清理旧 VRM 引用与睡眠/睡衣状态
+  roomCtrl.onVrmDisposed();
+  poseCtrl.clearVrmCache();
   if (rendererCtx.hologramKeyboard && rendererCtx.hologramKeyboard.resetAnchor) {
     rendererCtx.hologramKeyboard.resetAnchor();
   }
@@ -795,10 +797,12 @@ window.nekoBridge = {
     if (currentVrm && !isPowerSuspended) {
       updateVertexColorExposure(currentVrm);
       rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
-      const now = performance.now();
-      if (now - lastMaskAt >= 180) {
-        lastMaskAt = now;
-        rendererCtx.sendAlphaMask(currentVrm);
+      if (!roomCtrl.isEnabled()) {
+        const now = performance.now();
+        if (now - lastMaskAt >= 180) {
+          lastMaskAt = now;
+          rendererCtx.sendAlphaMask(currentVrm);
+        }
       }
     }
   },
@@ -840,6 +844,9 @@ window.nekoBridge = {
       headQuat: q ? [q.x, q.y, q.z, q.w] : null,
       studio: rendererCtx.getStudioState()
     };
+  },
+  validateAllRoomWalkPaths() {
+    return validateAllRoomWalkPaths();
   },
   cancelLoad() {
     ++loadGeneration;

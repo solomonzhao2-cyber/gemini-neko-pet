@@ -112,6 +112,7 @@ import datetime
 import difflib
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -251,7 +252,10 @@ if mode == "install":
             print(f"[{tag}] 错误：hooks.{event_name} 不是数组，已拒绝修改。", file=sys.stderr)
             sys.exit(1)
         cleaned = strip_our_entries(existing_list)
-        command_str = f'"{dispatch_script}" {event_name}'
+        # 仅当路径真含会触发 Shell 展开的特殊字符时改用 shlex.quote；
+        # 常规路径严格保持双引号字节不变，避免无端使现有 Codex 用户的 /hooks 信任白名单失效。
+        quoted_script = shlex.quote(dispatch_script) if any(ch in dispatch_script for ch in '$`\\"\n') else f'"{dispatch_script}"'
+        command_str = f"{quoted_script} {event_name}"
         new_entry = {"hooks": [{"type": "command", "command": command_str, "timeout": 2}]}
         if matcher:
             new_entry = {"matcher": matcher, **new_entry}

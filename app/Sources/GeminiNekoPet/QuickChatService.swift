@@ -194,7 +194,7 @@ enum QuickChatService {
             } catch {
                 // 读取错误体失败时保留已读前缀即可
             }
-            let snippet = String(data: errorData, encoding: .utf8) ?? ""
+            let snippet = String(decoding: errorData, as: UTF8.self)
             throw QuickChatError.httpStatus(http.statusCode, snippet)
         }
 

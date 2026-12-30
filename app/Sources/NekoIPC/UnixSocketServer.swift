@@ -49,9 +49,14 @@ public final class UnixSocketServer: @unchecked Sendable {
     public typealias EventHandler = @Sendable (PetEvent) -> Void
     public typealias ErrorLogger = @Sendable (String) -> Void
 
-    private static let maxRequestBytes = 64 * 1024
+    /// 单请求默认上限 1 MB（覆盖长回复 Stop 载荷且可完整解析全部字段，防 >64KB 漏报或盲合成误报）
+    public static let defaultMaxRequestBytes = 1024 * 1024
+    /// 单连接读取总时限（毫秒），在串行保序前提下彻底防止慢连接长时间阻塞并发 Hook
+    public static let defaultRequestReadTimeoutMs = 400
 
     public let socketPath: String
+    private let maxRequestBytes: Int
+    private let requestReadTimeoutMs: Int
     private let ioQueue: DispatchQueue
     private let postAckQueue: DispatchQueue
     private let dispatchQueue: DispatchQueue
@@ -61,10 +66,13 @@ public final class UnixSocketServer: @unchecked Sendable {
 
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private var boundSocketID: (dev: dev_t, ino: ino_t)?
     private var isRunning = false
 
     public init(
         socketPath: String = NekoIPCDefaults.socketPath,
+        maxRequestBytes: Int = UnixSocketServer.defaultMaxRequestBytes,
+        requestReadTimeoutMs: Int = UnixSocketServer.defaultRequestReadTimeoutMs,
         dispatchQueue: DispatchQueue = .main,
         onEvent: @escaping EventHandler,
         onError: @escaping ErrorLogger = { message in
@@ -72,6 +80,8 @@ public final class UnixSocketServer: @unchecked Sendable {
         }
     ) {
         self.socketPath = socketPath
+        self.maxRequestBytes = max(1024, maxRequestBytes)
+        self.requestReadTimeoutMs = max(50, min(5000, requestReadTimeoutMs))
         self.ioQueue = DispatchQueue(label: "io.github.gemini-neko-pet.ipc.serial", qos: .userInteractive)
         self.postAckQueue = DispatchQueue(label: "io.github.gemini-neko-pet.ipc.post-ack", qos: .userInteractive)
         self.dispatchQueue = dispatchQueue
@@ -80,7 +90,16 @@ public final class UnixSocketServer: @unchecked Sendable {
     }
 
     deinit {
-        stop()
+        // WHY-NOT: deinit 可能在 ioQueue 上执行（如 drainPendingConnections 持有最后一个弱引用释放），
+        // 严禁在此调用 ioQueue.sync 导致同队列自锁崩溃；改为直接取消 source 并按归属 inode 校验清理。
+        isRunning = false
+        acceptSource?.cancel()
+        acceptSource = nil
+        serverFD = -1
+        if let expected = boundSocketID {
+            boundSocketID = nil
+            Self.removeSocketFileIfOwned(at: socketPath, expected: expected)
+        }
     }
 
     public func start() throws {
@@ -92,6 +111,7 @@ public final class UnixSocketServer: @unchecked Sendable {
             guard fd >= 0 else {
                 throw UnixSocketServerError.socketCreationFailed(errno)
             }
+            _ = Darwin.fcntl(fd, F_SETFD, FD_CLOEXEC)
 
             var noSigPipe: Int32 = 1
             _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
@@ -133,6 +153,13 @@ public final class UnixSocketServer: @unchecked Sendable {
                 throw UnixSocketServerError.permissionFailed(socketPath, code)
             }
 
+            var boundStat = stat()
+            if Darwin.lstat(socketPath, &boundStat) == 0, (boundStat.st_mode & S_IFMT) == S_IFSOCK {
+                self.boundSocketID = (dev: boundStat.st_dev, ino: boundStat.st_ino)
+            } else {
+                self.boundSocketID = nil
+            }
+
             // 监听 fd 设为非阻塞，配合 DispatchSourceRead 实现零死锁干净退出
             let flags = Darwin.fcntl(fd, F_GETFL, 0)
             if flags >= 0 {
@@ -168,7 +195,9 @@ public final class UnixSocketServer: @unchecked Sendable {
             acceptSource?.cancel()
             acceptSource = nil
             serverFD = -1
-            removeSocketFileIfSocket(at: socketPath)
+            let expected = boundSocketID
+            boundSocketID = nil
+            Self.removeSocketFileIfOwned(at: socketPath, expected: expected)
         }
     }
 
@@ -195,9 +224,14 @@ public final class UnixSocketServer: @unchecked Sendable {
         }
     }
 
-    private func removeSocketFileIfSocket(at path: String) {
+    /// 仅当路径仍指向本实例绑定的同一个 Socket inode 时才删除，防止多实例误删新实例的监听文件
+    private static func removeSocketFileIfOwned(at path: String, expected: (dev: dev_t, ino: ino_t)?) {
+        guard let expected else { return }
         var st = stat()
-        if Darwin.lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK {
+        if Darwin.lstat(path, &st) == 0,
+           (st.st_mode & S_IFMT) == S_IFSOCK,
+           st.st_dev == expected.dev,
+           st.st_ino == expected.ino {
             Darwin.unlink(path)
         }
     }
@@ -225,9 +259,10 @@ public final class UnixSocketServer: @unchecked Sendable {
 
     private func handleClient(fd: Int32) {
         defer { Darwin.close(fd) }
+        _ = Darwin.fcntl(fd, F_SETFD, FD_CLOEXEC)
 
         // WHY-NOT: macOS/BSD 的 accept() 会继承监听 fd 的 O_NONBLOCK 标志；
-        // 必须清除 clientFD 的 O_NONBLOCK 并配合 SO_RCVTIMEO/SO_SNDTIMEO，否则分片写入会因 EAGAIN 误判为残包 400。
+        // 必须清除 clientFD 的 O_NONBLOCK 并配合 poll 总时限与 SO_RCVTIMEO/SO_SNDTIMEO，否则分片写入会误判残包 400。
         let clientFlags = Darwin.fcntl(fd, F_GETFL, 0)
         if clientFlags >= 0 && (clientFlags & O_NONBLOCK) != 0 {
             _ = Darwin.fcntl(fd, F_SETFL, clientFlags & ~O_NONBLOCK)
@@ -236,7 +271,10 @@ public final class UnixSocketServer: @unchecked Sendable {
         var noSigPipe: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
-        var timeout = timeval(tv_sec: 1, tv_usec: 500_000)
+        var timeout = timeval(
+            tv_sec: requestReadTimeoutMs / 1000,
+            tv_usec: __darwin_suseconds_t((requestReadTimeoutMs % 1000) * 1000)
+        )
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
@@ -260,8 +298,17 @@ public final class UnixSocketServer: @unchecked Sendable {
         do {
             let sourceApp = request.headers["x-neko-source-app"]
             let headerSubagent = request.headers["x-neko-is-subagent"] == "1"
+            let effectiveBody: Data
+            if request.body.isEmpty,
+               let rawHeaderEvent = request.headers["x-neko-event"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawHeaderEvent.isEmpty,
+               rawHeaderEvent.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) {
+                effectiveBody = Data("{\"hookEventName\":\"\(rawHeaderEvent)\"}".utf8)
+            } else {
+                effectiveBody = request.body
+            }
             let rawEvent = try PetEvent.decode(
-                from: request.body,
+                from: effectiveBody,
                 sourceApp: sourceApp,
                 isSubagentHint: headerSubagent
             )
@@ -289,9 +336,17 @@ public final class UnixSocketServer: @unchecked Sendable {
                 }
             }
         } catch {
-            let escaped = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
-            sendHTTPResponse(fd: fd, status: "400 Bad Request", body: "{\"ok\":false,\"error\":\"\(escaped)\"}")
+            sendHTTPResponse(fd: fd, status: "400 Bad Request", body: Self.makeErrorJSON(error.localizedDescription))
         }
+    }
+
+    private static func makeErrorJSON(_ message: String) -> String {
+        let obj: [String: Any] = ["ok": false, "error": message]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else {
+            return #"{"ok":false,"error":"decode_failed"}"#
+        }
+        return text
     }
 
     private struct HTTPRequest {
@@ -303,13 +358,14 @@ public final class UnixSocketServer: @unchecked Sendable {
 
     private func readHTTPRequest(from fd: Int32) -> HTTPRequest? {
         var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
+        var chunk = [UInt8](repeating: 0, count: 8192)
         let separator = Data("\r\n\r\n".utf8)
         var headerEndRange: Range<Data.Index>?
         var contentLength: Int = 0
         var handledContinue = false
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ UInt64(requestReadTimeoutMs) * 1_000_000
 
-        while buffer.count < Self.maxRequestBytes {
+        while buffer.count < maxRequestBytes {
             if let range = headerEndRange {
                 let bodyLength = buffer.count - range.upperBound
                 if bodyLength >= contentLength {
@@ -317,7 +373,22 @@ public final class UnixSocketServer: @unchecked Sendable {
                 }
             }
 
-            let readCount = Darwin.read(fd, &chunk, chunk.count)
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if nowNs >= deadlineNs {
+                return nil
+            }
+            let remainMs = Int32(max(1, min(Int64(Int32.max), Int64((deadlineNs - nowNs) / 1_000_000))))
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let pollRes = Darwin.poll(&pfd, 1, remainMs)
+            if pollRes == 0 {
+                return nil
+            } else if pollRes < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+
+            let maxToRead = min(chunk.count, maxRequestBytes - buffer.count)
+            let readCount = Darwin.read(fd, &chunk, maxToRead)
             if readCount > 0 {
                 buffer.append(chunk, count: readCount)
             } else if readCount == 0 {
@@ -334,7 +405,7 @@ public final class UnixSocketServer: @unchecked Sendable {
                     return nil
                 }
                 contentLength = headerMeta.contentLength
-                if contentLength > Self.maxRequestBytes {
+                if range.upperBound + contentLength > maxRequestBytes {
                     return nil
                 }
                 // 兼容 curl 发送 Expect: 100-continue，立即回应避免客户端干等 1 秒

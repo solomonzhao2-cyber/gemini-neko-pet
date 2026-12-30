@@ -11,6 +11,10 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     private var config: AppConfig
     private var cachedWAVByCue: [SoundCue: Data] = [:]
     private var cachedWAVByVoiceKey: [String: Data] = [:]
+    private var cachedVoiceKeyOrder: [String] = []
+    private static let maxCachedVoiceEntries = 48
+    private static let maxCustomAudioBytes: UInt64 = 10 * 1024 * 1024
+    private static let maxAudioDurationSeconds: Double = 30.0
     /// 强引用正在播放的独立提示音播放器，避免局部释放导致截断
     private var activePlayers: [AVAudioPlayer] = []
     /// 等待接力播放人声的前置提示音播放器
@@ -39,6 +43,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         self.config = newConfig
         if shouldRebuild {
             cachedWAVByVoiceKey.removeAll()
+            cachedVoiceKeyOrder.removeAll()
             preloadAudioBuffers()
         }
     }
@@ -119,7 +124,13 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             tailSilenceMs: 0,
             trimLeadMs: trimLeadMs
         ) {
+            if cachedWAVByVoiceKey.count >= Self.maxCachedVoiceEntries,
+               let oldest = cachedVoiceKeyOrder.first {
+                cachedVoiceKeyOrder.removeFirst()
+                cachedWAVByVoiceKey.removeValue(forKey: oldest)
+            }
             cachedWAVByVoiceKey[cacheKey] = decoded
+            cachedVoiceKeyOrder.append(cacheKey)
             wavData = decoded
         } else {
             return false
@@ -267,6 +278,12 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     ) -> Data? {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: path) else { return nil }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+           let fileSize = attrs[.size] as? UInt64,
+           fileSize > Self.maxCustomAudioBytes {
+            fputs("[AudioManager] 跳过超大音频文件（超过 10MB）: \(url.lastPathComponent)\n", stderr)
+            return nil
+        }
 
         do {
             let sourceFile = try AVAudioFile(forReading: url)
@@ -282,6 +299,11 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             }
 
             let sourceFormat = sourceFile.processingFormat
+            let maxAllowedFrames = Int64(max(1.0, sourceFormat.sampleRate) * Self.maxAudioDurationSeconds)
+            guard sourceFile.length > 0, sourceFile.length <= maxAllowedFrames else {
+                fputs("[AudioManager] 跳过超长音频文件（超过 \(Int(Self.maxAudioDurationSeconds))s）: \(url.lastPathComponent)\n", stderr)
+                return nil
+            }
             let sourceFrameCount = AVAudioFrameCount(sourceFile.length)
             guard sourceFrameCount > 0,
                   let inputBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: sourceFrameCount) else {

@@ -749,6 +749,11 @@ export function createPajamaController() {
       suit.floorShoes.rotation.y = flip ? Math.PI : 0;
       suit.floorShoes.position.set(x + offset.x * (flip ? -1 : 1), offset.y, z + offset.z * (flip ? -1 : 1));
       parent.add(suit.floorShoes);
+    },
+    /** 释放旧 VRM 关联的睡衣缓存与床边拖鞋，避免切模型时强引用已释放骨架 */
+    dispose() {
+      if (suit && suit.floorShoes) suit.floorShoes.removeFromParent();
+      suit = null;
     }
   };
 }

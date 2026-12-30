@@ -3,7 +3,7 @@ import NekoCore
 import SwiftUI
 
 struct AudioSettingsTab: View {
-    let viewModel: SettingsViewModel
+    @Bindable var viewModel: SettingsViewModel
     let callbacks: SettingsCallbacks
 
     var body: some View {
@@ -22,14 +22,16 @@ struct AudioSettingsTab: View {
             NekoFormRow(title: "提示音音量") {
                 HStack(spacing: 8) {
                     Slider(
-                        value: Binding(
-                            get: { Double(viewModel.config.soundVolume) },
-                            set: { callbacks.onUpdateSoundVolume(Float($0)) }
-                        ),
-                        in: 0.1...1.0
+                        value: $viewModel.draftSoundVolume,
+                        in: 0.1...1.0,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                callbacks.onUpdateSoundVolume(Float(viewModel.draftSoundVolume))
+                            }
+                        }
                     )
                     .frame(width: 170)
-                    Text("\(Int(viewModel.config.soundVolume * 100))%")
+                    Text("\(Int(viewModel.draftSoundVolume * 100))%")
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .frame(width: 38, alignment: .trailing)
@@ -115,7 +117,7 @@ struct CompanionSettingsTab: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        AgentConnectCard(model: viewModel.agentConnect)
+        AgentConnectCard(model: viewModel.agentConnect, ipcStartError: viewModel.ipcStartError)
 
         QuickChatSettingsCard(viewModel: viewModel, callbacks: callbacks)
 
@@ -206,8 +208,10 @@ struct AboutSettingsTab: View {
                 Text("""
                 角色：Gemini、Claude、GPT
                 角色设计：ZipZipPipe
-                骨骼与脸部：iswhater（模型身体由 Tripo AI 生成，已改动）
-                模型与立绘按 CC BY-NC-SA 4.0 共享：要署名、不能商用、改编后用同样的授权
+                Gemini 骨骼与脸部：iswhater（身体由 Tripo AI 生成，已改动）
+                Claude 3D 模型：身体由 Tripo AI 生成，双手改自 pixiv VRM1_Sample 样例模型
+                GPT 3D 模型：改自 nanf4679-NAV 的白龙娘（Bailong 3D，CC BY 4.0）
+                角色模型与立绘按 CC BY-NC-SA 4.0 共享：要署名、不能商用、改编后用同样的授权
                 动作：Quaternius、CMU 动作捕捉数据库、pixiv ChatVRM
                 预录角色语音：基于 Qwen3-TTS（Apache 2.0）本地生成
                 """)

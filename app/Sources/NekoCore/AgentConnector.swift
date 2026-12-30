@@ -1,7 +1,7 @@
 import Foundation
 
 /// 设置页「一键接入」背后的判断与操作。除 Antigravity 外都直接跑随包的接入脚本（备份、校验、保留别人的设置都在脚本里），
-/// Antigravity 没有配置要改，只在它的插件目录放一个指向数据目录的链接。
+/// Antigravity 是在它的插件目录放一个指向数据目录的链接；插件开关被关掉时，再把它配置里那一项打开。
 public struct AgentConnector: Sendable {
     public enum Status: Equatable, Sendable {
         case toolMissing
@@ -11,6 +11,8 @@ public struct AgentConnector: Sendable {
         case outdated
         /// 写过接入，但指向的脚本已经不在了（App 换过位置、数据目录被删过）
         case broken
+        /// 插件还在，但在 Antigravity 里被关掉了，一条消息都收不到
+        case disabled
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -90,10 +92,15 @@ public struct AgentConnector: Sendable {
          ".app/Contents/Resources/connect/plugin/hooks/dispatch.sh"].contains { command.contains($0) }
     }
 
-    /// 写进去的格式是 `"脚本路径" 事件名`
+    /// 写进去的格式通常是 `"脚本路径" 事件名`，若路径含 `$` 等特殊字符可能为单引号 `shlex.quote` 格式
     private static func scriptPath(in command: String) -> String {
-        let quoted = command.split(separator: "\"", omittingEmptySubsequences: false)
-        return quoted.count >= 3 ? String(quoted[1]) : String(command.prefix { $0 != " " })
+        if command.hasPrefix("\""), let end = command.dropFirst().firstIndex(of: "\"") {
+            return String(command[command.index(after: command.startIndex)..<end])
+        }
+        if command.hasPrefix("'"), let end = command.dropFirst().firstIndex(of: "'") {
+            return String(command[command.index(after: command.startIndex)..<end])
+        }
+        return String(command.prefix { $0 != " " })
     }
 
     private var pluginURL: URL {
@@ -111,7 +118,46 @@ public struct AgentConnector: Sendable {
         guard entries.contains(where: { $0.hasPrefix("antigravity") }) else { return .toolMissing }
         guard pluginFileType != nil else { return .disconnected }
         let script = pluginURL.appendingPathComponent("hooks/dispatch.sh")
-        return FileManager.default.isExecutableFile(atPath: script.path) ? .connected : .broken
+        guard FileManager.default.isExecutableFile(atPath: script.path) else { return .broken }
+        return isPluginDisabled ? .disabled : .connected
+    }
+
+    private var pluginConfigURL: URL {
+        home.appendingPathComponent(".gemini/config/config.json").resolvingSymlinksInPath()
+    }
+
+    private static func isDisabled(in config: Data) -> Bool {
+        let root = (try? JSONSerialization.jsonObject(with: config)) as? [String: Any]
+        let entry = (root?["plugins"] as? [String: Any])?["gemini-neko-pet"] as? [String: Any]
+        return entry?["enabled"] as? Bool == false
+    }
+
+    /// 没写过这一项就是默认开着
+    private var isPluginDisabled: Bool {
+        (try? Data(contentsOf: pluginConfigURL)).map(Self.isDisabled) ?? false
+    }
+
+    /// 只改我们自己那一项，别的内容和排版一个字都不动；改前留一份备份。成功或本来就开着时返回 nil
+    private func enablePlugin() -> Outcome? {
+        guard isPluginDisabled else { return nil }
+        let byHand = Outcome.failed("没能自动打开，请到 Antigravity 的插件页里手动打开 gemini-neko-pet")
+        guard let text = try? String(contentsOf: pluginConfigURL, encoding: .utf8) else { return byHand }
+        let updated = text.replacingOccurrences(
+            of: #"("gemini-neko-pet"\s*:\s*\{[^{}]*"enabled"\s*:\s*)false"#, with: "$1true", options: .regularExpression
+        )
+        guard updated != text, (try? JSONSerialization.jsonObject(with: Data(updated.utf8))) != nil,
+              !Self.isDisabled(in: Data(updated.utf8)) else { return byHand }
+        do {
+            let fm = FileManager.default
+            let permissions = try fm.attributesOfItem(atPath: pluginConfigURL.path)[.posixPermissions]
+            let backup = pluginConfigURL.appendingPathExtension("bak.neko.\(Int(Date().timeIntervalSince1970))")
+            if !fm.fileExists(atPath: backup.path) { try fm.copyItem(at: pluginConfigURL, to: backup) }
+            try Data(updated.utf8).write(to: pluginConfigURL, options: .atomic)
+            if let permissions { try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: pluginConfigURL.path) }
+            return nil
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     // MARK: 操作（会等脚本跑完，别在主线程调用）
@@ -121,12 +167,16 @@ public struct AgentConnector: Sendable {
             return .failed("接入文件不完整，请退出后重新打开双子猫娘再试")
         }
         guard agent == .antigravity else { return runScript(for: agent, argument: "--apply") }
-        guard pluginStatus() != .connected else { return .done }
+        switch pluginStatus() {
+        case .connected: return .done
+        case .disabled: return enablePlugin() ?? .done
+        default: break
+        }
         if let failure = removePlugin() { return failure }
         do {
             try FileManager.default.createDirectory(at: pluginURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.createSymbolicLink(at: pluginURL, withDestinationURL: kit.appendingPathComponent("plugin"))
-            return .done
+            return enablePlugin() ?? .done
         } catch {
             return .failed(error.localizedDescription)
         }

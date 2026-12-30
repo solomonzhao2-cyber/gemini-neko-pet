@@ -436,6 +436,48 @@ for _ in $(seq 1 40); do
   sleep 0.05
 done
 [[ -s "$RO_AFPLAY_LOG" ]] || { echo "[test_hooks] 失败：只读目录离线 Stop 兜底未触发 afplay" >&2; exit 1; }
+
+# 5) 在线默认路径（未开离线兜底）：即使 TMPDIR 与 /tmp 均只读，也完全不创建临时文件，直接管道直传且携带 X-Neko-Event 头
+ZERO_SOCK="$TMP_DIR/zero.sock"
+ZERO_LOG="$TMP_DIR/zero.log"
+python3 - "$ZERO_SOCK" "$ZERO_LOG" <<'PY' &
+import os, socket, sys
+sp, lp = sys.argv[1], sys.argv[2]
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sp); os.chmod(sp, 0o600); srv.listen(4); srv.settimeout(5.0)
+try:
+    conn, _ = srv.accept()
+    with conn:
+        data = b""
+        while b"\r\n\r\n" not in data:
+            ch = conn.recv(4096)
+            if not ch: break
+            data += ch
+        head, _, body = data.partition(b"\r\n\r\n")
+        cl = 0; ev = ""
+        for line in head.decode("utf-8", "ignore").split("\r\n"):
+            if line.lower().startswith("content-length:"): cl = int(line.split(":", 1)[1].strip())
+            if line.lower().startswith("x-neko-event:"): ev = line.split(":", 1)[1].strip()
+        while len(body) < cl:
+            ch = conn.recv(4096)
+            if not ch: break
+            body += ch
+        with open(lp, "w", encoding="utf-8") as f:
+            f.write(ev + "\t" + body[:cl].decode("utf-8", "ignore"))
+        conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{"ok":true}')
+finally:
+    srv.close(); os.path.exists(sp) and os.unlink(sp)
+PY
+ZERO_PID=$!
+for _ in $(seq 1 30); do [[ -S "$ZERO_SOCK" ]] && break; sleep 0.05; done
+OUT_ZERO="$(printf '%s' '{"hook_event_name":"Stop","session_id":"zero-disk-1","last_assistant_message":"secret-no-disk"}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  TMPDIR="$RO_TMP_DIR" NEKO_FALLBACK_TMPDIR="$RO_TMP_DIR" \
+  NEKO_SOCK_PATH="$ZERO_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$TMP_DIR/nonexistent_flag" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_ZERO" == "{}" ]] || { echo "[test_hooks] 失败：在线零落盘路径 stdout 必须为 {}" >&2; exit 1; }
+wait "$ZERO_PID"
+grep -q '^Stop	.*"zero-disk-1"' "$ZERO_LOG" || { echo "[test_hooks] 失败：在线零落盘路径未正确透传 X-Neko-Event 与正文: $(cat "$ZERO_LOG")" >&2; exit 1; }
 chmod u+w "$RO_TMP_DIR"
 
 echo "[test_hooks] 全部 Hook 端到端与离线兜底测试通过！"

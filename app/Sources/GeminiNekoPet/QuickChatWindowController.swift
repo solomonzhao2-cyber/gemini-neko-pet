@@ -119,7 +119,11 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         setupCheckTask?.cancel()
         setupCheckTask = Task { @MainActor [weak self] in
             guard let base = self?.viewModel.baseURL, let model = self?.viewModel.modelName else { return }
-            let issue = await QuickChatService.checkSetup(baseURL: base, model: model, apiKey: SecretStore.loadAPIKey())
+            let issue = await QuickChatService.checkSetup(
+                baseURL: base,
+                model: model,
+                apiKey: SecretStore.loadAPIKey(for: base, savedBaseURL: base)
+            )
             guard !Task.isCancelled, let self, self.viewModel.setupIssue != issue else { return }
             self.viewModel.setupIssue = issue
         }
@@ -177,11 +181,15 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        setupCheckTask?.cancel()
+        setupCheckTask = nil
         cancelActiveStream()
         panel?.orderOut(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
+        setupCheckTask?.cancel()
+        setupCheckTask = nil
         cancelActiveStream()
     }
 
@@ -236,7 +244,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
 
         let base = viewModel.baseURL
         let model = viewModel.modelName
-        let apiKey = SecretStore.loadAPIKey()
+        let apiKey = SecretStore.loadAPIKey(for: base, savedBaseURL: base)
         let localContext: QuickChatContextSnapshot? = viewModel.isLocalContextActive
             ? contextProvider()
             : nil

@@ -41,7 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastScalePreviewAt: TimeInterval = 0
     var pendingScaleThrottleItem: DispatchWorkItem?
     var pendingScalePreviewValue: Double?
-    var pendingCompletionSoundItems: [String: DispatchWorkItem] = [:]
+    var pendingCompletionSoundItems: [String: (token: UUID, item: DispatchWorkItem)] = [:]
+    var ipcStartError: String?
     var appearanceObservation: NSKeyValueObservation?
     var lastSignatureLineAt: Date = .distantPast
     static let signatureLineCooldown: TimeInterval = 600
@@ -71,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 config.selectedVRMModel = VRMModelCatalog.defaultModelFilename
             }
         }
+        // 首次启动切入 .vrm 后立即重算电源防休眠策略，避免首会话缺少 .latencyCritical
+        syncPowerActivity()
         configStore.save(config)
         lastNonMutedSoundMode = (config.soundMode == .muted) ? .all : config.soundMode
         launchAtLoginStatus = LaunchAtLoginManager.currentStatus()
@@ -226,6 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bossKeyEnabled: config.bossKeyEnabled,
             bossKeyShortcut: config.bossKeyShortcut,
             hotKeyStatus: hotKeyStatus,
+            ipcStartError: ipcStartError,
             callName: config.personaVoice.inlineName
         )
         quickActionController?.update(
@@ -251,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isHiddenByFullscreen: hiddenByFullscreen,
             hotKeyStatus: hotKeyStatus,
             launchAtLoginStatus: launchAtLoginStatus,
+            ipcStartError: ipcStartError,
             avatarProvider: { [weak self] in
                 guard let self else { return nil }
                 return self.assetLoader.portraitImage(for: self.config.personaVoice)

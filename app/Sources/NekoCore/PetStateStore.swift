@@ -585,27 +585,30 @@ public final class PetStateStore {
         )
     }
 
-    /// 分级卡审批巡检：仅针对可能弹窗审批的挂起工具，按快速 15s / 慢速 60s 温和提醒一次
+    /// 分级卡审批巡检：仅针对可能弹窗审批的挂起工具，按快速 15s / 慢速 60s 温和提醒一次（同秒多会话全量入历史）
     @discardableResult
     public func evaluatePendingApprovals(now: Date = Date()) -> EventEffect? {
-        guard let triggeredBubble = ApprovalTracker.evaluateTimeouts(
+        let triggeredBubbles = ApprovalTracker.evaluateTimeouts(
             sessions: &sessions,
             config: config,
             now: now,
             makeBubble: { self.makeBubble(title: $0, body: $1, mood: $2, project: $3, sourceApp: $4, agent: $5, now: $6, isAlert: $7, displaySeconds: $8) }
-        ) else {
+        )
+        guard let latestBubble = triggeredBubbles.last else {
             return nil
         }
 
         lastUpdatedAt = now
-        currentBubble = triggeredBubble
-        recordAlertIfNeeded(triggeredBubble)
+        for bubble in triggeredBubbles {
+            recordAlertIfNeeded(bubble)
+        }
+        currentBubble = latestBubble
         return EventEffect(
             debounced: false,
             soundCue: .attention,
             voicePhraseKey: .approvalWait,
-            voiceText: triggeredBubble.body,
-            bubble: triggeredBubble,
+            voiceText: latestBubble.body,
+            bubble: latestBubble,
             snapshot: snapshot(now: now)
         )
     }

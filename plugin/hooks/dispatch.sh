@@ -3,8 +3,8 @@
 # 1) 必须读尽 stdin（防上游 SIGPIPE）、全绝对路径调用外部命令、严格只向 stdout 输出 {} 并 exit 0；
 # 2) 固定走短路径 Unix Socket（不依赖 $PLUGIN_DATA），超时压在毫秒级；
 # 3) 离线且非 Stop（或未开启离线兜底/子智能体）时直接 /bin/cat >/dev/null 秒退，零临时文件与零解析开销；
-# 4) 在线推送或离线 Stop 兜底均走 mktemp 文件重定向（curl --data-binary @"$PAYLOAD_FILE" 且显式 -H "Expect:" 防 100-continue 阻塞，
-#    plutil ... - < "$PAYLOAD_FILE"），彻底消灭大载荷 ARG_MAX 崩溃与 head -c 截断非法 JSON；
+# 4) 在线且无需离线 Stop 兜底（99% 默认路径）直接管道喂给 curl --data-binary @-（并附 X-Neko-Event 头兼容空 stdin），彻底零落盘；
+#    仅当显式开启离线 Stop 兜底时才用 mktemp 落盘以供连接失败后走 /usr/bin/plutil 过滤，消灭 ARG_MAX 崩溃与截断；
 # 5) Stop 连不上桌宠时默认静默；仅当 offline_fallback_enabled == 1 时用系统原生 /usr/bin/plutil
 #    过滤非终态/取消/子智能体后后台 afplay 兜底，且彻底重定向 stdin/stdout/stderr 防管道阻塞主循环。
 
@@ -50,7 +50,27 @@ if [ "$SOCK_EXISTS" -eq 0 ] && [ "$NEED_OFFLINE_STOP" -eq 0 ]; then
   exit 0
 fi
 
-# 需要推送到在线 Socket 或做离线 Stop JSON 解析时，优先在 TMPDIR 落盘，不可写时回退 /tmp（无 ARG_MAX / 无截断）
+# 在线零落盘快路径：桌宠在线且无需离线 Stop 兜底（99% 默认场景）直接管道直传 curl，彻底不把回复原文写到磁盘；
+# 若 curl 连接失败或服务端提前拒收，再排空剩余 stdin 防上游 SIGPIPE。
+if [ "$SOCK_EXISTS" -eq 1 ] && [ "$NEED_OFFLINE_STOP" -eq 0 ]; then
+  /usr/bin/curl -sS \
+    --unix-socket "$SOCK_PATH" \
+    --connect-timeout 0.15 \
+    --max-time 0.65 \
+    -H "Content-Type: application/json" \
+    -H "Expect:" \
+    -H "X-Neko-Event: $EVENT_ARG" \
+    -H "X-Neko-Source-App: $SOURCE_APP" \
+    -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
+    -o /dev/null \
+    --data-binary @- \
+    http://x/event >/dev/null 2>&1 || true
+  /bin/cat >/dev/null 2>&1 || true
+  /usr/bin/printf '{}\n'
+  exit 0
+fi
+
+# 仅在显式开启离线 Stop 兜底时才落盘临时文件（供在线推送失败返回 000 后做原生 plutil 过滤，无 ARG_MAX / 无截断）
 TMP_BASE="${TMPDIR:-}"
 TMP_BASE="${TMP_BASE%/}"
 FALLBACK_TMP_DIR="${NEKO_FALLBACK_TMPDIR:-/tmp}"
@@ -86,6 +106,7 @@ if [ -n "$PAYLOAD_FILE" ]; then
         --max-time 0.65 \
         -H "Content-Type: application/json" \
         -H "Expect:" \
+        -H "X-Neko-Event: $EVENT_ARG" \
         -H "X-Neko-Source-App: $SOURCE_APP" \
         -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
         -o /dev/null \
@@ -99,6 +120,7 @@ if [ -n "$PAYLOAD_FILE" ]; then
         --max-time 0.65 \
         -H "Content-Type: application/json" \
         -H "Expect:" \
+        -H "X-Neko-Event: $EVENT_ARG" \
         -H "X-Neko-Source-App: $SOURCE_APP" \
         -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
         -o /dev/null \
@@ -120,6 +142,7 @@ elif [ "$SOCK_EXISTS" -eq 1 ]; then
     --max-time 0.65 \
     -H "Content-Type: application/json" \
     -H "Expect:" \
+    -H "X-Neko-Event: $EVENT_ARG" \
     -H "X-Neko-Source-App: $SOURCE_APP" \
     -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
     -o /dev/null \

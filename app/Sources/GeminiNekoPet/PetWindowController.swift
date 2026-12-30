@@ -45,6 +45,8 @@ final class PetWindowController {
     private weak var interactiveOverlay: PetInteractiveOverlayView?
     private var isSystemDarkAppearance: Bool = true
     private var scrollZoomCommitWorkItem: DispatchWorkItem?
+    private var alertPulseClearWorkItem: DispatchWorkItem?
+    private var hasPendingScaleCommit: Bool = false
     private(set) var visibilityState = PetVisibilityState()
     var onEffectiveVisibilityChanged: ((Bool) -> Void)?
     var onOrbitPreviewStudio: ((VRMStudioConfig) -> Void)?
@@ -289,6 +291,7 @@ final class PetWindowController {
         }
 
         if modeChanged || reloadRenderer {
+            hasPendingScaleCommit = false
             // 重载或切模式前先清掉旧回退标记，确保若新模型可用能正确进入 3D/小房间流程；缺失时 fallbackToSprite 会立刻重新置位并同步
             viewModel.isVRMFailedFallback = false
             applyDisplayModeState(resizePanel: true)
@@ -297,17 +300,22 @@ final class PetWindowController {
         }
 
         if displayModeChanged {
+            hasPendingScaleCommit = false
             applyDisplayModeState(resizePanel: true)
             repositionBubbleRelativeToPet()
             motionController.saveCurrentPositionIfStable()
         } else if roomSizePresetChanged && isCozyRoomActive {
+            hasPendingScaleCommit = false
             motionController.resizePanelForCurrentMode(animated: true)
             repositionBubbleRelativeToPet()
             motionController.saveCurrentPositionIfStable()
-        } else if scaleChanged && !isCozyRoomActive {
+        } else if (scaleChanged || hasPendingScaleCommit) && !isCozyRoomActive {
+            hasPendingScaleCommit = false
             motionController.resizePanelForCurrentMode(animated: false)
             repositionBubbleRelativeToPet()
             motionController.saveCurrentPositionIfStable()
+        } else {
+            hasPendingScaleCommit = false
         }
 
         if qualityChanged && config.renderMode == .vrm {
@@ -340,6 +348,10 @@ final class PetWindowController {
         if toyController.mode == mode || mode == .none {
             toyController.stop()
         } else if canPlay {
+            // 直切不同玩具时先完整收口旧玩具（落回高度、重置羽毛/抓球状态），再开启新玩具
+            if toyController.mode != .none {
+                toyController.stop()
+            }
             viewModel.activeSeat = .none
             toyController.start(mode: mode, near: petPanel.frame)
             trackingCoordinator.kickLite()
@@ -757,10 +769,23 @@ final class PetWindowController {
         defer { trackingCoordinator.kickLite() }
         roomEdgeDockController.updateStatus(mood: snapshot.mood, unreadCount: snapshot.unreadCount)
 
-        // 未读提醒到达时记录脉冲起始时间（仅前 8 秒做脉动动画，随后静态常亮消灭 30fps 空转）
+        // 未读提醒到达时记录脉冲起始时间，并在 8.1s 后自动置 nil 触发 body 重算卸载 30fps TimelineView
         if snapshot.unreadCount > lastUnreadCount {
-            viewModel.lastAlertPulseAt = Date()
+            let pulseDate = Date()
+            viewModel.lastAlertPulseAt = pulseDate
+            alertPulseClearWorkItem?.cancel()
+            let clearItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.alertPulseClearWorkItem = nil
+                if self.viewModel.lastAlertPulseAt == pulseDate {
+                    self.viewModel.lastAlertPulseAt = nil
+                }
+            }
+            alertPulseClearWorkItem = clearItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8.1, execute: clearItem)
         } else if snapshot.unreadCount == 0 {
+            alertPulseClearWorkItem?.cancel()
+            alertPulseClearWorkItem = nil
             viewModel.lastAlertPulseAt = nil
         }
         lastUnreadCount = snapshot.unreadCount
@@ -826,10 +851,11 @@ final class PetWindowController {
         scheduleBubbleExpiration(for: snapshot.bubble)
     }
 
-    /// 滑块拖动时的 80ms 节流实时缩放预览（不写盘，松手后通过 updateConfig 统一落盘）
+    /// 滑块拖动时的 80ms 节流实时缩放预览（保持 config.petScale 同步供气泡定位，并用 hasPendingScaleCommit 确保松手必存位置）
     func applyLiveScale(_ scale: Double) {
         let clamped = PetPositionGeometry.clampScale(scale)
         config.petScale = clamped
+        hasPendingScaleCommit = true
         motionController.applyLiveScale(clamped)
         repositionBubbleRelativeToPet()
     }
@@ -872,6 +898,12 @@ final class PetWindowController {
     func closeAll() {
         scrollZoomCommitWorkItem?.cancel()
         scrollZoomCommitWorkItem = nil
+        alertPulseClearWorkItem?.cancel()
+        alertPulseClearWorkItem = nil
+        if let observer = screenParamObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenParamObserver = nil
+        }
         roomTimer?.invalidate()
         roomTimer = nil
         trackingCoordinator.isOrbitingCamera = false
@@ -919,6 +951,7 @@ final class PetWindowController {
             self.viewModel.isLive2DActive = false
             self.interactiveOverlay?.isOrbitInteractionAvailable = false
             self.trackingCoordinator.isOrbitingCamera = false
+            self.live2DHostView.unload()
             self.live2DHostView.isHidden = true
             self.trackingCoordinator.webAlphaMask = nil
             self.viewModel.spritePack = self.assetLoader.spritePack()

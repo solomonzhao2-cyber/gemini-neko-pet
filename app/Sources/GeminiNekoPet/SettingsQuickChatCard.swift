@@ -12,7 +12,7 @@ extension SettingsViewModel {
         let isSaved = provider == QuickChatProvider.detect(baseURL: config.quickChatBaseURL)
         quickChatBaseURL = isSaved ? config.quickChatBaseURL : provider.baseURL
         quickChatModel = isSaved ? config.quickChatModel : provider.defaultModel
-        quickChatAPIKey = isSaved ? SecretStore.loadAPIKey() : SecretStore.loadStashedAPIKey(for: provider)
+        quickChatAPIKey = SecretStore.loadDraftAPIKey(for: provider, savedBaseURL: config.quickChatBaseURL)
     }
 
     /// 丢掉没保存的草稿，回到正在用的配置
@@ -21,19 +21,25 @@ extension SettingsViewModel {
         quickChatProvider = QuickChatProvider.detect(baseURL: config.quickChatBaseURL)
         quickChatBaseURL = config.quickChatBaseURL
         quickChatModel = config.quickChatModel
-        quickChatAPIKey = SecretStore.loadAPIKey()
+        quickChatAPIKey = SecretStore.loadAPIKey(for: config.quickChatBaseURL, savedBaseURL: config.quickChatBaseURL)
         quickChatTestResult = nil
     }
 
-    /// 真发一句很短的话；通了才保存，不通就保持原来的配置不动
-    func testQuickChat(save: @escaping (String, String, String) -> Void) {
+    /// 真发一句很短的话；通了才保存，保存失败明确报红，不通就保持原来的配置不动
+    func testQuickChat(save: @escaping (String, String, String) -> Result<String, Error>) {
         guard !isTestingQuickChat else { return }
-        let base = quickChatBaseURL, model = quickChatModel, key = quickChatAPIKey
+        let base = quickChatBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = quickChatModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = quickChatAPIKey
+        guard QuickChatEndpointPolicy.resolveChatCompletionsURL(baseURL: base) != nil else {
+            quickChatTestResult = .failure("接口地址无效，请填完整的 http:// 或 https:// 地址")
+            return
+        }
         if QuickChatSetupIssue.offlineCheck(baseURL: base, apiKey: key) != nil {
             quickChatTestResult = .failure("先把密钥粘贴进来")
             return
         }
-        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !model.isEmpty else {
             quickChatTestResult = .failure("先填上模型名")
             return
         }
@@ -50,8 +56,12 @@ extension SettingsViewModel {
                     totalTimeoutSeconds: QuickChatService.defaultTotalTimeoutSeconds,
                     onProgress: { _ in }
                 )
-                save(base, model, key)
-                result = .success("连上了，已保存，可以去聊了")
+                switch save(base, model, key) {
+                case .success:
+                    result = .success("连上了，已保存，可以去聊了")
+                case .failure(let saveError):
+                    result = .failure("接口已连通，但保存密钥失败：\(saveError.localizedDescription)")
+                }
             } catch {
                 result = .failure(QuickChatError.friendlyMessage(for: error, baseURL: base, model: model))
             }
@@ -92,10 +102,22 @@ struct QuickChatSettingsCard: View {
                     Spacer(minLength: 6)
                     if case .failure = viewModel.quickChatTestResult {
                         NekoSubtleButton(title: "仍然保存") {
-                            _ = callbacks.onSaveQuickChatSettings(
-                                viewModel.quickChatBaseURL, viewModel.quickChatModel, viewModel.quickChatAPIKey
-                            )
-                            viewModel.quickChatTestResult = .success("已保存，没有测试通过")
+                            let base = viewModel.quickChatBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let model = viewModel.quickChatModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard QuickChatEndpointPolicy.resolveChatCompletionsURL(baseURL: base) != nil else {
+                                viewModel.quickChatTestResult = .failure("接口地址无效，请先填完整的 http:// 或 https:// 地址")
+                                return
+                            }
+                            guard !model.isEmpty else {
+                                viewModel.quickChatTestResult = .failure("模型名不能为空，请先填上模型名")
+                                return
+                            }
+                            switch callbacks.onSaveQuickChatSettings(base, model, viewModel.quickChatAPIKey) {
+                            case .success:
+                                viewModel.quickChatTestResult = .success("已保存，没有测试通过")
+                            case .failure(let err):
+                                viewModel.quickChatTestResult = .failure("保存失败：\(err.localizedDescription)")
+                            }
                         }
                     }
                     NekoSubtleButton(
@@ -105,7 +127,7 @@ struct QuickChatSettingsCard: View {
                         isDisabled: viewModel.isTestingQuickChat
                     ) {
                         viewModel.testQuickChat { base, model, key in
-                            _ = callbacks.onSaveQuickChatSettings(base, model, key)
+                            callbacks.onSaveQuickChatSettings(base, model, key)
                         }
                     }
                     NekoSubtleButton(
@@ -140,6 +162,12 @@ struct QuickChatSettingsCard: View {
             field("接口地址") {
                 TextField("如 http://localhost:11434/v1", text: $viewModel.quickChatBaseURL)
             }
+            if isRemotePlaintextHTTP {
+                Label("该远程地址未使用 HTTPS，密钥和聊天内容会以明文传输，建议改用 https://", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(red: 0.96, green: 0.68, blue: 0.24))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         if provider != .local {
             field("密钥") {
@@ -164,6 +192,12 @@ struct QuickChatSettingsCard: View {
                 ) { NSWorkspace.shared.open(url) }
             }
         }
+    }
+
+    private var isRemotePlaintextHTTP: Bool {
+        guard let url = QuickChatEndpointPolicy.resolveChatCompletionsURL(baseURL: viewModel.quickChatBaseURL),
+              url.scheme?.lowercased() == "http" else { return false }
+        return !QuickChatEndpointPolicy.isLoopbackEndpoint(baseURL: viewModel.quickChatBaseURL)
     }
 
     private func field(_ label: String, @ViewBuilder input: () -> some View) -> some View {

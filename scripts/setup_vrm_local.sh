@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 下载 pixiv 官方开源 VRM 1.0 样例模型与 .vrma 动作到本地自用 Application Support（绝不进入 Git 仓库）
+# 下载开源 .vrma 动作到本地自用 Application Support（绝不进入 Git 仓库）。
+# 说明：VRM1_Sample.vrm 仅用于本地建模取材（运行时已被 VRMModelCatalog 过滤，不作为展示角色）；
+# 若需直接运行 3D 展示角色，请先打开一次 Releases 里的安装包自动释放内置角色模型。
 VRM_ROOT="$HOME/Library/Application Support/GeminiNekoPet/vrm"
 VRM_MODELS_DIR="$VRM_ROOT/models"
 VRM_ANIMS_DIR="$VRM_ROOT/animations"

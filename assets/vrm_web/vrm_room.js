@@ -859,16 +859,22 @@ export function buildWalkWaypoints(fromKey, toKey, startPosOverride = null, anch
 }
 
 export function validateAllRoomWalkPaths(avatarRadius = 0.22) {
-  const keys = Object.keys(ROOM_ANCHORS);
+  const suites = [
+    ['living_room', ROOM_ANCHORS, ROOM_FURNITURE_OBBS],
+    ['bedroom', BEDROOM_ANCHORS, BEDROOM_FURNITURE_OBBS]
+  ];
   const violations = [];
-  for (const fromKey of keys) {
-    for (const toKey of keys) {
-      if (fromKey === toKey) continue;
-      const pts = buildWalkWaypoints(fromKey, toKey);
-      for (let i = 0; i < pts.length - 1; i++) {
-        for (const obb of ROOM_FURNITURE_OBBS) {
-          if (segmentIntersectsInflatedOBB(pts[i], pts[i + 1], obb, avatarRadius)) {
-            violations.push({ fromKey, toKey, segIndex: i, p0: pts[i], p1: pts[i + 1], obbId: obb.id });
+  for (const [sceneName, anchors, obbs] of suites) {
+    const keys = Object.keys(anchors);
+    for (const fromKey of keys) {
+      for (const toKey of keys) {
+        if (fromKey === toKey) continue;
+        const pts = buildWalkWaypoints(fromKey, toKey, null, anchors);
+        for (let i = 0; i < pts.length - 1; i++) {
+          for (const obb of obbs) {
+            if (segmentIntersectsInflatedOBB(pts[i], pts[i + 1], obb, avatarRadius)) {
+              violations.push({ sceneName, fromKey, toKey, segIndex: i, p0: pts[i], p1: pts[i + 1], obbId: obb.id });
+            }
           }
         }
       }
@@ -1905,6 +1911,25 @@ function createCozyRoomControllerImpl(roomRoot, rendererCtx, { onTeleportResetSp
     sleep.clearWipe(); // 起床过场打开到一半时流程已结束，幕布要单独撤
   }
 
+  /** 切换或销毁 VRM 前调用：安全终止睡眠流程、复原躺平根节点姿态、承接未落地的唤醒快照并清空旧模型引用 */
+  function onVrmDisposed() {
+    if (pendingSnapshot) {
+      lastSnapshot = { ...lastSnapshot, ...pendingSnapshot };
+      pendingSnapshot = null;
+    }
+    const sleep = getSleep();
+    if (sleep) {
+      sleep.abort(lastVrm);
+      sleep.clearWipe();
+    }
+    rendererCtx.avatarNavRoot.position.set(navX, 0, navZ);
+    rendererCtx.avatarNavRoot.rotation.set(0, navYaw, 0);
+    lastVrm = null;
+    focusTargetVrm = null;
+    focusUntilSimTime = -1.0;
+    focusBlend = 0.0;
+  }
+
   function tripStillRunning(s) {
     const dur = Number(s.walkDurationSec) || 0.0;
     return dur > 0.05 && (Date.now() - (s.startedAtUnixMs || 0)) / 1000.0 < dur;
@@ -2553,6 +2578,7 @@ function createCozyRoomControllerImpl(roomRoot, rendererCtx, { onTeleportResetSp
     update,
     pickTapTarget,
     getEffectiveAvatarIrradiance,
+    onVrmDisposed,
     getState: () => ({
       enabled: isEnabled,
       roomScene: currentBedroomActive ? 'bedroom' : 'living_room',
@@ -2618,6 +2644,7 @@ export function createCozyRoomController(scene, rendererCtx, deps) {
     adjustZoom(delta) { if (impl) impl.adjustZoom(delta); },
     setCloseUp(on) { if (impl) impl.setCloseUp(on); },
     triggerInteractionFocus(vrm, simTime, dur) { if (impl) impl.triggerInteractionFocus(vrm, simTime, dur); },
+    onVrmDisposed() { if (impl) impl.onVrmDisposed(); },
     setTypingReach(armLen) {
       savedArmLen = armLen;
       if (impl) impl.setTypingReach(armLen);

@@ -29,7 +29,7 @@ struct ApprovalTracker {
 
     private static let questionTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
-    /// 审批请求不带调用编号，按工具名对到最近开始的那一次；对不上就单独记一条
+    /// 审批请求不带调用编号，按工具名对到最近开始的那一次；对不上就用带递增序号的兜底 key，防止同名并行碰撞覆盖
     private static func markApprovalRequested(
         in session: inout ConversationSessionState,
         event: PetEvent,
@@ -37,10 +37,18 @@ struct ApprovalTracker {
     ) {
         let name = event.toolName ?? "工具"
         if questionTools.contains(name), session.pendingTools.values.contains(where: { $0.name == name && $0.approvalRequested }) { return }
-        var call = session.pendingTools.values
-            .filter { $0.name == name && !$0.approvalRequested }
-            .max { $0.startedAt < $1.startedAt }
-            ?? PendingToolCall(id: "approval-\(name)", name: name, startedAt: timestamp)
+        var call: PendingToolCall
+        if let matched = session.pendingTools.values
+            .filter({ $0.name == name && !$0.approvalRequested })
+            .max(by: { $0.startedAt < $1.startedAt }) {
+            call = matched
+        } else {
+            var seq = 1
+            while session.pendingTools["approval-\(name)-\(seq)"] != nil {
+                seq += 1
+            }
+            call = PendingToolCall(id: "approval-\(name)-\(seq)", name: name, startedAt: timestamp)
+        }
         call.startedAt = timestamp
         call.approvalRequested = true
         call.isInnerAgent = event.isInnerAgent
@@ -82,21 +90,27 @@ struct ApprovalTracker {
     ) {
         if let callId = toolCallId {
             if session.pendingTools.removeValue(forKey: callId) == nil, let toolName {
-                session.pendingTools.removeValue(forKey: "approval-\(toolName)")
+                // 同步清理无 ID 审批的兜底 key（含带序号 "approval-<name>-<seq>" 及兼容旧 "approval-<name>"），优先结案最早一条
+                let prefix = "approval-\(toolName)-"
+                if let fallbackKey = session.pendingTools
+                    .filter({ $0.key == "approval-\(toolName)" || $0.key.hasPrefix(prefix) })
+                    .min(by: { $0.value.startedAt < $1.value.startedAt })?.key {
+                    session.pendingTools.removeValue(forKey: fallbackKey)
+                }
             }
         } else if let oldestKey = session.pendingTools.min(by: { $0.value.startedAt < $1.value.startedAt })?.key {
             session.pendingTools.removeValue(forKey: oldestKey)
         }
     }
 
-    /// 巡检所有挂起工具，触发超时的审批等待提醒并返回最新生成的气泡（若有）
+    /// 巡检所有挂起工具，触发超时的审批等待提醒并返回本轮全部新生成的气泡（不丢失同秒多会话超时）
     static func evaluateTimeouts(
         sessions: inout [String: ConversationSessionState],
         config: AppConfig,
         now: Date,
         makeBubble: (String, String, PetMood, String?, String?, AgentKind?, Date, Bool, TimeInterval?) -> BubbleMessage
-    ) -> BubbleMessage? {
-        var triggeredBubble: BubbleMessage?
+    ) -> [BubbleMessage] {
+        var triggeredBubbles: [BubbleMessage] = []
 
         for convId in sessions.keys.sorted() {
             guard var session = sessions[convId], !session.pendingTools.isEmpty else {
@@ -132,7 +146,7 @@ struct ApprovalTracker {
                 session.statusMessage = body
                 updated = true
 
-                triggeredBubble = makeBubble(
+                var bubble = makeBubble(
                     isPrompt ? "在等你" : "可能在等审批",
                     body,
                     session.mood,
@@ -143,12 +157,13 @@ struct ApprovalTracker {
                     true,
                     call.approvalRequested ? config.longTaskAlertDisplaySeconds : nil
                 )
-                triggeredBubble?.conversationId = session.conversationId
-                session.alertBubbleID = triggeredBubble?.id
+                bubble.conversationId = session.conversationId
+                session.alertBubbleID = bubble.id
                 session.alertedAt = now
                 session.alertPhase = .needsYou
                 // 明说要审批的，被别的气泡盖住后还要再举起来
-                session.heldBubble = call.approvalRequested ? triggeredBubble : nil
+                session.heldBubble = call.approvalRequested ? bubble : nil
+                triggeredBubbles.append(bubble)
             }
 
             if updated {
@@ -156,7 +171,7 @@ struct ApprovalTracker {
             }
         }
 
-        return triggeredBubble
+        return triggeredBubbles
     }
 
     private static func promptText(for toolName: String) -> String {

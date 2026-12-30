@@ -159,7 +159,7 @@ extension AppDelegate {
         guard entering else { return }
         refreshUI(with: stateStore.showCustomBubble(
             title: "简洁模式开啦",
-            body: "我就安安静静待着，有消息再叫你。想换回来：右键我，点「退出简洁」。",
+            body: "我就安安静静待着，有消息再叫你。想换回来：右键我 → 更多 → 换个样子。",
             mood: .idle,
             duration: 6
         ))

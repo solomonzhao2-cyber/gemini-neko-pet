@@ -2120,10 +2120,18 @@ export function createPoseController() {
     return lastCodingHandsDebug;
   }
 
+  function clearVrmCache() {
+    cachedFaceVrm = null;
+    cachedFaceMeshes = [];
+    armSpecVrm = null;
+    resetTransitionSnapshot();
+  }
+
   return {
     updatePoseAndExpressions,
     detectPokeRegionBySkeleton,
     resetTransitionSnapshot,
+    clearVrmCache,
     getMatchedMicroMorphKeys,
     getCodingHandsDebug,
     playIdleAct: idleActs.play,

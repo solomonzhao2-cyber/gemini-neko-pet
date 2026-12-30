@@ -109,6 +109,7 @@ export function createBedroomSleep({ parent, materials, seat, lieZ, headX, footX
     for (const s of stars) s.visible = false;
     setLying(false);
     if (vrm) pajama.setWorn(vrm, false);
+    pajama.dispose();
   }
 
   /** 只在过场合拢时切换：铺着的被子换成盖着的，小玩偶让位，枕头放平，拖鞋脱在床边 */
@@ -131,29 +132,52 @@ export function createBedroomSleep({ parent, materials, seat, lieZ, headX, footX
   const height = new Float32Array((BLANKET.nx + 1) * (BLANKET.nz + 1));
   const blur = new Float32Array(height.length);
 
+  /** 安全读取 VRM 骨骼世界坐标，支持候选回退链，避免缺少可选骨骼（如 neck）时每帧抛 TypeError */
+  function readBonePos(vrm, candidates, out) {
+    if (!vrm || !vrm.humanoid) return null;
+    for (const name of candidates) {
+      const node = vrm.humanoid.getRawBoneNode(name);
+      if (node) {
+        node.getWorldPosition(out);
+        return out;
+      }
+    }
+    return null;
+  }
+
   function bodySegments(vrm, breathe) {
-    const at = (n) => {
-      vrm.humanoid.getRawBoneNode(n).getWorldPosition(p);
+    const at = (names) => {
+      if (!readBonePos(vrm, names, p)) return null;
       return { x: p.x, y: p.y, z: p.z };
     };
     const out = [];
     for (const [a, b, r, pad] of BODY) {
       for (const side of a === 'chest' ? [''] : ['left', 'right']) {
-        const name = (n) => (n === 'hips' ? n : n === 'chest' ? (vrm.humanoid.getRawBoneNode('chest') ? n : 'spine') : side + n);
-        out.push({ a: at(name(a)), b: at(name(b)), r, pad: pad + (a === 'chest' ? breathe : 0) });
+        const resolveNames = (n) => {
+          if (n === 'hips') return ['hips', 'spine'];
+          if (n === 'chest') return ['chest', 'upperChest', 'spine', 'hips'];
+          return [side + n, 'hips'];
+        };
+        const pa = at(resolveNames(a));
+        const pb = at(resolveNames(b));
+        if (pa && pb) {
+          out.push({ a: pa, b: pb, r, pad: pad + (a === 'chest' ? breathe : 0) });
+        }
       }
     }
     for (const side of ['left', 'right']) {
-      const f = at(`${side}Foot`); // 脚尖朝上，拖鞋最高
-      out.push({ a: f, b: { x: f.x + 0.05, y: f.y, z: f.z }, r: 0.060, pad: 0.150 });
+      const f = at([`${side}Foot`, `${side}LowerLeg`]); // 脚尖朝上，拖鞋最高
+      if (f) {
+        out.push({ a: f, b: { x: f.x + 0.05, y: f.y, z: f.z }, r: 0.060, pad: 0.150 });
+      }
     }
     return out;
   }
 
   function updateBlanket(vrm, simTime) {
     const segs = bodySegments(vrm, Math.sin(simTime * 1.35) * 0.007);
-    vrm.humanoid.getRawBoneNode('neck').getWorldPosition(p);
-    const edgeX = p.x + 0.035; // 被头盖到肩膀
+    const neckPos = readBonePos(vrm, ['neck', 'head', 'upperChest', 'chest', 'spine', 'hips'], p);
+    const edgeX = (neckPos ? neckPos.x : (headX + 0.22)) + 0.035; // 被头盖到肩膀
     const pos = cover.attributes.position;
     const uv = cover.attributes.uv;
     const row = BLANKET.nx + 1;
@@ -310,14 +334,19 @@ export function createBedroomSleep({ parent, materials, seat, lieZ, headX, footX
   }
 
   function measureTorso(vrm) {
-    vrm.humanoid.getRawBoneNode('hips').getWorldPosition(hipsWorld);
-    vrm.humanoid.getRawBoneNode('head').getWorldPosition(headWorld);
-    torsoLen = headWorld.distanceTo(hipsWorld);
+    const hasHips = readBonePos(vrm, ['hips', 'spine'], hipsWorld);
+    const hasHead = readBonePos(vrm, ['head', 'neck', 'upperChest', 'chest'], headWorld);
+    torsoLen = (hasHips && hasHead) ? Math.max(0.25, headWorld.distanceTo(hipsWorld)) : 0.52;
   }
 
   /** 以胯为支点放平；胯的局部位置取上一帧，姿势怎么变人都不会飘 */
   function applyLieTransform(vrm, nav) {
-    vrm.humanoid.getRawBoneNode('hips').getWorldPosition(hipsLocal);
+    if (!readBonePos(vrm, ['hips', 'spine'], hipsLocal)) {
+      nav.quaternion.copy(qLie);
+      nav.position.set(headX + torsoLen, MATTRESS_Y + 0.105, lieZ);
+      nav.updateMatrixWorld(true);
+      return;
+    }
     nav.worldToLocal(hipsLocal);
     nav.quaternion.copy(qLie);
     nav.position.set(headX + torsoLen, MATTRESS_Y + 0.105, lieZ).sub(hipsLocal.applyQuaternion(qLie));

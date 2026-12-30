@@ -48,6 +48,7 @@ final class SettingsViewModel {
     var isHiddenByFullscreen: Bool = false
     var hotKeyStatus: HotKeyRegistrationStatus = .disabled
     var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
+    var ipcStartError: String?
     var availableVRMModels: [VRMModelDescriptor] = []
     var quickChatBaseURL: String
     var quickChatModel: String
@@ -59,6 +60,7 @@ final class SettingsViewModel {
     let agentConnect = AgentConnectModel()
     var draftPetScale: Double
     var draftPetOpacity: Double
+    var draftSoundVolume: Double
     var draftVRMStudio: VRMStudioConfig
     var avatarImage: NSImage?
 
@@ -74,6 +76,7 @@ final class SettingsViewModel {
         self.quickChatAPIKey = ""
         self.draftPetScale = config.petScale
         self.draftPetOpacity = config.petOpacity
+        self.draftSoundVolume = Double(config.soundVolume)
         self.draftVRMStudio = config.vrmStudio
         self.avatarImage = avatarImage
     }
@@ -121,7 +124,7 @@ struct SettingsCallbacks {
     let onToggleApprovalReminder: () -> Void
     let onToggleReplyDigest: () -> Void
     let onToggleSedentary: () -> Void
-    let onSaveQuickChatSettings: (String, String, String) -> String
+    let onSaveQuickChatSettings: (String, String, String) -> Result<String, Error>
     let onToggleQuickChatLocalContext: () -> Void
     let onToggleQuickChatMemory: () -> Void
     let onOpenQuickChat: () -> Void
@@ -140,6 +143,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var lastSyncedModel: String
     private var lastSyncedPetScale: Double
     private var lastSyncedPetOpacity: Double
+    private var lastSyncedSoundVolume: Float
     private var lastSyncedVRMStudio: VRMStudioConfig
 
     init(
@@ -155,6 +159,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.lastSyncedModel = config.quickChatModel
         self.lastSyncedPetScale = config.petScale
         self.lastSyncedPetOpacity = config.petOpacity
+        self.lastSyncedSoundVolume = config.soundVolume
         self.lastSyncedVRMStudio = config.vrmStudio
         super.init()
     }
@@ -182,6 +187,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         isHiddenByFullscreen: Bool,
         hotKeyStatus: HotKeyRegistrationStatus,
         launchAtLoginStatus: LaunchAtLoginStatus,
+        ipcStartError: String? = nil,
         avatarProvider: (() -> NSImage?)? = nil
     ) {
         if viewModel.snapshot != snapshot { viewModel.snapshot = snapshot }
@@ -193,6 +199,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if viewModel.isHiddenByFullscreen != isHiddenByFullscreen { viewModel.isHiddenByFullscreen = isHiddenByFullscreen }
         if viewModel.hotKeyStatus != hotKeyStatus { viewModel.hotKeyStatus = hotKeyStatus }
         if viewModel.launchAtLoginStatus != launchAtLoginStatus { viewModel.launchAtLoginStatus = launchAtLoginStatus }
+        if viewModel.ipcStartError != ipcStartError { viewModel.ipcStartError = ipcStartError }
 
         if let avatarProvider {
             let image = avatarProvider()
@@ -217,6 +224,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if abs(config.petOpacity - lastSyncedPetOpacity) > 0.001 {
             viewModel.draftPetOpacity = config.petOpacity
             lastSyncedPetOpacity = config.petOpacity
+        }
+        if abs(config.soundVolume - lastSyncedSoundVolume) > 0.001 {
+            viewModel.draftSoundVolume = Double(config.soundVolume)
+            lastSyncedSoundVolume = config.soundVolume
         }
         if config.vrmStudio != lastSyncedVRMStudio {
             viewModel.draftVRMStudio = config.vrmStudio

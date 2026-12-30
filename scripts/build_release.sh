@@ -9,6 +9,14 @@ VRM_DIR="$HOME/Library/Application Support/GeminiNekoPet/vrm"
 OUT_DIR="$ROOT_DIR/dist/release"
 APP="$OUT_DIR/GeminiNekoPet.app"
 RES="$APP/Contents/Resources"
+STAGE_ROOT=""
+
+cleanup() {
+  if [[ -n "$STAGE_ROOT" && -d "$STAGE_ROOT" ]]; then
+    rm -rf "$STAGE_ROOT"
+  fi
+}
+trap cleanup EXIT
 
 MODELS=(gemini_tripo claude_lady gpt_bailong)
 ANIMATIONS=(
@@ -30,11 +38,16 @@ OTHER_ARGS=(--package-path "$ROOT_DIR/app" -c release --arch "$OTHER_ARCH" --scr
 swift build "${OTHER_ARGS[@]}" --product GeminiNekoPet
 lipo -create "$BIN" "$(swift build "${OTHER_ARGS[@]}" --show-bin-path)/GeminiNekoPet" -output "$BIN.universal"
 mv "$BIN.universal" "$BIN"
-ARCHS=" $(lipo -archs "$BIN") "
-if [[ "$ARCHS" != *" arm64 "* || "$ARCHS" != *" x86_64 "* ]]; then
-  echo "[build_release] 失败：程序没有同时包含两种芯片（$ARCHS）" >&2
-  exit 1
-fi
+
+# 校验包内所有 Mach-O 二进制均同时包含 arm64 与 x86_64（排除 file 对通用二进制多打印的 (for architecture ...) 拆行）
+while IFS= read -r macho; do
+  [[ -f "$macho" ]] || continue
+  ARCHS=" $(lipo -archs "$macho") "
+  if [[ "$ARCHS" != *" arm64 "* || "$ARCHS" != *" x86_64 "* ]]; then
+    echo "[build_release] 失败：Mach-O 文件没有同时包含两种芯片（$macho: $ARCHS）" >&2
+    exit 1
+  fi
+done < <(find "$APP" -type f -exec file {} + | awk -F: '/Mach-O/ && $1 !~ /\(for architecture / {print $1}' | sort -u)
 
 echo "[build_release] 放入可分发的模型与动作..."
 mkdir -p "$RES/vrm_bundle/models" "$RES/vrm_bundle/animations"
@@ -45,30 +58,66 @@ for name in "${ANIMATIONS[@]}"; do
   cp "$VRM_DIR/animations/$name.vrma" "$RES/vrm_bundle/animations/"
 done
 
-echo "[build_release] 确保不含不能分发的旧 edge-tts 语音与未核清和服小图..."
+echo "[build_release] 确保不含不能分发的旧 edge-tts 语音与未核清和服美术素材..."
 rm -rf "$RES/tts"
 # 和服的参考图来源没核清，模型不带，选皮肤的图也不带
 rm -f "$RES"/neko_v2/skins/gemini_kimono.png
 
-# 调试信息里有本机用户名路径，发给别人前去掉
-strip -S -x "$APP/Contents/MacOS/GeminiNekoPet" 2>/dev/null
+# 调试信息里有本机用户名路径，先移除旧临时签名再 strip，最后统一重签（不静默吞错）
+codesign --remove-signature "$BIN" 2>/dev/null || true
+strip -S -x "$BIN"
 xattr -cr "$APP"
 codesign --force --deep --sign - "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --deep --strict "$APP"
 
-echo "[build_release] 核对包内素材..."
+echo "[build_release] 核对包内素材与防泄密门禁..."
 VRM_COUNT="$(find "$APP" -name '*.vrm' | wc -l | tr -d ' ')"
 VRMA_COUNT="$(find "$APP" -name '*.vrma' | wc -l | tr -d ' ')"
 VOICE_MP3_COUNT="$(find "$RES/voice" -name '*.mp3' 2>/dev/null | wc -l | tr -d ' ')"
 TOTAL_MP3_COUNT="$(find "$APP" -name '*.mp3' | wc -l | tr -d ' ')"
 CUE_WAV_COUNT="$(find "$RES/voice/cues" -name '*.wav' 2>/dev/null | wc -l | tr -d ' ')"
 if [[ "$VRM_COUNT" != "${#MODELS[@]}" || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$VOICE_MP3_COUNT" != 30 || "$TOTAL_MP3_COUNT" != 30 || "$CUE_WAV_COUNT" != 2 ]]; then
-  echo "[build_release] 失败：素材数量不对（模型 $VRM_COUNT，动作 $VRMA_COUNT，角色语音 $VOICE_MP3_COUNT/$TOTAL_MP3_COUNT，提示音 $CUE_WAV_COUNT）" >&2
+  echo "[build_release] 失败：素材数量不对（模型 ${VRM_COUNT}，动作 ${VRMA_COUNT}，角色语音 ${VOICE_MP3_COUNT}/${TOTAL_MP3_COUNT}，提示音 ${CUE_WAV_COUNT}）" >&2
   exit 1
 fi
-if grep -rqF "$HOME" "$APP"; then
+# 断言不含任何未核清和服美术资产（保留必需的 3D 运行时 JS 模块 vrm_web/vrm_kimono.js）
+if find "$APP" -not -path '*/vrm_web/*' -iname '*kimono*' | grep -q .; then
+  echo "[build_release] 失败：安装包里发现未核清的和服素材：" >&2
+  find "$APP" -not -path '*/vrm_web/*' -iname '*kimono*' >&2
+  exit 1
+fi
+if LC_ALL=C grep -rqaF "$HOME" "$APP"; then
   echo "[build_release] 失败：安装包里含有本机个人路径：" >&2
-  grep -rlF "$HOME" "$APP" >&2
+  LC_ALL=C grep -rlaF "$HOME" "$APP" >&2
+  exit 1
+fi
+# 用历史提交者与当前身份词表扫描（跳过公开仓库账号名，短用户名仅查 /Users/<user> 防压缩二进制误报）
+LEAK_FOUND=0
+PUBLIC_OWNER="solomonzhao2-cyber"
+{
+  printf '%s\n' "$(id -un)"
+  git -C "$ROOT_DIR" config user.name || true
+  git -C "$ROOT_DIR" config user.email || true
+  git -C "$ROOT_DIR" log --all --format='%an%n%ae%n%cn%n%ce' 2>/dev/null || true
+} | awk 'NF' | sort -u | while IFS= read -r token; do
+  case "$token" in
+    "$PUBLIC_OWNER"|*"$PUBLIC_OWNER"*) continue ;;
+  esac
+  if [[ ${#token} -ge 6 ]]; then
+    if LC_ALL=C grep -rqaFi -- "$token" "$APP"; then
+      echo "[build_release] 失败：安装包内疑似含个人身份信息（长度 ${#token}）：" >&2
+      LC_ALL=C grep -rlaFi -- "$token" "$APP" >&2
+      exit 1
+    fi
+  else
+    if LC_ALL=C grep -rqaF -- "/Users/$token" "$APP"; then
+      echo "[build_release] 失败：安装包内含 /Users/<本机用户名> 路径：" >&2
+      LC_ALL=C grep -rlaF -- "/Users/$token" "$APP" >&2
+      exit 1
+    fi
+  fi
+done || LEAK_FOUND=1
+if [[ "$LEAK_FOUND" != 0 ]]; then
   exit 1
 fi
 
@@ -76,10 +125,26 @@ cp "$ROOT_DIR/assets/RELEASE_README.txt" "$OUT_DIR/先看我.txt"
 cp "$ROOT_DIR/assets/CREDITS.txt" "$OUT_DIR/致谢与许可.txt"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 ZIP="$OUT_DIR/双子猫娘-$VERSION-mac.zip"
-STAGE="$(mktemp -d)/双子猫娘"
+STAGE_ROOT="$(mktemp -d)"
+STAGE="$STAGE_ROOT/双子猫娘"
 mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/双子猫娘.app"
+# WHY-NOT: 必须传 --norsrc --noextattr --noqtn --noacl，否则 macOS ditto 会把数百个 ._ AppleDouble 文件打进 zip，
+# 用 unzip 或第三方工具解压后直接破坏 codesign 密封资源导致「已损坏，无法打开」。
+ditto --norsrc --noextattr --noqtn --noacl "$APP" "$STAGE/双子猫娘.app"
 cp "$OUT_DIR/先看我.txt" "$OUT_DIR/致谢与许可.txt" "$STAGE/"
-ditto -c -k --keepParent "$STAGE" "$ZIP"
+xattr -cr "$STAGE"
+rm -f "$ZIP"
+ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$STAGE" "$ZIP"
 
-echo "[build_release] 完成: $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))"
+echo "[build_release] 校验发布压缩包：零 AppleDouble 文件 + 第三方 unzip 解压验签..."
+APPLEDOUBLE_COUNT="$(zipinfo -1 "$ZIP" | grep -cE '(^|/)\._|^__MACOSX/' || true)"
+if [[ "$APPLEDOUBLE_COUNT" != "0" ]]; then
+  echo "[build_release] 失败：压缩包中仍夹带 $APPLEDOUBLE_COUNT 个 AppleDouble / __MACOSX 文件！" >&2
+  exit 1
+fi
+VERIFY_DIR="$STAGE_ROOT/verify_unzip"
+mkdir -p "$VERIFY_DIR"
+/usr/bin/unzip -q "$ZIP" -d "$VERIFY_DIR"
+codesign --verify --deep --strict "$VERIFY_DIR/双子猫娘/双子猫娘.app"
+
+echo "[build_release] 完成: $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))（0 个 ._* 文件，unzip 验签通过）"

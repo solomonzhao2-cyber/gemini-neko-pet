@@ -260,18 +260,26 @@ extension AppDelegate {
                 self?.stateStore.resetSedentaryTimer()
             },
             onSaveQuickChatSettings: { [weak self] baseURL, modelName, apiKey in
-                guard let self else { return "" }
-                let medium = SecretStore.saveAPIKey(
-                    apiKey,
-                    for: QuickChatProvider.detect(baseURL: baseURL),
-                    replacing: QuickChatProvider.detect(baseURL: self.config.quickChatBaseURL)
-                )
-                self.mutateConfig {
-                    $0.quickChatEnabled = true
-                    $0.quickChatBaseURL = baseURL
-                    $0.quickChatModel = modelName
+                guard let self else {
+                    return .failure(NSError(domain: "QuickChat", code: -1, userInfo: [NSLocalizedDescriptionKey: "窗口状态已失效"]))
                 }
-                return medium
+                let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+                do {
+                    let medium = try SecretStore.saveAPIKey(
+                        apiKey,
+                        for: trimmedBase,
+                        replacing: self.config.quickChatBaseURL
+                    )
+                    self.mutateConfig {
+                        $0.quickChatEnabled = true
+                        $0.quickChatBaseURL = trimmedBase
+                        $0.quickChatModel = trimmedModel
+                    }
+                    return .success(medium)
+                } catch {
+                    return .failure(error)
+                }
             },
             onToggleQuickChatLocalContext: { [weak self] in
                 self?.mutateConfig { $0.quickChatInjectLocalContext.toggle() }

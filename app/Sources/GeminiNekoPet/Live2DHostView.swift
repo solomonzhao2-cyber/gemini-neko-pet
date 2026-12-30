@@ -49,6 +49,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     private var lastRoomSnapshotJSON: String?
     private var isPowerSuspendedDesired = false
     private var loadTimeoutWorkItem: DispatchWorkItem?
+    private var webProcessRecoveryWorkItem: DispatchWorkItem?
     private var webProcessRecoveryCount = 0
     private var lastRuntimeErrorLogAt: TimeInterval = 0
 
@@ -75,6 +76,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         facingLeft: Bool,
         qualityMode: VRMQualityMode = .balanced
     ) {
+        cancelWebProcessRecovery()
         self.pendingFacingLeft = facingLeft
         self.pendingTarget = VRMRenderTarget(
             model: model,
@@ -92,6 +94,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         facingLeft: Bool,
         qualityMode: VRMQualityMode = .balanced
     ) {
+        cancelWebProcessRecovery()
         self.pendingFacingLeft = facingLeft
         self.pendingTarget = VRMRenderTarget(
             model: model,
@@ -101,6 +104,13 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     }
 
     func setVRMQualityMode(_ mode: VRMQualityMode) {
+        // 先同步更新缓存目标中的画质，确保加载中途改画质或 WebContent 崩溃自动恢复时不会退回旧档位
+        if let pending = pendingTarget {
+            pendingTarget = VRMRenderTarget(model: pending.model, qualityMode: mode)
+        }
+        if let active = activeTarget {
+            activeTarget = VRMRenderTarget(model: active.model, qualityMode: mode)
+        }
         guard isPageReady, isEngineActive else { return }
         evalJS("window.nekoBridge && window.nekoBridge.setQualityMode && window.nekoBridge.setQualityMode('\(mode.rawValue)');")
     }
@@ -158,6 +168,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
 
     /// 卸载 WebView 彻底释放 WebKit 渲染进程与 GL 上下文内存
     func unload() {
+        cancelWebProcessRecovery()
         roomRevealWorkItem?.cancel()
         roomRevealWorkItem = nil
         cancelLoadTimeout()
@@ -372,6 +383,11 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
+    private func cancelWebProcessRecovery() {
+        webProcessRecoveryWorkItem?.cancel()
+        webProcessRecoveryWorkItem = nil
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let failedTarget = activeTarget ?? pendingTarget
         if let savedTarget = failedTarget, webProcessRecoveryCount < 2 {
@@ -379,8 +395,10 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
             fputs("[Live2DHostView] WebKit WebContent 进程异常终止，1 秒后自动恢复 3D VRM（第 \(webProcessRecoveryCount)/2 次）...\n", stderr)
             let savedFacing = pendingFacingLeft
             unload()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            // WHY-NOT: 必须保存为可取消的 DispatchWorkItem，确保 1 秒内切到 2D/简洁模式调用 unload() 后绝不在后台复活僵尸 WKWebView。
+            let recoveryItem = DispatchWorkItem { [weak self] in
                 guard let self else { return }
+                self.webProcessRecoveryWorkItem = nil
                 self.pendingTarget = savedTarget
                 self.pendingFacingLeft = savedFacing
                 self.ensureWebViewInitialized(forceReloadPage: false)
@@ -388,6 +406,8 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
                     self.dispatchPendingTarget()
                 }
             }
+            webProcessRecoveryWorkItem = recoveryItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: recoveryItem)
             return
         }
         fputs("[Live2DHostView] WebKit WebContent 进程连续异常终止，已自动回退 Q 版精灵\n", stderr)

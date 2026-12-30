@@ -223,30 +223,43 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
                                                                                                 self.fail("3D P6 客厅懒构建与 renderRoomNow 实帧校验失败: \(String(describing: roomVal))")
                                                                                                 return
                                                                                             }
-                                                                                            // 校验切入卧室懒构建 + 落日天气 + 切回桌面透明 walk 零异常
-                                                                                            self.webView.evaluateJavaScript("window.nekoBridge.setRoomSnapshot({seq:3,roomScene:'bedroom',anchor:'sofa',fromAnchor:'sofa',activity:'sofa_sit',startedAtUnixMs:Date.now()-1000,walkDurationSec:0,weather:'sunset',resolvedWeather:'sunset',cameraPreset:'smart_follow',lampOn:true}); window.nekoBridge.renderRoomNow(); window.nekoBridge.getDebugState()") { bedVal, _ in
-                                                                                                guard let bedDebug = bedVal as? [String: Any],
-                                                                                                      let bedRoom = bedDebug["room"] as? [String: Any],
-                                                                                                      (bedRoom["roomScene"] as? String) == "bedroom",
-                                                                                                      (bedRoom["bedroomBuilt"] as? Bool) == true else {
-                                                                                                    self.fail("3D 卧室懒构建与切房间校验失败: \(String(describing: bedVal))")
+                                                                                            // 校验客厅+卧室全部寻路折线零穿家具 + 切入卧室懒构建 + 入睡态切换第二个模型不撕裂不报错 + 切回桌面透明 walk 零异常
+                                                                                            self.webView.evaluateJavaScript("window.nekoBridge.validateAllRoomWalkPaths().length") { violVal, _ in
+                                                                                                if let vCount = violVal as? Int, vCount > 0 {
+                                                                                                    self.fail("3D 客厅/卧室寻路路径存在 \(vCount) 处家具碰撞！")
                                                                                                     return
                                                                                                 }
-                                                                                                self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('desktop_float'); window.nekoBridge.setLocomotion('walk', 1.0); window.nekoBridge.getDebugState()") { wakeVal, _ in
-                                                                                                    guard let wakeDict = wakeVal as? [String: Any],
-                                                                                                          (wakeDict["isPowerSuspended"] as? Bool) == false,
-                                                                                                          (wakeDict["locomotionState"] as? String) == "walk" else {
-                                                                                                        self.fail("3D 休眠恢复或 setLocomotion('walk') 校验失败")
+                                                                                                self.webView.evaluateJavaScript("window.nekoBridge.setRoomSnapshot({seq:3,roomScene:'bedroom',anchor:'sofa',fromAnchor:'sofa',activity:'sofa_nap',startedAtUnixMs:Date.now()-1000,walkDurationSec:0,weather:'sunset',resolvedWeather:'sunset',cameraPreset:'smart_follow',lampOn:true}); window.nekoBridge.renderRoomNow(); window.nekoBridge.getDebugState()") { bedVal, _ in
+                                                                                                    guard let bedDebug = bedVal as? [String: Any],
+                                                                                                          let bedRoom = bedDebug["room"] as? [String: Any],
+                                                                                                          (bedRoom["roomScene"] as? String) == "bedroom",
+                                                                                                          (bedRoom["bedroomBuilt"] as? Bool) == true else {
+                                                                                                        self.fail("3D 卧室懒构建与切房间校验失败: \(String(describing: bedVal))")
                                                                                                         return
                                                                                                     }
-                                                                                                    if !self.jsErrors.isEmpty {
-                                                                                                        self.fail("3D 运动态/小房间/卧室实帧出现 JS 异常: \(self.jsErrors.joined(separator: "; "))")
-                                                                                                        return
+                                                                                                    // 卧室睡眠流程进行中切回另一模型，验证 onVrmDisposed 干净终止睡眠且零 JS 异常、零叠模
+                                                                                                    let swapFile = self.availableVRMFiles().first!
+                                                                                                    self.webView.evaluateJavaScript("window.nekoBridge.loadVRM('neko-live2d://vrmlocal/models/\(swapFile)', false, { qualityMode: 'balanced' });") { _, _ in
+                                                                                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                                                                                            self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('desktop_float'); window.nekoBridge.setLocomotion('walk', 1.0); window.nekoBridge.getDebugState()") { wakeVal, _ in
+                                                                                                                guard let wakeDict = wakeVal as? [String: Any],
+                                                                                                                      (wakeDict["avatarChildCount"] as? Int) == 2,
+                                                                                                                      (wakeDict["isPowerSuspended"] as? Bool) == false,
+                                                                                                                      (wakeDict["locomotionState"] as? String) == "walk" else {
+                                                                                                                    self.fail("3D 卧室入睡切模、休眠恢复或 setLocomotion('walk') 校验失败: \(String(describing: wakeVal))")
+                                                                                                                    return
+                                                                                                                }
+                                                                                                                if !self.jsErrors.isEmpty {
+                                                                                                                    self.fail("3D 运动态/小房间/卧室入睡切模实帧出现 JS 异常: \(self.jsErrors.joined(separator: "; "))")
+                                                                                                                    return
+                                                                                                                }
+                                                                                                                let activeClip = (wakeDict["activeVrmaKey"] as? String) ?? "none"
+                                                                                                                print(String(format: "[smoke_render] PASS 3D VRM (4连切零叠模, thinking 2s 抖动 %.2f° < 20°, 客厅+卧室寻路0碰撞, 卧室入睡切模+休眠唤醒+透明walk零报错, clip=%@)", deltaDeg, activeClip))
+                                                                                                                print("[smoke_render] PASS 全部渲染冒烟校验通过！")
+                                                                                                                self.finish()
+                                                                                                            }
+                                                                                                        }
                                                                                                     }
-                                                                                                    let activeClip = (wakeDict["activeVrmaKey"] as? String) ?? "none"
-                                                                                                    print(String(format: "[smoke_render] PASS 3D VRM (4连切零叠模, thinking 2s 抖动 %.2f° < 20°, 休眠唤醒正常, 客厅renderRoomNow+卧室懒构建+切回透明walk零报错, clip=%@)", deltaDeg, activeClip))
-                                                                                                    print("[smoke_render] PASS 全部渲染冒烟校验通过！")
-                                                                                                    self.finish()
                                                                                                 }
                                                                                             }
                                                                                         }

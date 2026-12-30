@@ -84,6 +84,7 @@ final class StatusBarController: NSObject {
         bossKeyEnabled: Bool,
         bossKeyShortcut: BossKeyShortcut,
         hotKeyStatus: HotKeyRegistrationStatus,
+        ipcStartError: String? = nil,
         callName: String
     ) {
         headpatItem.title = "摸摸\(callName)头 ♥"
@@ -98,14 +99,16 @@ final class StatusBarController: NSObject {
             isHidden: effectivelyHidden,
             isMuted: isMuted,
             isLocked: isInteractionLocked,
-            hotKeyStatus: hotKeyStatus
+            hotKeyStatus: hotKeyStatus,
+            ipcStartError: ipcStartError
         )
 
         let unread = snapshot.hasUnreadAlert ? " · \(snapshot.unreadCount) 未读" : ""
         let hiddenTag = effectivelyHidden ? " · 已隐藏" : ""
         let muteTag = isMuted ? " · 静音" : ""
         let lockTag = isInteractionLocked ? " · 锁定" : ""
-        summaryHeaderItem.title = "\(snapshot.mood.displayName)\(unread)\(hiddenTag)\(muteTag)\(lockTag) · \(renderStatus)"
+        let ipcTag = ipcStartError != nil ? " · ⚠ 收不到 AI 提醒" : ""
+        summaryHeaderItem.title = "\(snapshot.mood.displayName)\(unread)\(hiddenTag)\(muteTag)\(lockTag)\(ipcTag) · \(renderStatus)"
         livingRoomMenuItem.state = (isCozyRoomActive && roomScene == .livingRoom) ? .on : .off
         bedroomMenuItem.state = (isCozyRoomActive && roomScene == .bedroom) ? .on : .off
         desktopMenuItem.state = isCozyRoomActive ? .off : .on
@@ -147,7 +150,8 @@ final class StatusBarController: NSObject {
         isHidden: Bool = false,
         isMuted: Bool = false,
         isLocked: Bool = false,
-        hotKeyStatus: HotKeyRegistrationStatus = .disabled
+        hotKeyStatus: HotKeyRegistrationStatus = .disabled,
+        ipcStartError: String? = nil
     ) {
         guard let button = statusItem.button else { return }
         let symbolName: String
@@ -168,6 +172,7 @@ final class StatusBarController: NSObject {
         if isMuted { tipParts.append("已静音") }
         if isLocked { tipParts.append("已锁定穿透") }
         if hotKeyStatus.isConflict { tipParts.append("老板键冲突") }
+        if ipcStartError != nil { tipParts.append("本地提醒监听异常") }
         button.toolTip = tipParts.joined(separator: " · ") + "（右键她打开快捷面板）"
     }
 
