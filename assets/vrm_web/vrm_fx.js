@@ -465,9 +465,7 @@ export function createStarFloatFXController(scene) {
 
   function update(dtSec, simTime, { state, inRoom, rendererCtx }) {
     const loco = state.locomotionState || 'idle';
-    const isJumpFloat = !inRoom && (loco === 'jumpAscend' || loco === 'jumpFall') && !state.isFreeFalling;
-    const isSpecialFloat = !inRoom && !!(state.specialStage && state.specialStage.active);
-    const active = isJumpFloat || isSpecialFloat;
+    const active = !inRoom && (loco === 'jumpAscend' || loco === 'jumpFall') && !state.isFreeFalling;
 
     const target = active ? 1.0 : 0.0;
     const rate = target > intensity ? 11.0 : 5.2;

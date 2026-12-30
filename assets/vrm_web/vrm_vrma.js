@@ -499,7 +499,7 @@ export function createVRMAController(loader, { onActive }) {
     );
     const isCalmIdle = currentLocoState === 'idle'
       && roomAllowsIdleVariety
-      && (state.activity === 'none' || state.activity === 'focusing')
+      && state.activity === 'none'
       && (state.currentMood === 'idle' || (state.currentMood === 'celebrating' && state.celebratingHandDropped))
       && !state.isGrabbed
       && !state.dropPhase

@@ -21,7 +21,13 @@ struct ApprovalTracker {
             startedAt: timestamp,
             alertFired: false
         )
+        session.pendingTools[callId]?.isInnerAgent = event.isInnerAgent
+        // 这几个工具本身就是在等人回答，不必等审批信号。Antigravity 没有权限弹窗信号，只有提问能准确知道
+        session.pendingTools[callId]?.approvalRequested = 
+            (event.agent == .claudeCode && questionTools.contains(name)) || (event.agent == .antigravity && name == "ask_question")
     }
+
+    private static let questionTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
     /// 审批请求不带调用编号，按工具名对到最近开始的那一次；对不上就单独记一条
     private static func markApprovalRequested(
@@ -30,12 +36,14 @@ struct ApprovalTracker {
         timestamp: Date
     ) {
         let name = event.toolName ?? "工具"
+        if questionTools.contains(name), session.pendingTools.values.contains(where: { $0.name == name && $0.approvalRequested }) { return }
         var call = session.pendingTools.values
             .filter { $0.name == name && !$0.approvalRequested }
             .max { $0.startedAt < $1.startedAt }
             ?? PendingToolCall(id: "approval-\(name)", name: name, startedAt: timestamp)
         call.startedAt = timestamp
         call.approvalRequested = true
+        call.isInnerAgent = event.isInnerAgent
         session.pendingTools[call.id] = call
     }
 
@@ -45,13 +53,37 @@ struct ApprovalTracker {
         session.pendingTools = session.pendingTools.filter { timestamp.timeIntervalSince($0.value.startedAt) < 2.0 }
     }
 
+    /// 被你拒绝的那一步 Claude Code 不会发「工具结束」；主循环又开了新工具，就说明之前那次已经答过了
+    static func dropAnsweredApprovals(in session: inout ConversationSessionState, event: PetEvent, timestamp: Date) {
+        guard event.agent == .claudeCode, !event.isInnerAgent, !event.isApprovalRequest else { return }
+        session.pendingTools = session.pendingTools.filter { _, call in
+            !call.approvalRequested || call.isInnerAgent || timestamp.timeIntervalSince(call.startedAt) < 2.0
+        }
+    }
+
+    /// 主循环停下或开始新一轮：它自己的工具都结束了。Claude Code 的后台子智能体可能还在等你点允许，留着
+    static func endMainLoopTools(in session: inout ConversationSessionState) {
+        let keepsInner = session.agent == .claudeCode
+        session.pendingTools = session.pendingTools.filter { keepsInner && $0.value.isInnerAgent }
+    }
+
+    /// 已经按审批请求叫过你，返回 true；还没来得及叫的，交给这条通知来叫
+    static func absorbsPermissionNotice(in session: inout ConversationSessionState) -> Bool {
+        let requested = session.pendingTools.values.filter(\.approvalRequested)
+        for call in requested where !call.alertFired { session.pendingTools[call.id]?.alertFired = true }
+        return requested.contains(where: \.alertFired)
+    }
+
     /// 结案已结束的工具调用，不影响同一回合仍在并发执行的其他工具
     static func resolvePendingTool(
         in session: inout ConversationSessionState,
-        toolCallId: String?
+        toolCallId: String?,
+        toolName: String? = nil
     ) {
         if let callId = toolCallId {
-            session.pendingTools.removeValue(forKey: callId)
+            if session.pendingTools.removeValue(forKey: callId) == nil, let toolName {
+                session.pendingTools.removeValue(forKey: "approval-\(toolName)")
+            }
         } else if let oldestKey = session.pendingTools.min(by: { $0.value.startedAt < $1.value.startedAt })?.key {
             session.pendingTools.removeValue(forKey: oldestKey)
         }
@@ -62,7 +94,7 @@ struct ApprovalTracker {
         sessions: inout [String: ConversationSessionState],
         config: AppConfig,
         now: Date,
-        makeBubble: (String, String, PetMood, String?, String?, AgentKind?, Date, Bool) -> BubbleMessage
+        makeBubble: (String, String, PetMood, String?, String?, AgentKind?, Date, Bool, TimeInterval?) -> BubbleMessage
     ) -> BubbleMessage? {
         var triggeredBubble: BubbleMessage?
 
@@ -80,9 +112,10 @@ struct ApprovalTracker {
                 guard call.approvalRequested || (session.agent?.announcesApproval != true && config.shouldTrackApproval(forToolName: call.name)) else {
                     continue
                 }
-                // WHY-NOT: 收到审批请求也不能马上提醒：Codex 开着自动审批时同样会发，要留时间给它自己通过
-                let threshold = call.approvalRequested
-                    ? config.fastToolApprovalTimeoutSeconds
+                // WHY-NOT: Codex 等收到审批请求也不能马上提醒：开着自动审批时同样会发，要留时间给它自己通过。Claude Code 是真要弹窗才发
+                let isPrompt = call.approvalRequested && (session.agent == .claudeCode || session.agent == .antigravity)
+                let threshold = isPrompt ? config.approvalPromptGraceSeconds
+                    : call.approvalRequested ? config.fastToolApprovalTimeoutSeconds
                     : config.approvalTimeout(forToolName: call.name)
                 guard now.timeIntervalSince(call.startedAt) >= threshold else {
                     continue
@@ -90,27 +123,32 @@ struct ApprovalTracker {
 
                 call.alertFired = true
                 session.pendingTools[callId] = call
-                session.mood = .apologizing
-                session.unreadAlerts += 1
+                session.mood = isPrompt ? max(session.mood, .thinking) : .apologizing
+                // 一次弹出好几个权限窗也只算一件事
+                if !session.alertIsApproval || session.unreadAlerts == 0 { session.unreadAlerts += 1 }
+                session.alertIsApproval = call.approvalRequested
                 session.lastUpdatedAt = now
-                let body = "「\(call.name)」已等待超过 \(Int(threshold)) 秒，请确认是否在等你点审批喵～"
+                let body = isPrompt ? promptText(for: call.name) : "「\(call.name)」已等待超过 \(Int(threshold)) 秒，请确认是否在等你点审批喵～"
                 session.statusMessage = body
                 updated = true
 
                 triggeredBubble = makeBubble(
-                    "可能在等审批",
+                    isPrompt ? "在等你" : "可能在等审批",
                     body,
-                    .apologizing,
+                    session.mood,
                     session.displayName,
                     session.sourceApp,
                     session.agent,
                     now,
-                    true
+                    true,
+                    call.approvalRequested ? config.longTaskAlertDisplaySeconds : nil
                 )
                 triggeredBubble?.conversationId = session.conversationId
                 session.alertBubbleID = triggeredBubble?.id
                 session.alertedAt = now
                 session.alertPhase = .needsYou
+                // 明说要审批的，被别的气泡盖住后还要再举起来
+                session.heldBubble = call.approvalRequested ? triggeredBubble : nil
             }
 
             if updated {
@@ -119,5 +157,13 @@ struct ApprovalTracker {
         }
 
         return triggeredBubble
+    }
+
+    private static func promptText(for toolName: String) -> String {
+        switch toolName {
+        case "AskUserQuestion", "ask_question": return "有问题要你选一下，选完它才能接着干喵～"
+        case "ExitPlanMode": return "计划写好了，等你点头喵～"
+        default: return "想用「\(toolName)」，等你点允许喵～"
+        }
     }
 }

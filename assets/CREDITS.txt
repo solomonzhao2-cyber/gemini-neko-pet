@@ -8,17 +8,17 @@
 一、角色模型与立绘（CC BY-NC-SA 4.0）
 ------------------------------------
 角色设计 / 原画：ZipZipPipe
-Gemini 娘的骨骼、权重与脸部：iswhater
+Gemini 的骨骼、权重与脸部：iswhater
   https://github.com/iswhater/gemini-neko-live2d
 身体网格：使用 Tripo AI 生成
 
-Gemini 娘改动说明：把 AI 生成的身体网格对齐到 iswhater 的模型，移植其骨骼、权重与脸部，
+Gemini 改动说明：把 AI 生成的身体网格对齐到 iswhater 的模型，移植其骨骼、权重与脸部，
 精简面数，转换为 VRM 1.0，并调整了头发、尾巴和裙摆的物理参数。
 2D 立绘由 AI 生成，形象参照上述角色设计。
-Claude 娘的 3D 模型：身体网格使用 Tripo AI 生成，形象参照 ZipZipPipe 的设计；
+Claude 的 3D 模型：身体网格使用 Tripo AI 生成，形象参照 ZipZipPipe 的设计；
   双手取自 pixiv 官方样例模型 VRM1_Constraint_Twist_Sample（(c) 2022 pixiv Inc.，
   VRM Public License 1.0，允许修改和再分发，https://vrm.dev/licenses/1.0/），并收细了手指。
-GPT 娘的 3D 模型改自「白龙娘 / Bailong 3D」经典版 v1.0.0，作者 nanf4679-NAV：
+GPT 的 3D 模型改自「白龙娘 / Bailong 3D」经典版 v1.0.0，作者 nanf4679-NAV：
   https://github.com/nanf4679-NAV/bailong-3d
   美术按 CC BY 4.0 授权（https://creativecommons.org/licenses/by/4.0/），角色原设 ZipZipPipe。
   改动：精简面数、调整配色与描边、加口型表情、重做骨骼和头发尾巴裙子的摆动，转换为 VRM 1.0。
@@ -116,50 +116,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+
+
+四、角色语音与提示音
 ------------------------------------
-[PixiJS]
-The MIT License
+角色预录语音（assets/voice/{gemini,claude,gpt}/*.mp3，共 30 条）：
+  使用开源模型 Qwen3-TTS（Qwen3-TTS-12Hz-1.7B-VoiceDesign 与 1.7B-Base，Apache License 2.0）
+  纯文字描述原创生成并锁定角色声线，未模仿任何真人或已有角色。
+  项目主页：https://github.com/QwenLM/Qwen3-TTS
+  许可协议：https://www.apache.org/licenses/LICENSE-2.0
 
-Copyright (c) 2013-2017 Mathew Groves, Chad Engler
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-------------------------------------
-[pixi-live2d-display]
-MIT License
-
-Copyright (c) 2020 Guan
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+共用提示音（assets/voice/cues/{done,error}.wav）：
+  由本项目通过数学波形公式直接合成，未使用第三方采样。

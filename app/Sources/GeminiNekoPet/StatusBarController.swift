@@ -12,12 +12,9 @@ final class StatusBarController: NSObject {
         let onOpenConversation: (ConversationSummary) -> Void
         let onSelectRecentAlert: (AlertHistoryItem) -> Void
         let onClearAlertHistory: () -> Void
-        let onPrimaryPomodoroAction: () -> Void
-        let onStopPomodoro: () -> Void
         let onToggleToy: (PetToyMode) -> Void
         let onToggleAerialSeat: (PetAerialSeatKind) -> Void
         let onToggleWindowSitting: () -> Void
-        let onOpenTodo: () -> Void
         let onOpenQuickChat: () -> Void
         let onToggleHidePet: () -> Void
         let onToggleMute: () -> Void
@@ -33,7 +30,7 @@ final class StatusBarController: NSObject {
 
     private let headpatItem = NSMenuItem(title: "摸摸猫娘头 ♥", action: nil, keyEquivalent: "")
     private let chatItem = NSMenuItem(title: "和猫娘聊一句…", action: nil, keyEquivalent: "")
-    private let summaryHeaderItem = NSMenuItem(title: "状态：待机中 · ✦ 30 币", action: nil, keyEquivalent: "")
+    private let summaryHeaderItem = NSMenuItem(title: "状态：待机中", action: nil, keyEquivalent: "")
     private let livingRoomMenuItem = NSMenuItem(title: "去客厅 🛋️", action: #selector(handleGoToPlace), keyEquivalent: "")
     private let bedroomMenuItem = NSMenuItem(title: "去卧室 🛏️", action: #selector(handleGoToPlace), keyEquivalent: "")
     private let desktopMenuItem = NSMenuItem(title: "回到桌面 ✨", action: #selector(handleGoToPlace), keyEquivalent: "")
@@ -43,18 +40,17 @@ final class StatusBarController: NSObject {
     private var conversationsCache: [ConversationSummary] = []
     private let recentAlertsRootItem = NSMenuItem(title: "最近提醒（暂无）", action: nil, keyEquivalent: "")
     private let recentAlertsSubmenu = NSMenu()
-    private let pomodoroItem = NSMenuItem(title: "开启 25 分钟番茄钟 🍅", action: #selector(handlePrimaryPomodoro), keyEquivalent: "")
-    private let stopPomodoroItem = NSMenuItem(title: "结束并重置番茄钟", action: #selector(handleStopPomodoro), keyEquivalent: "")
-    private let todoMenuItem = NSMenuItem(title: "今日待办…", action: #selector(handleOpenTodo), keyEquivalent: "")
     private let visibilityMenuItem = NSMenuItem(title: "隐藏桌宠", action: #selector(handleToggleHidePet), keyEquivalent: "")
     private let muteMenuItem = NSMenuItem(title: "一键静音（角标常亮）", action: #selector(handleToggleMute), keyEquivalent: "")
     private let lockMenuItem = NSMenuItem(title: "锁定位置穿透（按住 ⌥ 临时操作）", action: #selector(handleToggleInteractionLocked), keyEquivalent: "")
     private let liteMenuItem = NSMenuItem(title: "简洁模式（只管提醒，最省电）", action: #selector(handleToggleLiteMode), keyEquivalent: "")
-    private let playRootItem = NSMenuItem(title: "桌面玩具与幻化坐具", action: nil, keyEquivalent: "")
+    private let playRootItem = NSMenuItem(title: "玩具、月亮和秋千", action: nil, keyEquivalent: "")
     private let playSubmenu = NSMenu()
     private var activeToyMode: PetToyMode = .none
     private var isSittingOnWindow: Bool = false
     private var activeAerialSeat: PetAerialSeatKind = .none
+    /// 只有动画版和简洁模式能玩玩具、坐月亮
+    private var canPlay = false
     private var recentAlertsCache: [AlertHistoryItem] = []
     private var lastRenderedAlertIDs: [UUID]?
     private static let alertTimeFormatter: DateFormatter = {
@@ -84,9 +80,7 @@ final class StatusBarController: NSObject {
         isMuted: Bool,
         isInteractionLocked: Bool,
         isLiteMode: Bool,
-        hidesDesktopPlay: Bool,
-        pomodoroFocusMinutes: Int,
-        pendingTodoCount: Int,
+        canPlay: Bool,
         bossKeyEnabled: Bool,
         bossKeyShortcut: BossKeyShortcut,
         hotKeyStatus: HotKeyRegistrationStatus,
@@ -97,6 +91,7 @@ final class StatusBarController: NSObject {
         self.activeToyMode = activeToyMode
         self.isSittingOnWindow = isSittingOnWindow
         self.activeAerialSeat = activeAerialSeat
+        self.canPlay = canPlay
         let effectivelyHidden = isHiddenByUser || isHiddenByFullscreen
         configureButton(
             snapshot: snapshot,
@@ -110,24 +105,11 @@ final class StatusBarController: NSObject {
         let hiddenTag = effectivelyHidden ? " · 已隐藏" : ""
         let muteTag = isMuted ? " · 静音" : ""
         let lockTag = isInteractionLocked ? " · 锁定" : ""
-        summaryHeaderItem.title = "\(snapshot.mood.displayName)\(unread)\(hiddenTag)\(muteTag)\(lockTag) · ✦\(snapshot.care.stardustCoins)币 · \(renderStatus)"
+        summaryHeaderItem.title = "\(snapshot.mood.displayName)\(unread)\(hiddenTag)\(muteTag)\(lockTag) · \(renderStatus)"
         livingRoomMenuItem.state = (isCozyRoomActive && roomScene == .livingRoom) ? .on : .off
         bedroomMenuItem.state = (isCozyRoomActive && roomScene == .bedroom) ? .on : .off
         desktopMenuItem.state = isCozyRoomActive ? .off : .on
         ackMenuItem.isEnabled = snapshot.hasUnreadAlert || snapshot.bubble != nil
-
-        if let pomoBadge = snapshot.pomodoro.badgeText {
-            if snapshot.pomodoro.phase == .paused {
-                pomodoroItem.title = "继续番茄钟（\(pomoBadge)）"
-            } else {
-                pomodoroItem.title = "暂停番茄钟（\(pomoBadge)）"
-            }
-            stopPomodoroItem.isHidden = false
-        } else {
-            pomodoroItem.title = "开启 \(pomodoroFocusMinutes) 分钟专注番茄钟 🍅"
-            stopPomodoroItem.isHidden = true
-        }
-        todoMenuItem.title = pendingTodoCount > 0 ? "今日待办（\(pendingTodoCount) 项进行中）…" : "今日待办…"
 
         let baseVisibilityTitle: String
         if isHiddenByUser {
@@ -153,7 +135,7 @@ final class StatusBarController: NSObject {
         lockMenuItem.state = isInteractionLocked ? .on : .off
 
         liteMenuItem.state = isLiteMode ? .on : .off
-        playRootItem.isHidden = hidesDesktopPlay
+        playRootItem.isHidden = !canPlay && !isSittingOnWindow
 
         rebuildConversationsSubmenu(snapshot.conversations)
         rebuildRecentAlertsSubmenuIfNeeded(snapshot.recentAlerts)
@@ -186,7 +168,7 @@ final class StatusBarController: NSObject {
         if isMuted { tipParts.append("已静音") }
         if isLocked { tipParts.append("已锁定穿透") }
         if hotKeyStatus.isConflict { tipParts.append("老板键冲突") }
-        button.toolTip = tipParts.joined(separator: " · ") + "（右键她打开快捷互动环）"
+        button.toolTip = tipParts.joined(separator: " · ") + "（右键她打开快捷面板）"
     }
 
     private func configureMenu() {
@@ -217,22 +199,11 @@ final class StatusBarController: NSObject {
         recentAlertsRootItem.submenu = recentAlertsSubmenu
         menu.addItem(recentAlertsRootItem)
 
-        // 3. 番茄钟一键开关（计时中默认暂停/恢复防误点清零，另附显式结束项）
-        pomodoroItem.target = self
-        menu.addItem(pomodoroItem)
-
-        stopPomodoroItem.target = self
-        stopPomodoroItem.isHidden = true
-        menu.addItem(stopPomodoroItem)
-
-        // 4. 快捷玩具与空中幻化坐具子菜单
+        // 3. 玩具、月亮和秋千子菜单（只在 2D 模式出现）
         playRootItem.submenu = playSubmenu
         menu.addItem(playRootItem)
 
-        // 5. 今日待办与按需轻聊
-        todoMenuItem.target = self
-        menu.addItem(todoMenuItem)
-
+        // 4. 按需轻聊
         chatItem.action = #selector(handleOpenQuickChat)
         chatItem.target = self
         menu.addItem(chatItem)
@@ -308,7 +279,7 @@ final class StatusBarController: NSObject {
         recentAlertsSubmenu.removeAllItems()
 
         if alerts.isEmpty {
-            let emptyItem = NSMenuItem(title: "暂无历史提醒（完成/报错/审批/番茄会记在这里）", action: nil, keyEquivalent: "")
+            let emptyItem = NSMenuItem(title: "暂无历史提醒（完成/报错/审批/久坐会记在这里）", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
             recentAlertsSubmenu.addItem(emptyItem)
             return
@@ -351,54 +322,22 @@ final class StatusBarController: NSObject {
 
     private func rebuildQuickPlaySubmenu() {
         playSubmenu.removeAllItems()
-
-        let laser = NSMenuItem(
-            title: activeToyMode == .laserPointer ? "收起星光逗猫棒 ✦" : "召唤星光逗猫棒 ✦",
-            action: #selector(handleToyLaser),
-            keyEquivalent: ""
-        )
-        laser.target = self
-        laser.state = (activeToyMode == .laserPointer) ? .on : .off
-        playSubmenu.addItem(laser)
-
-        let yarn = NSMenuItem(
-            title: activeToyMode == .yarnBall ? "收起弹跳毛线球 🧶" : "抛出弹跳毛线球 🧶",
-            action: #selector(handleToyYarn),
-            keyEquivalent: ""
-        )
-        yarn.target = self
-        yarn.state = (activeToyMode == .yarnBall) ? .on : .off
-        playSubmenu.addItem(yarn)
-
-        let moon = NSMenuItem(
-            title: activeAerialSeat == .crescentMoon ? "收起悬浮弦月 🌙" : "幻化悬浮弦月坐下 🌙",
-            action: #selector(handleToggleAerialMoon),
-            keyEquivalent: ""
-        )
-        moon.target = self
-        moon.state = (activeAerialSeat == .crescentMoon) ? .on : .off
-        playSubmenu.addItem(moon)
-
-        let swing = NSMenuItem(
-            title: activeAerialSeat == .starSwing ? "收起星月秋千 ✨" : "幻化星月秋千坐下 ✨",
-            action: #selector(handleToggleAerialSwing),
-            keyEquivalent: ""
-        )
-        swing.target = self
-        swing.state = (activeAerialSeat == .starSwing) ? .on : .off
-        playSubmenu.addItem(swing)
-
-        if isSittingOnWindow {
-            playSubmenu.addItem(.separator())
-            let sit = NSMenuItem(
-                title: "从窗口顶边跳回桌面",
-                action: #selector(handleToggleWindowSitting),
-                keyEquivalent: ""
-            )
-            sit.target = self
-            sit.state = .on
-            playSubmenu.addItem(sit)
+        if canPlay {
+            addPlayItem(activeToyMode == .laserPointer ? "收起逗猫棒" : "逗猫棒", #selector(handleToyLaser), isOn: activeToyMode == .laserPointer)
+            addPlayItem(activeToyMode == .yarnBall ? "收起毛线球" : "毛线球", #selector(handleToyYarn), isOn: activeToyMode == .yarnBall)
+            addPlayItem(activeAerialSeat == .crescentMoon ? "从月亮上下来" : "坐月亮", #selector(handleToggleAerialMoon), isOn: activeAerialSeat == .crescentMoon)
+            addPlayItem(activeAerialSeat == .starSwing ? "从秋千上下来" : "荡秋千", #selector(handleToggleAerialSwing), isOn: activeAerialSeat == .starSwing)
         }
+        if isSittingOnWindow {
+            addPlayItem("从窗口顶边跳回桌面", #selector(handleToggleWindowSitting), isOn: true)
+        }
+    }
+
+    private func addPlayItem(_ title: String, _ action: Selector, isOn: Bool) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.state = isOn ? .on : .off
+        playSubmenu.addItem(item)
     }
 
     @objc private func handleHeadpat() { callbacks.onHeadpat() }
@@ -420,14 +359,11 @@ final class StatusBarController: NSObject {
         callbacks.onSelectRecentAlert(recentAlertsCache[idx])
     }
     @objc private func handleClearAlertHistory() { callbacks.onClearAlertHistory() }
-    @objc private func handlePrimaryPomodoro() { callbacks.onPrimaryPomodoroAction() }
-    @objc private func handleStopPomodoro() { callbacks.onStopPomodoro() }
     @objc private func handleToyLaser() { callbacks.onToggleToy(.laserPointer) }
     @objc private func handleToyYarn() { callbacks.onToggleToy(.yarnBall) }
     @objc private func handleToggleAerialMoon() { callbacks.onToggleAerialSeat(.crescentMoon) }
     @objc private func handleToggleAerialSwing() { callbacks.onToggleAerialSeat(.starSwing) }
     @objc private func handleToggleWindowSitting() { callbacks.onToggleWindowSitting() }
-    @objc private func handleOpenTodo() { callbacks.onOpenTodo() }
     @objc private func handleOpenQuickChat() { callbacks.onOpenQuickChat() }
     @objc private func handleToggleHidePet() { callbacks.onToggleHidePet() }
     @objc private func handleToggleMute() { callbacks.onToggleMute() }

@@ -142,7 +142,7 @@ struct QuickChatCoreTests {
         history.append(QuickChatMessage(role: .assistant, content: "抱抱", emotion: .worried))
         let wire = history.buildWireMessages(systemPrompt: "sys")
         #expect(wire.last?.content == "[情绪:担心]抱抱")
-        let prompt = QuickChatPromptBuilder.buildSystemPrompt(petTitle: "", localContext: nil)
+        let prompt = QuickChatPromptBuilder.buildSystemPrompt(localContext: nil)
         for e in QuickChatEmotion.allCases { #expect(prompt.contains(e.label)) }
     }
 
@@ -199,9 +199,9 @@ struct QuickChatCoreTests {
         let perm = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)[.posixPermissions] as? Int
         #expect(perm == 0o600)
 
-        let on = QuickChatPromptBuilder.buildSystemPrompt(petTitle: "", localContext: nil, memory: m)
+        let on = QuickChatPromptBuilder.buildSystemPrompt(localContext: nil, memory: m)
         #expect(on.contains("1. 用户叫小明"))
-        let off = QuickChatPromptBuilder.buildSystemPrompt(petTitle: "", localContext: nil)
+        let off = QuickChatPromptBuilder.buildSystemPrompt(localContext: nil)
         #expect(!off.contains("记住"))
         #expect(!off.contains("小明"))
     }
@@ -248,7 +248,7 @@ struct QuickChatCoreTests {
         #expect(ctx.latestProject == "gemini-neko-pet")
         #expect(ctx.latestToolName == "run_command")
 
-        let prompt = QuickChatPromptBuilder.buildSystemPrompt(petTitle: "星光小猫", localContext: ctx)
+        let prompt = QuickChatPromptBuilder.buildSystemPrompt(localContext: ctx)
         #expect(prompt.contains("gemini-neko-pet"))
         #expect(prompt.contains("run_command"))
     }

@@ -136,6 +136,9 @@ EVENT_SPECS = [
     ("StopFailure", None),
     ("Notification", NOTIFY_MATCHER),
 ]
+# 权限窗一弹出就发；Notification 要等 6 秒，在终端里打着字还会一直往后推
+if tool == "claude":
+    EVENT_SPECS.append(("PermissionRequest", "*"))
 # Codex 没有失败类和通知类事件；等审批、被打断各有专门事件。
 # 不接 SubagentStop：主对话收尾后子智能体才结束时，会把「完成了」又变回「干活中」
 if tool == "codex":

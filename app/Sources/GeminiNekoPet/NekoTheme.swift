@@ -79,24 +79,6 @@ enum NekoTheme {
             : Color(red: 0.43, green: 0.27, blue: 0.86).opacity(0.42)
     }
 
-    static func starlightGold(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.99, green: 0.90, blue: 0.54)
-            : Color(red: 0.71, green: 0.40, blue: 0.04)
-    }
-
-    static func goldChipFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.98, green: 0.75, blue: 0.14).opacity(0.16)
-            : Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.14)
-    }
-
-    static func goldChipBorder(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.99, green: 0.90, blue: 0.54).opacity(0.28)
-            : Color(red: 0.78, green: 0.46, blue: 0.04).opacity(0.32)
-    }
-
     static func cardFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.055)
@@ -167,18 +149,7 @@ enum NekoTheme {
         }
     }
 
-    /// 真实亲密度当前等级内进度（0.0...1.0，每 50 点升 1 级，与 CareState.intimacyLevel 一致）
-    static func intimacyLevelProgress(for care: CareState) -> Double {
-        let withinLevel = care.intimacy % 50
-        return max(0.04, min(1.0, Double(withinLevel) / 50.0))
-    }
-
-    static func intimacyProgressText(for care: CareState) -> String {
-        let withinLevel = care.intimacy % 50
-        return "亲密度 \(withinLevel) / 50 · 纯正向零惩罚"
-    }
-
-    // MARK: - 按 (renderMode, effectiveStage) 静态视觉校准表（零运行时跨进程开销）
+    // MARK: - 按 renderMode 静态视觉校准表（保留 3D 透明桌面与简洁/动画版两套独立偏移）
 
     /// 未读角标偏移校准（相对窗口中心）
     /// 小房间里角标固定在右上角
@@ -188,40 +159,26 @@ enum NekoTheme {
 
     static func unreadBadgeOffset(
         renderMode: RenderMode,
-        stage: PetGrowthStage,
         width: CGFloat,
         height: CGFloat
     ) -> CGPoint {
-        switch (renderMode, stage) {
-        case (.vrm, .kitten):
-            return CGPoint(x: width * 0.27, y: -height * 0.30)
-        case (.vrm, .maiden):
+        switch renderMode {
+        case .vrm:
             return CGPoint(x: width * 0.28, y: -height * 0.34)
-        case (.vrm, .mature):
-            return CGPoint(x: width * 0.26, y: -height * 0.38)
-        case (.sprite, .kitten), (.lite, _):
+        case .sprite, .lite:
             return CGPoint(x: width * 0.28, y: -height * 0.31)
-        case (.sprite, .maiden):
-            return CGPoint(x: width * 0.29, y: -height * 0.34)
-        case (.sprite, .mature):
-            return CGPoint(x: width * 0.27, y: -height * 0.37)
         }
     }
 
     /// 底部状态胶囊垂直偏移校准
     static func statusPillOffsetY(
         renderMode: RenderMode,
-        stage: PetGrowthStage,
         height: CGFloat
     ) -> CGFloat {
-        switch (renderMode, stage) {
-        case (.vrm, .mature):
-            return height * 0.455
-        case (.vrm, .kitten):
-            return height * 0.432
-        case (.lite, _):
+        switch renderMode {
+        case .lite:
             return height * 0.5 - 14.0
-        default:
+        case .vrm, .sprite:
             return height * 0.445
         }
     }

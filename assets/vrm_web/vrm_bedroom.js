@@ -202,7 +202,7 @@ export function buildBedroomDecorGroup(deps) {
       shadow: 'none'
     },
     gold: { mat: toon({ color: 0xf7d58e, emissive: 0x5a3f12, emissiveIntensity: 0.35 }), shadow: 'receiverOnly' },
-    mirror: { mat: new THREE.MeshStandardMaterial({ color: 0xe8f2ff, roughness: 0.14, metalness: 0.22, emissive: 0xdbe9ff, emissiveIntensity: 0.22 }), shadow: 'none' },
+    mirror: { mat: new THREE.MeshToonMaterial({ color: 0xe8f2ff, emissive: 0xdbe9ff, emissiveIntensity: 0.28, gradientMap: softArchToonGrad }), shadow: 'none' },
     art: { mat: toon({ map: createArtAtlasTexture() || animeFabricTex, gradientMap: softArchToonGrad }), shadow: 'receiverOnly' },
     glowA: { mat: glowA, shadow: 'none' },
     glowB: { mat: glowB, shadow: 'none' }
@@ -264,31 +264,29 @@ export function buildBedroomDecorGroup(deps) {
   // 3. 床里侧床头柜 + 月球夜灯（发光体不投影，防墙面黑影）
   const standPos = [-2.26, 0, BED_POSE.headZ - BED.halfW - 0.30];
   b.at(standPos, [0, 0.95, 0], 1, () => addNightStand(b, slab));
-  const nightLampOrbMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffca72, emissiveIntensity: 0.92, roughness: 0.35 });
+  const nightLampOrbMat = new THREE.MeshToonMaterial({ color: 0xfff4d6, emissive: 0xffca72, emissiveIntensity: 0.92, gradientMap: animeFurnitureToonGrad });
   const orb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 20, 16), nightLampOrbMat);
   orb.position.set(standPos[0] - 0.02, 0.61, standPos[2] - 0.01);
   orb.userData.shadowRole = 'none';
   orb.userData.interactTarget = 'lamp';
   group.add(orb);
-  const nightLampLight = new THREE.PointLight(0xffcf84, 0.85, 3.0, 1.5);
-  nightLampLight.position.set(standPos[0] + 0.05, 0.74, standPos[2] + 0.12);
-  group.add(nightLampLight);
+  const nightLampPos = [standPos[0] + 0.05, 0.74, standPos[2] + 0.12];
 
   // 4. 赛博电竞桌与电竞椅
   const deskGroup = new THREE.Group();
   deskGroup.position.set(DESK_CENTER.x, 0, DESK_CENTER.z);
   deskGroup.rotation.y = DESK_YAW;
   group.add(deskGroup);
-  const vlShadeMat = new THREE.MeshStandardMaterial({ color: 0xf3ebff, emissive: 0xff9be0, emissiveIntensity: 0.85, roughness: 0.4 });
+  const vlShadeMat = new THREE.MeshToonMaterial({ color: 0xf3ebff, emissive: 0xff9be0, emissiveIntensity: 0.85, gradientMap: animeFurnitureToonGrad });
   let gaming = null;
   b.at([DESK_CENTER.x, 0, DESK_CENTER.z], [0, DESK_YAW, 0], 1, () => {
     gaming = addGamingDesk(b, { topY: DESK_TOP_Y, parent: deskGroup, materials, lightBarMat: vlShadeMat });
   });
   b.at([DESK_SEAT.x, 0, DESK_SEAT.z], [0, DESK_YAW, 0], 1, () => addGamingChair(b));
   deskGroup.add(createContactDecal(0.68, 0.38, 0.25));
-  const deskLampLight = new THREE.PointLight(0xd8a0ff, 0.78, 2.6, 1.5); // 屏幕映在她脸上的紫光
-  deskLampLight.position.set(-0.05, DESK_TOP_Y + 0.40, -0.04);
-  deskGroup.add(deskLampLight);
+  const deskLampAnchor = new THREE.Object3D();
+  deskLampAnchor.position.set(-0.05, DESK_TOP_Y + 0.40, -0.04);
+  deskGroup.add(deskLampAnchor);
 
   // 5. 衣柜、玩偶角、墙面与窗边
   b.at([3.52, 0, backZ + 0.28], null, 1, () => addWardrobe(b, slab));
@@ -309,5 +307,5 @@ export function buildBedroomDecorGroup(deps) {
     gaming.update(simTime, dtSec, glowLevel);
   }
 
-  return { group, nightLampLight, deskLampLight, nightLampOrbMat, vlShadeMat, updateGlow, gamingKeyboard: gaming.keyboard, sleep };
+  return { group, nightLampPos, deskLampAnchor, nightLampOrbMat, vlShadeMat, updateGlow, gamingKeyboard: gaming.keyboard, sleep };
 }

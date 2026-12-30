@@ -90,54 +90,35 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// 没有未读时，隔多久读一次来源软件里的对话标题
     public var conversationTitleRefreshSeconds: TimeInterval
     /// Claude Code 挂着后台命令停下时，等多久没动静才提醒
-    public var backgroundWaitAlertSeconds: TimeInterval
+    public var backgroundWaitLimitSeconds: TimeInterval
+    /// Claude Code 弹出权限窗后等多久叫你（秒）：留一点点时间给自动放行的
+    public var approvalPromptGraceSeconds: TimeInterval
     /// 摸头互动冷却时长（秒）
     public var headpatCooldownSeconds: TimeInterval
     /// 播放提示音/语音前拼接的静音头时长（毫秒），防止蓝牙设备唤醒吞音
     public var bluetoothLeadSilenceMs: Int
     /// 三档声音模式（默认全开）
     public var soundMode: SoundMode
-    /// 是否开启猫娘语音播报（关闭时直接降级到第 4 级仅提示音）
+    /// 是否开启角色语音（默认关闭；关着时只响提示音、点桌宠不出声）
     public var voiceEnabled: Bool
-    /// 第 2 级 edge-tts 合成硬超时（秒）
+    /// 保留旧字段兼容历史 config.json 解码（现已改为纯本地预录角色语音，不再联网合成）
     public var edgeTTSTimeoutSeconds: TimeInterval
-    /// 提示音音量（0.0 ~ 1.0）
+    /// 提示音与语音音量（0.0 ~ 1.0）
     public var soundVolume: Float
-    /// 任务完成默认系统提示音路径
+    /// 自定义任务完成提示音路径（留空或旧默认 Glass.aiff 时使用内置共用提示音）
     public var completionSoundPath: String
-    /// 异常/提醒默认系统提示音路径
+    /// 自定义异常/提醒提示音路径（留空或旧默认 Pop.aiff 时使用内置共用提示音）
     public var alertSoundPath: String
-    /// 摸头轻柔提示音路径
+    /// 自定义摸头提示音路径（留空或旧默认 Tink.aiff 时摸头不响提示音）
     public var headpatSoundPath: String
     /// 形象渲染模式（默认 sprite：2D 精灵动画超省内存；支持 vrm 3D 模型）
     public var renderMode: RenderMode
-    /// 当前选中的本地 Live2D 模型相对路径（nil 表示自动选用首个可运行模型）
-    public var selectedLive2DModel: String?
     /// 当前选中的本地 3D VRM 模型相对路径（nil 表示自动选用首个 .vrm 模型）
     public var selectedVRMModel: String?
-    /// 3D VRM Q 版头骨缩放验证开关（将 head 骨骼等比放大测试 Q 版比例与 SpringBone 表现）
-    public var vrmChibiHeadScaleEnabled: Bool
-    /// 3D VRM 程序化 Gemini 四角星发饰挂件预览开关
     /// 3D VRM 渲染质量与功耗档位（默认 balanced 降显存降功耗）
     public var vrmQualityMode: VRMQualityMode
     /// 3D VRM 影棚配置（自由旋转灯、镜头打光预设与 360° 视角）
     public var vrmStudio: VRMStudioConfig
-    /// 成长形态选择策略（默认 auto 随成长值自动从 Q 版→元气→星辰 进化，也支持手动锁定任意阶段）
-    public var growthSelection: PetGrowthSelection
-    /// 累计成长经验值（持久化保存）
-    public var growthXP: Int
-    /// 进化为 Lv.2 少女所需经验阈值
-    public var maidenGrowthXPThreshold: Int
-    /// 进化为 Lv.3 星辰所需经验阈值
-    public var matureGrowthXPThreshold: Int
-    /// 每次任务完成奖励经验值
-    public var xpPerTaskCompletion: Int
-    /// 每次摸头/点戳互动奖励经验值
-    public var xpPerHeadpat: Int
-    /// 每次陪伴计时周期奖励经验值
-    public var xpPerCompanionTick: Int
-    /// 陪伴计时周期（秒，默认 5 分钟）
-    public var companionTickSeconds: TimeInterval
     /// 桌宠主窗体宽度（pt）
     public var petWindowWidth: Double
     /// 桌宠主窗体高度（pt）
@@ -156,20 +137,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var sedentaryReminderEnabled: Bool
     /// 久坐提醒周期（秒，默认 45 分钟）
     public var sedentaryReminderIntervalSeconds: TimeInterval
-    /// SessionStart 动态猫娘人设注入开关（默认关闭；绝不污染代码/注释/commit）
-    public var personaInjectionEnabled: Bool
     /// 长期静默会话自动清理阈值（秒）
     public var sessionStaleSeconds: TimeInterval
     /// 活跃窗口顶边坐姿吸附开关（默认开启）
     public var windowSittingEnabled: Bool
     /// 拖拽贴屏边缘半身探头开关（默认开启）
     public var edgePeekingEnabled: Bool
-    /// 可选 BongoCat 同步敲键开关（默认关闭；仅采匿名节拍脉冲，绝不读取字符）
-    public var bongoCatTypingEnabled: Bool
-    /// 番茄钟专注时长（分钟，默认 25）
-    public var pomodoroFocusMinutes: Int
-    /// 番茄钟短休时长（分钟，默认 5）
-    public var pomodoroBreakMinutes: Int
     /// 按需快捷轻聊功能开关（默认关闭，零后台开销）
     public var quickChatEnabled: Bool
     /// 按需轻聊 OpenAI 兼容端点 Base URL（默认指向本机 Ollama）
@@ -239,30 +212,21 @@ public struct AppConfig: Codable, Sendable, Equatable {
         awaySeconds: TimeInterval = 180.0,
         seenAlertMinimumSeconds: TimeInterval = 4.0,
         conversationTitleRefreshSeconds: TimeInterval = 10.0,
-        backgroundWaitAlertSeconds: TimeInterval = 180.0,
+        backgroundWaitLimitSeconds: TimeInterval = 1800.0,
+        approvalPromptGraceSeconds: TimeInterval = 1.5,
         headpatCooldownSeconds: TimeInterval = 1.0,
         bluetoothLeadSilenceMs: Int = 250,
         soundMode: SoundMode = .all,
         voiceEnabled: Bool = false,
         edgeTTSTimeoutSeconds: TimeInterval = 3.0,
         soundVolume: Float = 0.85,
-        completionSoundPath: String = "/System/Library/Sounds/Glass.aiff",
-        alertSoundPath: String = "/System/Library/Sounds/Pop.aiff",
-        headpatSoundPath: String = "/System/Library/Sounds/Tink.aiff",
+        completionSoundPath: String = "",
+        alertSoundPath: String = "",
+        headpatSoundPath: String = "",
         renderMode: RenderMode = .sprite,
-        selectedLive2DModel: String? = nil,
         selectedVRMModel: String? = nil,
-        vrmChibiHeadScaleEnabled: Bool = false,
         vrmQualityMode: VRMQualityMode = .balanced,
         vrmStudio: VRMStudioConfig = .default,
-        growthSelection: PetGrowthSelection = .auto,
-        growthXP: Int = 0,
-        maidenGrowthXPThreshold: Int = 100,
-        matureGrowthXPThreshold: Int = 300,
-        xpPerTaskCompletion: Int = 25,
-        xpPerHeadpat: Int = 5,
-        xpPerCompanionTick: Int = 5,
-        companionTickSeconds: TimeInterval = 300.0,
         petWindowWidth: Double = 260,
         petWindowHeight: Double = 300,
         petHitRadius: Double = 92,
@@ -272,13 +236,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         wanderSpeedPointsPerSecond: Double = 36.0,
         sedentaryReminderEnabled: Bool = true,
         sedentaryReminderIntervalSeconds: TimeInterval = 2700.0,
-        personaInjectionEnabled: Bool = false,
         sessionStaleSeconds: TimeInterval = 1800,
         windowSittingEnabled: Bool = true,
         edgePeekingEnabled: Bool = true,
-        bongoCatTypingEnabled: Bool = false,
-        pomodoroFocusMinutes: Int = 25,
-        pomodoroBreakMinutes: Int = 5,
         quickChatEnabled: Bool = false,
         quickChatBaseURL: String = "http://localhost:11434/v1",
         quickChatModel: String = "qwen2.5:7b",
@@ -318,7 +278,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.awaySeconds = awaySeconds
         self.seenAlertMinimumSeconds = seenAlertMinimumSeconds
         self.conversationTitleRefreshSeconds = conversationTitleRefreshSeconds
-        self.backgroundWaitAlertSeconds = backgroundWaitAlertSeconds
+        self.backgroundWaitLimitSeconds = backgroundWaitLimitSeconds
+        self.approvalPromptGraceSeconds = approvalPromptGraceSeconds
         self.headpatCooldownSeconds = headpatCooldownSeconds
         self.bluetoothLeadSilenceMs = bluetoothLeadSilenceMs
         self.soundMode = soundMode
@@ -329,19 +290,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.alertSoundPath = alertSoundPath
         self.headpatSoundPath = headpatSoundPath
         self.renderMode = renderMode
-        self.selectedLive2DModel = selectedLive2DModel
         self.selectedVRMModel = selectedVRMModel
-        self.vrmChibiHeadScaleEnabled = vrmChibiHeadScaleEnabled
         self.vrmQualityMode = vrmQualityMode
         self.vrmStudio = vrmStudio
-        self.growthSelection = growthSelection
-        self.growthXP = max(0, growthXP)
-        self.maidenGrowthXPThreshold = max(1, maidenGrowthXPThreshold)
-        self.matureGrowthXPThreshold = max(self.maidenGrowthXPThreshold + 1, matureGrowthXPThreshold)
-        self.xpPerTaskCompletion = max(0, xpPerTaskCompletion)
-        self.xpPerHeadpat = max(0, xpPerHeadpat)
-        self.xpPerCompanionTick = max(0, xpPerCompanionTick)
-        self.companionTickSeconds = max(30.0, companionTickSeconds)
         self.petWindowWidth = petWindowWidth
         self.petWindowHeight = petWindowHeight
         self.petHitRadius = petHitRadius
@@ -351,13 +302,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.wanderSpeedPointsPerSecond = wanderSpeedPointsPerSecond
         self.sedentaryReminderEnabled = sedentaryReminderEnabled
         self.sedentaryReminderIntervalSeconds = sedentaryReminderIntervalSeconds
-        self.personaInjectionEnabled = personaInjectionEnabled
         self.sessionStaleSeconds = sessionStaleSeconds
         self.windowSittingEnabled = windowSittingEnabled
         self.edgePeekingEnabled = edgePeekingEnabled
-        self.bongoCatTypingEnabled = bongoCatTypingEnabled
-        self.pomodoroFocusMinutes = max(1, min(120, pomodoroFocusMinutes))
-        self.pomodoroBreakMinutes = max(1, min(60, pomodoroBreakMinutes))
         self.quickChatEnabled = quickChatEnabled
         let trimmedBase = quickChatBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.quickChatBaseURL = trimmedBase.isEmpty ? "http://localhost:11434/v1" : trimmedBase
@@ -425,7 +372,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.awaySeconds = (try? c.decodeIfPresent(TimeInterval.self, forKey: .awaySeconds)) ?? d.awaySeconds
         self.seenAlertMinimumSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .seenAlertMinimumSeconds) ?? d.seenAlertMinimumSeconds
         self.conversationTitleRefreshSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .conversationTitleRefreshSeconds) ?? d.conversationTitleRefreshSeconds
-        self.backgroundWaitAlertSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .backgroundWaitAlertSeconds) ?? d.backgroundWaitAlertSeconds
+        self.backgroundWaitLimitSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .backgroundWaitLimitSeconds) ?? d.backgroundWaitLimitSeconds
+        self.approvalPromptGraceSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .approvalPromptGraceSeconds) ?? d.approvalPromptGraceSeconds
         self.headpatCooldownSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .headpatCooldownSeconds) ?? d.headpatCooldownSeconds
         self.bluetoothLeadSilenceMs = try c.decodeIfPresent(Int.self, forKey: .bluetoothLeadSilenceMs) ?? d.bluetoothLeadSilenceMs
         // WHY-NOT: 所有枚举字段必须用 try? decodeIfPresent 逐字段容错，
@@ -438,21 +386,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.alertSoundPath = try c.decodeIfPresent(String.self, forKey: .alertSoundPath) ?? d.alertSoundPath
         self.headpatSoundPath = try c.decodeIfPresent(String.self, forKey: .headpatSoundPath) ?? d.headpatSoundPath
         self.renderMode = (try? c.decodeIfPresent(RenderMode.self, forKey: .renderMode)) ?? d.renderMode
-        self.selectedLive2DModel = try c.decodeIfPresent(String.self, forKey: .selectedLive2DModel)
         self.selectedVRMModel = try c.decodeIfPresent(String.self, forKey: .selectedVRMModel)
-        self.vrmChibiHeadScaleEnabled = try c.decodeIfPresent(Bool.self, forKey: .vrmChibiHeadScaleEnabled) ?? d.vrmChibiHeadScaleEnabled
         self.vrmQualityMode = (try? c.decodeIfPresent(VRMQualityMode.self, forKey: .vrmQualityMode)) ?? d.vrmQualityMode
         self.vrmStudio = (try? c.decodeIfPresent(VRMStudioConfig.self, forKey: .vrmStudio)) ?? d.vrmStudio
-        self.growthSelection = (try? c.decodeIfPresent(PetGrowthSelection.self, forKey: .growthSelection)) ?? d.growthSelection
-        self.growthXP = max(0, try c.decodeIfPresent(Int.self, forKey: .growthXP) ?? d.growthXP)
-        let decodedMaiden = max(1, try c.decodeIfPresent(Int.self, forKey: .maidenGrowthXPThreshold) ?? d.maidenGrowthXPThreshold)
-        let decodedMature = max(decodedMaiden + 1, try c.decodeIfPresent(Int.self, forKey: .matureGrowthXPThreshold) ?? d.matureGrowthXPThreshold)
-        self.maidenGrowthXPThreshold = decodedMaiden
-        self.matureGrowthXPThreshold = decodedMature
-        self.xpPerTaskCompletion = max(0, try c.decodeIfPresent(Int.self, forKey: .xpPerTaskCompletion) ?? d.xpPerTaskCompletion)
-        self.xpPerHeadpat = max(0, try c.decodeIfPresent(Int.self, forKey: .xpPerHeadpat) ?? d.xpPerHeadpat)
-        self.xpPerCompanionTick = max(0, try c.decodeIfPresent(Int.self, forKey: .xpPerCompanionTick) ?? d.xpPerCompanionTick)
-        self.companionTickSeconds = max(30.0, try c.decodeIfPresent(TimeInterval.self, forKey: .companionTickSeconds) ?? d.companionTickSeconds)
         // 老版本保存的 176×192 紧凑画布自动平滑升级至 260×300 防裁边画布
         let decodedW = try c.decodeIfPresent(Double.self, forKey: .petWindowWidth) ?? d.petWindowWidth
         let decodedH = try c.decodeIfPresent(Double.self, forKey: .petWindowHeight) ?? d.petWindowHeight
@@ -465,15 +401,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.wanderSpeedPointsPerSecond = try c.decodeIfPresent(Double.self, forKey: .wanderSpeedPointsPerSecond) ?? d.wanderSpeedPointsPerSecond
         self.sedentaryReminderEnabled = try c.decodeIfPresent(Bool.self, forKey: .sedentaryReminderEnabled) ?? d.sedentaryReminderEnabled
         self.sedentaryReminderIntervalSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .sedentaryReminderIntervalSeconds) ?? d.sedentaryReminderIntervalSeconds
-        self.personaInjectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .personaInjectionEnabled) ?? d.personaInjectionEnabled
         self.sessionStaleSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .sessionStaleSeconds) ?? d.sessionStaleSeconds
         self.windowSittingEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .windowSittingEnabled)) ?? d.windowSittingEnabled
         self.edgePeekingEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .edgePeekingEnabled)) ?? d.edgePeekingEnabled
-        self.bongoCatTypingEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .bongoCatTypingEnabled)) ?? d.bongoCatTypingEnabled
-        let decodedFocus = (try? c.decodeIfPresent(Int.self, forKey: .pomodoroFocusMinutes)) ?? d.pomodoroFocusMinutes
-        let decodedBreak = (try? c.decodeIfPresent(Int.self, forKey: .pomodoroBreakMinutes)) ?? d.pomodoroBreakMinutes
-        self.pomodoroFocusMinutes = max(1, min(120, decodedFocus))
-        self.pomodoroBreakMinutes = max(1, min(60, decodedBreak))
         self.quickChatEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .quickChatEnabled)) ?? d.quickChatEnabled
         let decodedBase = ((try? c.decodeIfPresent(String.self, forKey: .quickChatBaseURL)) ?? d.quickChatBaseURL).trimmingCharacters(in: .whitespacesAndNewlines)
         self.quickChatBaseURL = decodedBase.isEmpty ? d.quickChatBaseURL : decodedBase
@@ -504,6 +434,31 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.roomWindowSizePreset = (try? c.decodeIfPresent(RoomWindowSizePreset.self, forKey: .roomWindowSizePreset)) ?? d.roomWindowSizePreset
         self.roomReadingDodgeEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .roomReadingDodgeEnabled)) ?? d.roomReadingDodgeEnabled
         self.roomScene = (try? c.decodeIfPresent(RoomSceneKind.self, forKey: .roomScene)) ?? d.roomScene
+    }
+
+    /// 旧版本默认写入的系统提示音路径：旧存档读到这些路径时当作没改过，自动切到内置新提示音
+    public static let legacyDefaultCompletionSoundPath = "/System/Library/Sounds/Glass.aiff"
+    public static let legacyDefaultAlertSoundPath = "/System/Library/Sounds/Pop.aiff"
+    public static let legacyDefaultHeadpatSoundPath = "/System/Library/Sounds/Tink.aiff"
+
+    /// 返回用户明确自定义过的提示音路径；留空或仍是历史系统默认路径时返回 nil（走内置共用提示音）
+    public func customSoundPath(for cue: SoundCue) -> String? {
+        let raw: String
+        let legacy: String
+        switch cue {
+        case .completion:
+            raw = completionSoundPath
+            legacy = Self.legacyDefaultCompletionSoundPath
+        case .attention, .apology:
+            raw = alertSoundPath
+            legacy = Self.legacyDefaultAlertSoundPath
+        case .headpat:
+            raw = headpatSoundPath
+            legacy = Self.legacyDefaultHeadpatSoundPath
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != legacy else { return nil }
+        return trimmed
     }
 
     public func shouldPlaySound(for cue: SoundCue) -> Bool {
@@ -540,21 +495,20 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public static let `default` = AppConfig()
 }
 
-/// 本地配置持久化存储（同步维护 Hook 读取的 persona_enabled 与 offline_fallback_enabled 极简开关文件）
+/// 本地配置持久化存储（同步维护 Hook 读取的 offline_fallback_enabled 开关文件，并清理已下线的旧 persona_enabled）
 public struct AppConfigStore: Sendable {
     public let fileURL: URL
-    public let personaFlagURL: URL
     public let offlineFallbackFlagURL: URL
+    private let legacyPersonaFlagURL: URL
 
     public init(
         fileURL: URL = AppConfigStore.defaultURL,
-        personaFlagURL: URL? = nil,
         offlineFallbackFlagURL: URL? = nil
     ) {
         self.fileURL = fileURL
         let dir = fileURL.deletingLastPathComponent()
-        self.personaFlagURL = personaFlagURL ?? dir.appendingPathComponent("persona_enabled")
         self.offlineFallbackFlagURL = offlineFallbackFlagURL ?? dir.appendingPathComponent("offline_fallback_enabled")
+        self.legacyPersonaFlagURL = dir.appendingPathComponent("persona_enabled")
     }
 
     public static var defaultURL: URL {
@@ -563,6 +517,7 @@ public struct AppConfigStore: Sendable {
     }
 
     public func load() -> AppConfig {
+        cleanupLegacyPersonaFlag()
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return .default
         }
@@ -629,14 +584,18 @@ public struct AppConfigStore: Sendable {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(config)
             try data.write(to: fileURL, options: .atomic)
-            // 同步写入极简开关文件（1/0），供零依赖 Hook 毫秒级读取
-            let flag = config.personaInjectionEnabled ? "1\n" : "0\n"
-            try Data(flag.utf8).write(to: personaFlagURL, options: .atomic)
+            cleanupLegacyPersonaFlag()
             let offlineActive = config.offlineFallbackSoundEnabled && config.soundMode != .muted
             let offlineFlag = offlineActive ? "1\n" : "0\n"
             try Data(offlineFlag.utf8).write(to: offlineFallbackFlagURL, options: .atomic)
         } catch {
             fputs("[AppConfigStore] 保存本地配置失败: \(error.localizedDescription)\n", stderr)
+        }
+    }
+
+    private func cleanupLegacyPersonaFlag() {
+        if FileManager.default.fileExists(atPath: legacyPersonaFlagURL.path) {
+            try? FileManager.default.removeItem(at: legacyPersonaFlagURL)
         }
     }
 }

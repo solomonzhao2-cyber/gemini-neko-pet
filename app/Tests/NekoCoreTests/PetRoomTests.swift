@@ -94,14 +94,14 @@ struct PetRoomTests {
         let initialSeq = director.seq
 
         // 1) AI 进入编码工作态 -> 立刻赴主播机位书桌
-        let movedToDesk = director.syncWorkSignal(isActivelyWorking: true, workMood: .coding, isPomodoroFocusing: false, now: t0.addingTimeInterval(1))
+        let movedToDesk = director.syncWorkSignal(isActivelyWorking: true, workMood: .coding, now: t0.addingTimeInterval(1))
         #expect(movedToDesk == true)
         #expect(director.currentAnchor == .desk)
         #expect(director.currentActivity == .deskCoding)
         #expect(director.seq > initialSeq)
 
         // 2) 短暂离开工作态（1.0s < 2.5s 迟滞窗口）绝不抖动离座
-        _ = director.syncWorkSignal(isActivelyWorking: false, workMood: .idle, isPomodoroFocusing: false, now: t0.addingTimeInterval(2.0))
+        _ = director.syncWorkSignal(isActivelyWorking: false, workMood: .idle, now: t0.addingTimeInterval(2.0))
         _ = director.step(dt: 1.0, autonomyEnabled: true, now: t0.addingTimeInterval(3.0), randomRoll: 0.2)
         #expect(director.currentAnchor == .desk)
         #expect(director.currentActivity == .deskCoding)
@@ -152,11 +152,13 @@ struct PetRoomTests {
         {
           "configVersion": 2,
           "growthXP": 555,
+          "petScale": 1.18,
           "renderMode": "vrm"
         }
         """
         let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(oldJSON.utf8))
-        #expect(decoded.growthXP == 555)
+        #expect(abs(decoded.petScale - 1.18) < 0.001)
+        #expect(decoded.renderMode == .vrm)
         #expect(decoded.displayMode == .cozyRoom)
         #expect(decoded.roomWeatherMode == .auto)
         #expect(decoded.roomCameraPreset == .smartFollow)
@@ -322,38 +324,28 @@ struct PetRoomTests {
         ) == .left)
     }
 
-    @Test("卧室新用户直接能进、客厅↔卧室切换及未解锁回退保护")
-    func testBedroomUnlockAndSceneSwitching() throws {
-        // 1. 测试版不设门槛：好感度为 0 的新用户也能进；门槛判断本身仍有效
-        #expect(PetRoomDirector.isBedroomUnlocked(intimacy: 0) == true)
-        #expect(PetRoomDirector.isBedroomUnlocked(intimacy: PetRoomDirector.bedroomUnlockIntimacy - 1) == false)
+    @Test("客厅↔卧室直接自由切换，无需好感度门槛")
+    func testBedroomDirectSceneSwitching() throws {
+        // 1. 直接初始化为卧室即可进入，无需解锁门禁
+        var directBed = PetRoomDirector(roomScene: .bedroom)
+        #expect(directBed.roomScene == .bedroom)
+        #expect(directBed.setRoomScene(.bedroom) == false)
 
-        // 2. 未解锁初始化或强切卧室均安全拦截并保持客厅
-        var director = PetRoomDirector(roomScene: .bedroom, bedroomUnlocked: false)
-        #expect(director.roomScene == .livingRoom)
-        #expect(director.bedroomUnlocked == false)
-        #expect(director.setRoomScene(.bedroom) == false)
-        #expect(director.roomScene == .livingRoom)
-
-        // 3. 解锁后允许切入卧室，瞬切至床边舒适位且递增 seq
-        let seqBeforeUnlock = director.seq
-        #expect(director.setBedroomUnlocked(true) == true)
-        #expect(director.seq == seqBeforeUnlock + 1)
+        // 2. 客厅切卧室：瞬切至床边舒适位且递增 seq
+        var director = PetRoomDirector(roomScene: .livingRoom)
+        let seqBefore = director.seq
         #expect(director.setRoomScene(.bedroom) == true)
+        #expect(director.seq == seqBefore + 1)
         let bedSnap = director.currentSnapshot()
         #expect(bedSnap.roomScene == .bedroom)
-        #expect(bedSnap.bedroomUnlocked == true)
         #expect(bedSnap.anchor == .sofa)
         #expect(bedSnap.walkDurationSec == 0.0)
 
-        // 4. 切回客厅正常；若解锁状态被回收，自动回退客厅
+        // 3. 切回客厅正常
         #expect(director.setRoomScene(.livingRoom) == true)
         #expect(director.roomScene == .livingRoom)
-        #expect(director.setRoomScene(.bedroom) == true)
-        #expect(director.setBedroomUnlocked(false) == true)
-        #expect(director.roomScene == .livingRoom)
 
-        // 5. 旧版 AppConfig JSON 缺 roomScene 字段无损兼容默认客厅
+        // 4. 旧版 AppConfig JSON 缺 roomScene 字段无损兼容默认客厅
         let legacyJSON = Data(#"{"configVersion":2,"displayMode":"cozy_room"}"#.utf8)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
         #expect(decoded.roomScene == .livingRoom)
@@ -363,7 +355,7 @@ struct PetRoomTests {
     func testBedSleepDurationAndWakeReserve() {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         func napSeconds(_ scene: RoomSceneKind) -> Int {
-            var d = PetRoomDirector(roomScene: scene, bedroomUnlocked: true, now: t0)
+            var d = PetRoomDirector(roomScene: scene, now: t0)
             _ = d.commandNapSofa(now: t0)
             for i in 1...300 {
                 _ = d.step(dt: 1.0, autonomyEnabled: true, now: t0.addingTimeInterval(Double(i)), randomRoll: 0.10)
@@ -376,7 +368,7 @@ struct PetRoomTests {
 
         // 从床上叫去伸懒腰：比醒着时多留一段起床换衣时间
         func stretchSeconds(napping: Bool) -> Double {
-            var d = PetRoomDirector(roomScene: .bedroom, bedroomUnlocked: true, now: t0)
+            var d = PetRoomDirector(roomScene: .bedroom, now: t0)
             _ = napping ? d.commandNapSofa(now: t0) : d.commandSitSofa(now: t0)
             _ = d.commandStretch(now: t0)
             for i in 1...400 {
@@ -392,7 +384,7 @@ struct PetRoomTests {
         #expect(abs(asleep - awake - PetRoomDirector.bedWakeSeconds) < 0.25)
 
         // 睡着时被点醒：立即回到坐姿意图，由前端接着演起床
-        var poked = PetRoomDirector(roomScene: .bedroom, bedroomUnlocked: true, now: t0)
+        var poked = PetRoomDirector(roomScene: .bedroom, now: t0)
         _ = poked.commandNapSofa(now: t0)
         #expect(poked.wakeFromNapIfNeeded(now: t0.addingTimeInterval(5)) == true)
         #expect(poked.currentActivity == .sofaSit)
@@ -402,7 +394,7 @@ struct PetRoomTests {
     func testBedroomScheduleMirrorAndGreetings() {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         // 1. 客厅态拒绝 commandBedroomMirror，且自主日程不会切入 bedroomMirror
-        var living = PetRoomDirector(roomScene: .livingRoom, bedroomUnlocked: true, now: t0)
+        var living = PetRoomDirector(roomScene: .livingRoom, now: t0)
         #expect(living.commandBedroomMirror(now: t0) == false)
         for i in 1...3 {
             _ = living.step(dt: 5.0, autonomyEnabled: true, now: t0.addingTimeInterval(Double(i) * 5.0), randomRoll: 0.60)
@@ -410,7 +402,7 @@ struct PetRoomTests {
         #expect(living.currentActivity != .bedroomMirror)
 
         // 2. 卧室态支持 commandBedroomMirror 且自主日程会在 0.44~0.78 区间切入 bedroomMirror
-        var bedroom = PetRoomDirector(roomScene: .bedroom, bedroomUnlocked: true, now: t0)
+        var bedroom = PetRoomDirector(roomScene: .bedroom, now: t0)
         for i in 1...3 {
             _ = bedroom.step(dt: 5.0, autonomyEnabled: true, now: t0.addingTimeInterval(Double(i) * 5.0), randomRoll: 0.60)
         }
@@ -430,7 +422,7 @@ struct PetRoomTests {
         func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
         var d = PetRoomDirector(now: t0)
         func work(_ on: Bool, _ mood: PetMood, _ s: TimeInterval) -> Bool {
-            d.syncWorkSignal(isActivelyWorking: on, workMood: mood, isPomodoroFocusing: false, now: at(s))
+            d.syncWorkSignal(isActivelyWorking: on, workMood: mood, now: at(s))
         }
         #expect(work(true, .coding, 0))
         _ = d.commandSitSofa(now: at(10))
@@ -448,7 +440,6 @@ struct PetRoomTests {
         #expect(work(true, .coding, 60))
         #expect(d.currentAnchor == .desk && d.walkDurationSec > 0.5)
         // 换房间后人在沙发，被叫去干活同样是走过去
-        _ = d.setBedroomUnlocked(true, now: at(70))
         _ = d.setRoomScene(.bedroom, now: at(70))
         #expect(work(true, .coding, 71))
         #expect(d.currentAnchor == .desk && d.walkDurationSec > 0.5)

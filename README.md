@@ -20,9 +20,9 @@
 |---|---|---|
 | ![书桌](docs/images/liv_desk.jpg) | ![电竞桌](docs/images/bed_game.jpg) | ![睡觉](docs/images/bed_sleep.jpg) |
 
-**三个角色，三种样子。** Gemini 娘活泼，Claude 娘沉稳，GPT 娘安静，说话口吻各不一样。每个人都能选 3D、Q 版动画或简洁模式，在「设置 → 外观与模型」里换。
+**三个角色，三种样子。** Gemini 活泼，Claude 沉稳，GPT 安静，说话口吻各不一样。每个人都能选 3D、Q 版动画或简洁模式，在「设置 → 外观与模型」里换。
 
-**能陪你玩。** 右键点她就能逗猫、让她休息、去别的房间；点「更多」还有小鱼干、毛线球、番茄钟和待办。也可以走出房间，直接待在桌面上或坐在窗口边。
+**能陪你玩。** 动画版和简洁模式里，右键点她就能玩逗猫棒、毛线球，坐月亮，荡秋千；3D 模式里她待在客厅或卧室，也能站在桌面上陪你。
 
 <img src="docs/images/panel.png" width="560" alt="右键面板">
 
@@ -117,7 +117,7 @@ open dist/GeminiNekoPet.app
 **免费的非官方同人作品，与 Google、Anthropic、OpenAI 没有任何关系。**「Gemini」是 Google LLC 的商标，「Claude」是 Anthropic 的商标，「GPT」是 OpenAI 的商标。
 
 - **代码**：[MIT](LICENSE)。
-- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，Gemini 娘骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)，GPT 娘 3D 模型改自 [nanf4679-NAV 的白龙娘](https://github.com/nanf4679-NAV/bailong-3d)（CC BY 4.0）。安装包里含这些素材，所以**整个安装包也不能商用**。
+- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，Gemini 的骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)，GPT 的 3D 模型改自 [nanf4679-NAV 的白龙娘](https://github.com/nanf4679-NAV/bailong-3d)（CC BY 4.0）。安装包里含这些素材，所以**整个安装包也不能商用**。
 - 身体网格、2D 立绘和窗景由 AI 生成；代码也大量借助 AI 编写。
 - 动作与开源组件的完整署名见 [CREDITS](assets/CREDITS.txt)。
 

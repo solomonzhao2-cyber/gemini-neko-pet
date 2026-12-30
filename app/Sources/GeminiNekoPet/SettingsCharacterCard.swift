@@ -1,3 +1,4 @@
+import NekoAssets
 import NekoCore
 import SwiftUI
 
@@ -16,9 +17,9 @@ enum PetCharacter: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .gemini: return "Gemini 娘"
-        case .claude: return "Claude 娘"
-        case .gpt: return "GPT 娘"
+        case .gemini: return "Gemini"
+        case .claude: return "Claude"
+        case .gpt: return "GPT"
         case .upcoming: return "敬请期待"
         }
     }
@@ -50,6 +51,20 @@ enum PetCharacter: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 能换的皮肤，第一套就是平时的样子
+    var skins: [PetSkin] {
+        switch self {
+        case .gemini:
+            return [
+                PetSkin(title: "日常", modelFilename: VRMModelCatalog.defaultModelFilename, imageStem: "gemini_daily"),
+                PetSkin(title: "和服", modelFilename: VRMModelCatalog.kimonoModelFilename, imageStem: "gemini_kimono")
+            ]
+        case .claude: return [PetSkin(title: "日常", modelFilename: PersonaVoice.ladyModelFilename, imageStem: "claude_daily")]
+        case .gpt: return [PetSkin(title: "日常", modelFilename: PersonaVoice.dragonModelFilename, imageStem: "gpt_daily")]
+        case .upcoming: return []
+        }
+    }
+
     @MainActor private static var portraitCache: [PetCharacter: NSImage] = [:]
 
     /// 卡片上的人物图
@@ -67,6 +82,24 @@ enum PetCharacter: String, CaseIterable, Identifiable {
     }
 }
 
+/// 一套皮肤：同一个角色换一个 3D 模型。除了日常那套，动画版和简洁模式都没有图
+struct PetSkin: Identifiable {
+    let title: String
+    let modelFilename: String
+    let imageStem: String
+
+    var id: String { modelFilename }
+
+    @MainActor private static var imageCache: [String: NSImage] = [:]
+
+    @MainActor var image: NSImage? {
+        if let cached = Self.imageCache[imageStem] { return cached }
+        let image = PetAssetLoader.loadStageImage(folder: "skins", stem: imageStem)
+        Self.imageCache[imageStem] = image
+        return image
+    }
+}
+
 /// 「选角色」卡片
 struct CharacterSettingsCard: View {
     let viewModel: SettingsViewModel
@@ -77,13 +110,15 @@ struct CharacterSettingsCard: View {
             HStack(spacing: 8) {
                 ForEach(PetCharacter.shown) { character in
                     let path = modelPath(of: character)
-                    CharacterTile(
-                        character: character,
+                    PortraitTile(
+                        title: character.title,
+                        image: character.portrait,
                         note: note(for: character, path: path),
-                        isSelected: isSelected(path)
+                        isSelected: isSelected(character, path: path),
+                        isReady: character.modelFilename != nil
                     ) {
                         // 已经在用就别重新加载一遍模型
-                        if isSelected(path) { return }
+                        if isSelected(character, path: path) { return }
                         if let path {
                             callbacks.onSelectVRMModel(path)
                         } else {
@@ -103,37 +138,90 @@ struct CharacterSettingsCard: View {
         return viewModel.availableVRMModels.first { $0.relativePath == filename }?.relativePath
     }
 
-    private func isSelected(_ path: String?) -> Bool {
-        guard let path else { return false }
-        if viewModel.config.renderMode != .vrm {
-            return path == PetCharacter.current(in: viewModel.config).modelFilename
-        }
-        return viewModel.config.renderMode == .vrm && viewModel.config.selectedVRMModel == path
+    private func isSelected(_ character: PetCharacter, path: String?) -> Bool {
+        guard path != nil else { return false }
+        if viewModel.config.renderMode != .vrm { return character == .current(in: viewModel.config) }
+        // 换了皮肤也还是她
+        return character.skins.contains { $0.modelFilename == viewModel.config.selectedVRMModel }
     }
 
     private func note(for character: PetCharacter, path: String?) -> String {
         if character.modelFilename == nil { return "" }
         if path == nil { return "缺模型文件" }
-        return isSelected(path) ? "使用中" : "点击使用"
+        return isSelected(character, path: path) ? "使用中" : "点击使用"
     }
 }
 
-private struct CharacterTile: View {
-    let character: PetCharacter
+/// 「选皮肤」卡片：跟着当前角色走，没有第二套的放一张灰的
+struct SkinSettingsCard: View {
+    let viewModel: SettingsViewModel
+    let callbacks: SettingsCallbacks
+
+    private var character: PetCharacter { .current(in: viewModel.config) }
+    private var is3D: Bool { viewModel.config.renderMode == .vrm }
+    /// 没有模型文件的皮肤不摆出来：公开版不带和服
+    private var skins: [PetSkin] { character.skins.filter { isDaily($0) || isReady($0) } }
+
+    var body: some View {
+        SettingsSectionCard(title: "选皮肤") {
+            HStack(spacing: 8) {
+                ForEach(skins) { skin in
+                    let ready = isReady(skin)
+                    PortraitTile(
+                        title: skin.title,
+                        image: skin.image,
+                        note: note(for: skin),
+                        isSelected: ready && isWorn(skin),
+                        isReady: ready
+                    ) {
+                        if viewModel.config.selectedVRMModel == skin.modelFilename && isWorn(skin) { return }
+                        callbacks.onSelectVRMModel(skin.modelFilename)
+                    }
+                }
+                if skins.count < 2 {
+                    PortraitTile(title: "暂无其他皮肤", image: nil, systemImage: "tshirt", note: "", isSelected: false, isReady: false) {}
+                }
+            }
+        }
+    }
+
+    private func isDaily(_ skin: PetSkin) -> Bool { skin.id == character.skins.first?.id }
+
+    private func isReady(_ skin: PetSkin) -> Bool {
+        if !is3D && isDaily(skin) { return true }
+        return viewModel.availableVRMModels.contains { $0.relativePath == skin.modelFilename }
+    }
+
+    /// 动画版和简洁模式只有日常的图，画面上穿的就是日常
+    private func isWorn(_ skin: PetSkin) -> Bool {
+        is3D ? viewModel.config.selectedVRMModel == skin.modelFilename : isDaily(skin)
+    }
+
+    private func note(for skin: PetSkin) -> String {
+        if !isReady(skin) { return "缺模型文件" }
+        if isWorn(skin) { return "使用中" }
+        return is3D ? "点击使用" : "点击换到 3D"
+    }
+}
+
+private struct PortraitTile: View {
+    let title: String
+    let image: NSImage?
+    var systemImage = "person.fill"
     let note: String
     let isSelected: Bool
+    let isReady: Bool
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var isReady: Bool { character.modelFilename != nil }
-
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                CharacterPortrait(character: character, isReady: isReady)
+                portrait
                     .frame(height: 104)
-                Text(character.title)
+                    .opacity(isReady ? 1 : 0.4)
+                Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(isReady ? Color.primary : Color.secondary)
                     .lineLimit(1)
@@ -156,28 +244,18 @@ private struct CharacterTile: View {
         }
         .buttonStyle(NekoPressButtonStyle(scale: 0.98))
         .disabled(!isReady)
-        .help(character.title)
-        .accessibilityLabel(note.isEmpty ? character.title : "\(character.title)，\(note)")
+        .help(title)
+        .accessibilityLabel(note.isEmpty ? title : "\(title)，\(note)")
     }
-}
 
-/// 做好的角色用 Q 版立绘，没做好的用原画压暗的人影
-private struct CharacterPortrait: View {
-    let character: PetCharacter
-    let isReady: Bool
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if let image = character.portrait {
+    @ViewBuilder private var portrait: some View {
+        if let image {
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                // 深色界面里再压暗一点，免得融进底色
-                .brightness(!isReady && colorScheme == .dark ? -0.08 : 0)
         } else {
-            Image(systemName: "person.fill")
+            Image(systemName: systemImage)
                 .font(.system(size: 40))
                 .foregroundStyle(Color.secondary)
         }

@@ -5,9 +5,12 @@ import SwiftUI
 /// 循环播放一段带透明的小视频。换动作时旧画面留到新画面能显示为止，中间不闪空
 struct ChibiAnimationView: NSViewRepresentable {
     let url: URL
+    /// 视频还没解出第一帧时先垫着的图，免得从静态图切过来闪一下空白
+    let still: NSImage?
 
     func makeNSView(context: Context) -> ChibiPlayerView {
         let view = ChibiPlayerView()
+        view.showStill(still)
         view.play(url)
         return view
     }
@@ -86,6 +89,11 @@ final class ChibiPlayerView: NSView {
         syncPlayback()
     }
 
+    func showStill(_ image: NSImage?) {
+        layer?.contentsGravity = .resizeAspect
+        layer?.contents = image
+    }
+
     func stop() {
         shown?.tearDown()
         incoming?.tearDown()
@@ -97,6 +105,7 @@ final class ChibiPlayerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         clip.layer.opacity = 1
+        layer?.contents = nil
         shown?.tearDown()
         CATransaction.commit()
         shown = clip

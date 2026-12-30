@@ -84,11 +84,20 @@ public struct PetEvent: Sendable, Equatable {
     public private(set) var isSubagent: Bool
     /// 来自哪个 AI 工具；认不出时为 nil
     public let agent: AgentKind?
-    /// Claude Code 停下时还挂着后台命令：可能马上会被唤醒接着干，也可能只是常驻服务
+    /// Claude Code 停下时还有后台命令没跑完，或给自己定了闹钟：之后会自己醒来接着干，不算完成
     public private(set) var hasBackgroundCommand = false
+    /// 在等哪些后台命令、几点会自己醒
+    private(set) var backgroundIDs: Set<String> = []
+    private(set) var wakeAt: Date?
+    /// 后台命令等太久了还没完，放出来提醒一声（不是完成）
+    private(set) var isBackgroundOverdue = false
+    /// 子智能体结束（主循环还在不在跑，这个事件说不清）
+    private(set) var isSubagentStop = false
+    /// 通知的种类（permission_prompt 等），只用于去重和日志
+    public private(set) var notificationType: String?
     /// 与主循环共用会话 ID 的内部子智能体发来的事件（Claude Code 的 agent_id）
     public private(set) var isInnerAgent = false
-    /// Codex 明确发来的审批请求（工具开始之后、执行之前）
+    /// 明确发来的审批请求（工具开始之后、执行之前）
     public private(set) var isApprovalRequest = false
     /// 对话标题；Hook 只在部分事件里带，其余由应用层读来源软件的记录补上
     public var title: String?
@@ -142,7 +151,9 @@ public struct PetEvent: Sendable, Equatable {
     func releasedFromBackgroundWait(at now: Date) -> PetEvent {
         var copy = self
         copy.hasBackgroundCommand = false
-        copy.message = message ?? "后台还挂着命令，不过它已经停下来等你啦，来看看喵～"
+        copy.isBackgroundOverdue = true
+        copy.message = "后台跑了 \(PetStateStore.durationText(now.timeIntervalSince(timestamp))) 还没完，来看看是不是卡住了喵～"
+        copy.reply = nil
         copy.timestamp = now
         return copy
     }
@@ -239,10 +250,9 @@ public struct PetEvent: Sendable, Equatable {
         // WHY-NOT: Claude Code 的 SubagentStop 仅代表子智能体结束，主循环仍在运行；
         // 当未显式提供 fullyIdle 时默认标为 false，复用 Stop(fullyIdle:false) 静默保持干活态防提前响铃。
         let explicitFullyIdle = dict["fullyIdle"] as? Bool ?? dict["fully_idle"] as? Bool
-        // Claude Code 主循环停下但后台子智能体还在跑，同样不算完成；后台命令可能是常驻服务，走 hasBackgroundCommand 限时等待，否则永远不提醒
-        let backgroundTypes = (dict["background_tasks"] as? [[String: Any]] ?? []).map { $0["type"] as? String ?? "" }
-        let hasBackgroundAgents = backgroundTypes.contains { ["subagent", "workflow", "teammate"].contains($0) }
-        let stillBusy = normalizedKind == "subagentstop" || (agent == .claudeCode && hasBackgroundAgents)
+        // Claude Code 主循环停下但后台子智能体还在跑，同样不算完成；后台命令有上限地等，免得卡死了没人知道
+        let background = BackgroundWork(payload: agent == .claudeCode ? dict : [:], now: receivedAt)
+        let stillBusy = normalizedKind == "subagentstop" || background.hasAgents
         let fullyIdle: Bool? = explicitFullyIdle ?? (stillBusy ? false : nil)
         let continuationActive = dict["continuationActive"] as? Bool ?? dict["continuation_active"] as? Bool
             ?? dict["stop_hook_active"] as? Bool
@@ -268,7 +278,11 @@ public struct PetEvent: Sendable, Equatable {
             agent: agent,
             timestamp: receivedAt
         )
-        event.hasBackgroundCommand = kind == .stop && agent == .claudeCode && !backgroundTypes.isEmpty && !hasBackgroundAgents
+        event.isSubagentStop = normalizedKind == "subagentstop"
+        event.backgroundIDs = background.pendingIDs
+        event.wakeAt = background.wakeAt
+        event.hasBackgroundCommand = kind == .stop && !stillBusy && (!background.pendingIDs.isEmpty || background.wakeAt != nil)
+        event.notificationType = kind == .notification ? notificationType?.lowercased() : nil
         event.isInnerAgent = dict["agent_id"] is String
         event.isApprovalRequest = normalizedKind == "permissionrequest"
         event.title = firstString(in: dict, keys: ["session_title"])

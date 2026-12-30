@@ -187,23 +187,22 @@ function createDoorPlaqueVariantTexture(mode) {
   const isUnlocked = mode === 'unlocked';
   const isBack = mode === 'back';
 
-  ctx.fillStyle = isUnlocked ? '#fff7e6' : (isBack ? '#f1f5ff' : '#f7ead8');
+  ctx.fillStyle = isUnlocked ? '#fff7e6' : '#f1f5ff';
   ctx.fillRect(0, 0, 256, 128);
-  ctx.strokeStyle = isUnlocked ? '#d8a64c' : (isBack ? '#7c93d6' : '#c69a6b');
+  ctx.strokeStyle = isUnlocked ? '#d8a64c' : '#7c93d6';
   ctx.lineWidth = 8;
   ctx.strokeRect(8, 8, 240, 112);
 
-  ctx.fillStyle = isUnlocked ? '#80521e' : (isBack ? '#3d4f8a' : '#735036');
+  ctx.fillStyle = isUnlocked ? '#80521e' : '#3d4f8a';
   ctx.font = 'bold 28px "PingFang SC", "Hiragino Sans GB", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(isUnlocked ? '✨ 我的卧室' : (isBack ? '← 返回客厅' : '🔒 卧室 · 待解锁'), 128, 66);
+  ctx.fillText(isUnlocked ? '✨ 我的卧室' : '← 返回客厅', 128, 66);
   return toTexture(canvas);
 }
 
 export function createAllDoorPlaqueTextures() {
   return {
-    locked: createDoorPlaqueVariantTexture('locked'),
     unlocked: createDoorPlaqueVariantTexture('unlocked'),
     back: createDoorPlaqueVariantTexture('back')
   };

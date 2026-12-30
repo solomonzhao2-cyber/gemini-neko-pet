@@ -39,29 +39,8 @@ public enum VRMStudioLightingPreset: String, Codable, Sendable, Equatable, CaseI
     }
 }
 
-/// 3D 影棚轮廓光快捷色板项
-public struct VRMStudioRimColorOption: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let hex: String
-
-    public init(id: String, name: String, hex: String) {
-        self.id = id
-        self.name = name
-        self.hex = hex
-    }
-
-    public static let palette: [VRMStudioRimColorOption] = [
-        .init(id: "starblue", name: "星蓝紫", hex: "#B8C8FF"),
-        .init(id: "sakura", name: "樱花粉", hex: "#FF9EE0"),
-        .init(id: "gold", name: "暖金色", hex: "#FFD28A"),
-        .init(id: "cyan", name: "冰青色", hex: "#7CEBFF"),
-        .init(id: "softwhite", name: "柔月白", hex: "#EBF0FF")
-    ]
-}
-
-/// 3D VRM 影棚配置：镜头球面视角、360° 可旋转主光与四点布光参数
-/// 严格手写逐字段 decodeIfPresent 容错，杜绝未来新增字段触发老配置解码失败或清零 growthXP。
+/// 3D VRM 影棚配置：镜头球面视角、灯光氛围预设与四点布光参数
+/// 严格手写逐字段 decodeIfPresent 容错，杜绝未来新增字段触发老配置解码失败。
 public struct VRMStudioConfig: Codable, Sendable, Equatable {
     public static let minCameraYawDeg: Double = -180.0
     public static let maxCameraYawDeg: Double = 180.0

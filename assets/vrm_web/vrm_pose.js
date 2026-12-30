@@ -4,7 +4,6 @@ import * as THREE from 'three';
 import { clamp } from './vrm_renderer.js';
 import { measureArm, solveArm } from './vrm_arm_ik.js';
 import { createIdleActs, pokeFrame } from './vrm_idle_acts.js';
-import { showActFrame } from './vrm_show_acts.js';
 import { gameReactFrame } from './vrm_game_react.js';
 import { createChatEmotion } from './vrm_chat_emotion.js';
 import { createSpringLife } from './vrm_spring_life.js';
@@ -140,8 +139,6 @@ function shouldUseProceduralOverride(state, vrmaCtrl) {
   }
   const loco = state.locomotionState || 'idle';
   if (state.isGrabbed || loco === 'dragged' || state.isSleepy) return true;
-  // 空中幻化坐具（悬浮弦月 / 星月秋千）与窗沿坐姿/口袋沙发优先级高于地面行走，杜绝坐具内原地迈步
-  if (state.aerialSeat === 'crescentMoon' || state.aerialSeat === 'starSwing') return true;
   // 地面行走与跳跃/漂浮的优先级高于 coding/thinking/typingPulse：确保移动时永远真迈步或真浮空，绝不直立平移！
   if (loco === 'walk' || loco === 'jog' || loco === 'crouch' || loco === 'crouchWalk') {
     return !vrmaCtrl.isDrivingLocomotion(loco);
@@ -151,7 +148,6 @@ function shouldUseProceduralOverride(state, vrmaCtrl) {
   }
   if (state.activity === 'sitting' || loco === 'sitEnter' || loco === 'sitIdle' || loco === 'sitExit') return true;
   if (loco === 'stretch' || loco === 'loungeSit' || loco === 'loungeNap') return true;
-  if (state.activity === 'eating' || state.typingPulse > 0.05) return true;
   if (state.currentMood === 'thinking' || state.currentMood === 'coding' || state.currentMood === 'apologizing') return true;
   if (state.isWalking) {
     return !vrmaCtrl.isDrivingLocomotion('walk');
@@ -300,7 +296,6 @@ export function createPoseController() {
   let transitionFromHipsPos = null;
   let transitionRemain = 0.0;
   let transitionDuration = 0.30;
-  let aerialBaseY = 0.0;
   let lastCodingHandsDebug = null;
   const idleActs = createIdleActs();
   const chatEmotion = createChatEmotion();
@@ -391,7 +386,6 @@ export function createPoseController() {
     transitionFromQuats = null;
     transitionFromHipsPos = null;
     transitionRemain = 0.0;
-    aerialBaseY = 0.0;
     catFangCurrent = 0.0;
     lastCodingHandsDebug = null;
   }
@@ -480,7 +474,7 @@ export function createPoseController() {
     const root = rendererCtx.avatarRoot;
     root.updateWorldMatrix(true, false);
     root.getWorldQuaternion(rootQuat);
-    const busy = state.isGrabbed || state.isSleepy || ctx.isJumpPhase || Boolean(state.specialActionId) || Boolean(dropFrame);
+    const busy = state.isGrabbed || state.isSleepy || ctx.isJumpPhase || Boolean(dropFrame);
 
     // 双腿间距：行走 / 动捕驱动下肢时不介入
     legOpenBlend += ((ctx.legsPosed ? 1.0 : 0.0) - legOpenBlend) * Math.min(1.0, dtSec * 9.0);
@@ -560,14 +554,14 @@ export function createPoseController() {
     const coding = Boolean(typing);
     const placeOk = isRoomMode
       ? (room.phase === 'idle' && (room.activity === 'rug_idle' || room.activity === 'window_gaze' || room.activity === 'sofa_sit'))
-      : (loco === 'idle' || loco === 'loungeSit' || loco === 'sitIdle') && !state.isWalking && !ctx.isAerialSeat;
+      : (loco === 'idle' || loco === 'loungeSit' || loco === 'sitIdle') && !state.isWalking;
     chatFrame = chatEmotion.update(dtSec, { blocked: busy, cool });
     state.chatEmotionKey = chatEmotion.getKey();
-    // 手在忙（敲键盘 / 托腮 / 走路 / 吃东西 / 播整身动作）时只用表情、头和尾巴回应，不抢手
+    // 手在忙（敲键盘 / 托腮 / 走路 / 播整身动作）时只用表情、头和尾巴回应，不抢手
     const wantChatHands = Boolean(chatFrame) && Boolean(armSpec) && !coding && calm && placeOk
-      && state.activity !== 'eating' && vrmaCtrl.getOneShotUntil() <= state.simTime;
+      && vrmaCtrl.getOneShotUntil() <= state.simTime;
     chatHandRamp = rampTo(chatHandRamp, wantChatHands, dtSec / 0.40);
-    const handsFree = Boolean(armSpec) && !busy && !chatFrame && !lose && !react && state.activity !== 'eating' && state.typingPulse <= 0.05
+    const handsFree = Boolean(armSpec) && !busy && !chatFrame && !lose && !react
       && vrmaCtrl.getOneShotUntil() <= state.simTime;
     const allowed = handsFree && (idleActs.isRequested()
       ? placeOk && (calm || state.currentMood === 'celebrating')
@@ -591,7 +585,7 @@ export function createPoseController() {
     }
 
     // 思考：指背托住下巴；站立时另一只手横在身前托肘
-    const wantThink = armSpec && !busy && state.currentMood === 'thinking' && state.activity !== 'eating'
+    const wantThink = armSpec && !busy && state.currentMood === 'thinking'
       && (isRoomMode ? ctx.isRoomDeskThinking : (loco === 'idle' || loco === 'sitIdle' || loco === 'loungeSit') && !state.isWalking);
     thinkRamp = rampTo(thinkRamp, wantThink, dtSec / 0.45);
     thinkBlend = smooth01(thinkRamp);
@@ -647,20 +641,7 @@ export function createPoseController() {
         if (chatFrame.pose.right) placeActHand(vrm, 'right', chatFrame.pose.right, handW);
       }
     }
-
-    // 亲密动作：转圈 / 轻舞 / 光环
-    const show = armSpec && !dropFrame && !state.isGrabbed
-      ? showActFrame(state.specialStage, state.specialActionUntil - state.specialActionStartAt) : null;
-    if (show) {
-      for (const bone of ['hips', 'spine', 'chest', 'head']) {
-        const r = show.pose[bone];
-        if (r) addBoneRot(humanoid, bone, r[0] * show.weight, r[1] * show.weight, r[2] * show.weight);
-      }
-      for (const side of ['left', 'right']) {
-        for (const [goal, k] of show.pose[side]) placeActHand(vrm, side, goal, show.weight * k);
-      }
-    }
-    idleActFrame = dropFrame || show || chatFrame || react || act;
+    idleActFrame = dropFrame || chatFrame || react || act;
 
     springLife.update(vrm, dtSec, state.simTime, {
       tail: (idleActFrame && idleActFrame.pose.tail) || null,
@@ -672,9 +653,8 @@ export function createPoseController() {
             ? (room.isGaming && room.gameLoseT < 0.0 ? (room.gameRound && room.gameRound.kind === 'cheer' ? 'celebrating' : 'petting') : 'angry')
           : (state.microIdleKind === 'happyWiggle' ? 'celebrating' : state.currentMood)),
       seated,
-      still: isRoomMode ? room.phase === 'idle' : (loco === 'idle' && !state.isWalking && !state.isGrabbed && !ctx.isAerialSeat),
+      still: isRoomMode ? room.phase === 'idle' : (loco === 'idle' && !state.isWalking && !state.isGrabbed),
       tuck: isRoomMode && room.activity === 'bed_change',
-      aerial: !isRoomMode && ctx.isAerialSeat,
       loco: isRoomMode ? null : (state.isGrabbed ? 'dragged' : loco),
       rootNode: root,
       deskY: isRoomMode && room.seatedAnchor === 'desk' && room.phase === 'idle' ? room.typingSurface.deskY + 0.012 : null
@@ -698,14 +678,10 @@ export function createPoseController() {
     state.grabAngleRad += (state.targetGrabAngleRad - state.grabAngleRad) * Math.min(1.0, dtSec * 11.0);
     state.smoothLookX += (state.targetLookX - state.smoothLookX) * Math.min(1.0, dtSec * 7.5);
     state.smoothLookY += (state.targetLookY - state.smoothLookY) * Math.min(1.0, dtSec * 7.5);
-    state.smoothFlightX = (state.smoothFlightX || 0) + ((state.flightVelX || 0) - (state.smoothFlightX || 0)) * Math.min(1.0, dtSec * 7.0);
-    state.smoothFlightY = (state.smoothFlightY || 0) + ((state.flightVelY || 0) - (state.smoothFlightY || 0)) * Math.min(1.0, dtSec * 7.0);
     state.pokeBounce *= Math.pow(0.025, dtSec);
     if (state.pokeBounce < 0.002) state.pokeBounce = 0;
     state.pettingGlow *= Math.pow(0.16, dtSec);
     if (state.pettingGlow < 0.002) state.pettingGlow = 0;
-    state.typingPulse = (state.typingPulse || 0) * Math.pow(0.015, dtSec);
-    if (state.typingPulse < 0.005) state.typingPulse = 0;
     state.landingSquash *= Math.pow(0.006, dtSec);
     if (state.landingSquash < 0.002) state.landingSquash = 0;
 
@@ -774,20 +750,8 @@ export function createPoseController() {
       : 0.0;
     const activeSeatedAnchor = roomSeatedAnchor || (room ? room.anchor : null);
 
-    const aerialSeat = (!isRoomMode && !state.isGrabbed && loco !== 'dragged' && (state.aerialSeat === 'crescentMoon' || state.aerialSeat === 'starSwing')) ? state.aerialSeat : 'none';
-    const isAerialSeat = aerialSeat !== 'none';
-    const flightX = state.smoothFlightX || 0.0;
-    const flightY = state.smoothFlightY || 0.0;
-    const flightSpeedNorm = clamp(Math.hypot(flightX, flightY), 0.0, 1.0);
-
     // 小房间模式下由 avatarNavRoot 控制世界导航朝向，局部 avatarRoot.rotation.y 保持归零杜绝双旋转冲突
     let targetFaceRot = isRoomMode ? 0.0 : targetYawForLocomotion(state);
-    if (isAerialSeat) {
-      targetFaceRot = state.facingLeft ? -0.16 : 0.16;
-    } else if (!isRoomMode && (loco === 'jumpAscend' || loco === 'jumpFall') && Math.abs(flightX) > 0.08) {
-      // 主动御风飞行：飞向哪边就优雅朝哪边侧身推进（最大约 ±38°）
-      targetFaceRot = clamp(flightX * 0.66, -0.68, 0.68);
-    }
     if (state.isFreeFalling || dropFrame) targetFaceRot = 0.0;
     const turnResponsiveness = (loco === 'walk' || loco === 'jog' || loco === 'crouchWalk') ? 11.5 : 8.5;
     rendererCtx.avatarRoot.rotation.y += (targetFaceRot - rendererCtx.avatarRoot.rotation.y) * Math.min(1.0, dtSec * turnResponsiveness);
@@ -795,12 +759,6 @@ export function createPoseController() {
       rendererCtx.avatarRoot.rotation.z = 0.0;
     } else if (state.isGrabbed || loco === 'dragged') {
       rendererCtx.avatarRoot.rotation.z = state.grabAngleRad;
-    } else if (isAerialSeat) {
-      // 与秋千/弦月共享完全一致的刚体旋转角 θ（严禁乘 0.85 导致臀部横滑与头部逆摆）
-      rendererCtx.avatarRoot.rotation.z = state.aerialSwingAngle || 0.0;
-    } else if (loco === 'jumpAscend' || loco === 'jumpFall') {
-      // 主动御风侧倾：向右飞时身体顺势向右微倾（-Z），悬停时自动回正为 0
-      rendererCtx.avatarRoot.rotation.z = -flightX * 0.16 + state.grabAngleRad;
     } else {
       // WHY-NOT: 松手后严禁把倾角直接归零，单帧跳变会把长发整片甩到脸上；让 grabAngleRad 自然回正
       rendererCtx.avatarRoot.rotation.z = state.grabAngleRad;
@@ -829,7 +787,6 @@ export function createPoseController() {
       : 1.04;
     const roomSofaLiftY = liftOnto(0.415, -0.02, 0.612); // 裙摆和臀部比大腿厚，坐垫又不会凹，要比大腿贴面再高一点
     const loungeSeatLiftY = liftOnto(LOUNGE_SEAT_TOP * scaleNorm, 0.018, 0.6356 * scaleNorm);
-    const aerialSeatLiftY = clamp(0.6705 * scaleNorm - restHipsY, -0.52 * scaleNorm, 0.16 * scaleNorm);
     const windowSeatLiftY = liftOnto(windowEdgeWorldY(rendererCtx.camera), 0.0, 0.6806 * scaleNorm);
 
     const walkPhase = state.simTime * (loco === 'jog' ? 10.2 : 7.2);
@@ -868,11 +825,6 @@ export function createPoseController() {
       rootLiftY = loungeSeatLiftY;
       rootShiftX = 0.0;
       rootShiftZ = 0.105 * scaleNorm;
-    } else if (isAerialSeat) {
-      // 空中幻化弦月 / 星月秋千：基础坐高进 lerp，刚体绕枢轴摆动位移直接零滞后叠加
-      rootLiftY = aerialSeatLiftY;
-      rootShiftX = 0.0;
-      rootShiftZ = 0.04 * scaleNorm;
     } else if (!isRoomMode && (state.activity === 'sitting' || loco === 'sitEnter' || loco === 'sitIdle' || loco === 'sitExit')) {
       // 窗沿坐姿恒定下沉，绝不随 coding/typingPulse 切换高度，彻底杜绝上下闪跳掀头发
       rootLiftY = windowSeatLiftY;
@@ -880,8 +832,7 @@ export function createPoseController() {
       const sat = 1.0 - Math.exp(-jumpElapsed / 0.048);
       rootLiftY = -0.082 * sat;
     } else if (!isRoomMode && (loco === 'jumpAscend' || loco === 'jumpFall')) {
-      // 主动御风飞行：移动中稳态推进，悬停时轻盈微浮呼吸
-      rootLiftY = 0.062 + Math.sin(state.simTime * 2.2) * (0.018 * (1.0 - flightSpeedNorm * 0.55));
+      rootLiftY = 0.062 + Math.sin(state.simTime * 2.2) * 0.018;
     } else if (!isRoomMode && loco === 'jumpLand') {
       const lp = clamp(jumpElapsed / 0.22, 0.0, 1.0);
       const lEnv = Math.sin(Math.pow(lp, 0.72) * Math.PI);
@@ -900,40 +851,15 @@ export function createPoseController() {
       rootLiftY += (lift - rootLiftY) * dropFrame.weight;
     }
     const posLerp = Math.min(1.0, dtSec * ((isJumpPhase || dropFrame) ? 24.0 : 9.5));
-    if (isAerialSeat) {
-      // 基础坐高按 posLerp 柔和下沉（杜绝进座首帧瞬移 -0.27m），再零滞后叠加精确刚体摆动位移
-      aerialBaseY += (rootLiftY - aerialBaseY) * posLerp;
-      const th = state.aerialSwingAngle || 0.0;
-      const bobY = state.aerialBobY || 0.0;
-      let rigidDx = 0.0;
-      let rigidDy = bobY;
-      if (aerialSeat === 'starSwing') {
-        // 精确刚体绕顶部枢轴 (0, 1.62*scaleNorm) 旋转 θ：根点 (0, aerialBaseY) 的解析位移 (I - R(θ))(P - O)
-        const pivotY = 1.62 * scaleNorm;
-        const arm = pivotY - aerialBaseY;
-        rigidDx = arm * Math.sin(th);
-        rigidDy += arm * (1.0 - Math.cos(th));
-      } else {
-        // 弦月绕原点 (0, 0) 轻荡 θ，根点 (0, aerialBaseY) 同步绕原点旋转
-        const arm = -aerialBaseY;
-        rigidDx = arm * Math.sin(th);
-        rigidDy += arm * (1.0 - Math.cos(th));
-      }
-      rendererCtx.avatarRoot.position.x = rootShiftX + rigidDx;
-      rendererCtx.avatarRoot.position.y = aerialBaseY + rigidDy;
-      rendererCtx.avatarRoot.position.z += (rootShiftZ - rendererCtx.avatarRoot.position.z) * posLerp;
-    } else {
-      rendererCtx.avatarRoot.position.x += (rootShiftX - rendererCtx.avatarRoot.position.x) * posLerp;
-      rendererCtx.avatarRoot.position.y += (rootLiftY - rendererCtx.avatarRoot.position.y) * posLerp;
-      rendererCtx.avatarRoot.position.z += (rootShiftZ - rendererCtx.avatarRoot.position.z) * posLerp;
-      aerialBaseY = rendererCtx.avatarRoot.position.y;
-    }
+    rendererCtx.avatarRoot.position.x += (rootShiftX - rendererCtx.avatarRoot.position.x) * posLerp;
+    rendererCtx.avatarRoot.position.y += (rootLiftY - rendererCtx.avatarRoot.position.y) * posLerp;
+    rendererCtx.avatarRoot.position.z += (rootShiftZ - rendererCtx.avatarRoot.position.z) * posLerp;
 
     const shadowScale = clamp(1.0 - Math.max(0, rootLiftY) * 4.5, 0.35, 1.15);
     rendererCtx.contactShadow.scale.set(shadowScale, shadowScale, 1.0);
     const isOnWindowEdge = !isRoomMode && (state.activity === 'sitting' || loco === 'sitEnter' || loco === 'sitIdle');
-    const isAirborneOrSitting = !isRoomMode && (state.isGrabbed || loco === 'dragged' || loco === 'jumpAscend' || loco === 'jumpFall' || state.activity === 'sitting' || loco === 'sitIdle' || isAerialSeat);
-    rendererCtx.contactShadow.material.opacity = (isLounge || isRoomSeated || isRoomBedSleep || isAerialSeat || isOnWindowEdge) // 坐窗沿时脚下没有地面，留影子会显得整个人飘着
+    const isAirborneOrSitting = !isRoomMode && (state.isGrabbed || loco === 'dragged' || loco === 'jumpAscend' || loco === 'jumpFall' || state.activity === 'sitting' || loco === 'sitIdle');
+    rendererCtx.contactShadow.material.opacity = (isLounge || isRoomSeated || isRoomBedSleep || isOnWindowEdge) // 坐窗沿时脚下没有地面，留影子会显得整个人飘着
       ? 0.0
       : (isRoomMode
         ? (rendererCtx.isRealtimeShadowActive && rendererCtx.isRealtimeShadowActive() ? 0.12 : 0.56)
@@ -941,8 +867,8 @@ export function createPoseController() {
           ? 0.14
           : clamp(0.84 - Math.max(0, rootLiftY) * 6.0, 0.20, 0.88)));
 
-    // 小房间模式下桌面已有实体笔记本电脑；透明桌宠移动/漂浮/跳跃/空中坐具时隐藏全息悬浮键盘防错位穿模
-    const isMovingOrAirborne = !isRoomMode && (isJumpPhase || isAerialSeat || loco === 'walk' || loco === 'jog' || loco === 'crouchWalk');
+    // 小房间模式下桌面已有实体笔记本电脑；透明桌宠移动/漂浮/跳跃时隐藏全息悬浮键盘防错位穿模
+    const isMovingOrAirborne = !isRoomMode && (isJumpPhase || loco === 'walk' || loco === 'jog' || loco === 'crouchWalk');
     const wantHologramKeyboard = !isRoomMode && !isMovingOrAirborne && state.currentMood === 'coding' && !state.isGrabbed && !dropFrame;
 
     // 5. Layer 1：平滑程序化融合权重（跳跃阶段高速接管防蓄力被慢滤波吞掉）
@@ -1023,7 +949,7 @@ export function createPoseController() {
           fingerCurl = 0.22;
         } else {
           // 下半身与上半身彻底正交拆解：小房间进出座按 effectiveRoomSeatBlend 平滑屈膝/站直，绝无瞬跳穿家具
-          const isSitting = (!isRoomMode && (state.activity === 'sitting' || loco === 'sitEnter' || loco === 'sitIdle' || loco === 'sitExit')) || isLounge || isRoomSeated || isAerialSeat;
+          const isSitting = (!isRoomMode && (state.activity === 'sitting' || loco === 'sitEnter' || loco === 'sitIdle' || loco === 'sitExit')) || isLounge || isRoomSeated;
           if (isRoomSitTransition) {
             const sb = effectiveRoomSeatBlend;
             const leanForward = Math.sin(sb * Math.PI) * 0.16; // 起身/坐下瞬间自然微前倾借力，告别电梯式直上直下
@@ -1069,13 +995,12 @@ export function createPoseController() {
             rKneeX = SEAT_THIGH - 0.08 - sofaSwing * 0.84;
           } else if (isSitting) {
             // WHY-NOT: VRM 1.0 归一化大腿沿 -Y 向下，绕 -X 旋转指向 +Z 前方，小腿绕 +X 回弯指向 -Y 垂落。
-            // 窗沿坐姿与空中弦月/星月秋千共用此屈膝晃腿下半身，严禁在此前插入上半身分支短路腿部角度。
+            // 窗沿坐姿用此屈膝晃腿下半身，严禁在此前插入上半身分支短路腿部角度。
             const legSwing = Math.sin(state.simTime * 2.5) * 0.18;
-            const thigh = isAerialSeat ? 1.16 : SEAT_THIGH;
-            lThighX = -thigh;
-            rThighX = -thigh;
-            lKneeX = thigh - 0.02 + legSwing;
-            rKneeX = thigh - 0.02 - legSwing;
+            lThighX = -SEAT_THIGH;
+            rThighX = -SEAT_THIGH;
+            lKneeX = SEAT_THIGH - 0.02 + legSwing;
+            rKneeX = SEAT_THIGH - 0.02 - legSwing;
           } else if (isStretch) {
             // 伸大懒腰站姿：略微挺膝舒展重心
             lThighX = -0.04;
@@ -1096,14 +1021,12 @@ export function createPoseController() {
             lKneeX = 0.78 * sat;
             rKneeX = 0.78 * sat;
           } else if (loco === 'jumpAscend' || loco === 'jumpFall') {
-            // 主动掌控方向的御风飞行腿姿：
-            // 推进中（flightSpeedNorm 高）双腿并拢顺风向后优雅轻曳绷脚尖；减速悬停时平滑回到从容错落轻悬姿
-            const s = flightSpeedNorm;
-            const hover = Math.sin(state.simTime * 2.4) * 0.045 * (1.0 - s * 0.5);
-            lThighX = (-0.30 * (1.0 - s)) + (0.24 * s) + hover;
-            rThighX = (-0.10 * (1.0 - s)) + (0.34 * s) - hover;
-            lKneeX = 0.64 + 0.36 * s + hover * 0.4;
-            rKneeX = 0.46 + 0.44 * s - hover * 0.4;
+            // 腾空腿姿：双腿一前一后轻悬
+            const hover = Math.sin(state.simTime * 2.4) * 0.045;
+            lThighX = -0.30 + hover;
+            rThighX = -0.10 - hover;
+            lKneeX = 0.64 + hover * 0.4;
+            rKneeX = 0.46 - hover * 0.4;
           } else if (loco === 'jumpLand') {
             // 小猫轻点落地回弹：并膝柔和吸震后优雅起身
             const lp = clamp(jumpElapsed / 0.22, 0.0, 1.0);
@@ -1112,7 +1035,7 @@ export function createPoseController() {
             rThighX = -0.46 * lEnv;
             lKneeX = 0.82 * lEnv;
             rKneeX = 0.82 * lEnv;
-          } else if (procWalkAmp > 0.01 && !state.isSleepy && state.activity !== 'eating') {
+          } else if (procWalkAmp > 0.01 && !state.isSleepy) {
             const s = Math.sin(walkPhase);
             const c = Math.cos(walkPhase);
             lThighX = -s * 0.42; rThighX = s * 0.42;
@@ -1295,14 +1218,6 @@ export function createPoseController() {
             lArmY = -0.10; rArmY = 0.10;
             lForeY = -0.24; rForeY = 0.24;
             fingerCurl = 0.65;
-          } else if (state.activity === 'eating') {
-            const chew = Math.sin(state.simTime * 8.5);
-            spineX = 0.03 + breath * 0.015;
-            spineZ = Math.sin(state.simTime * 3.0) * 0.04;
-            rArmZ = 0.72; rArmY = 1.15; rArmX = 0.25;
-            rForeY = 1.55; rForeZ = -0.58 + chew * 0.08;
-            lArmZ = -1.16; lArmY = -0.22; lForeY = -0.45;
-            fingerCurl = 0.70;
           } else if (loco === 'jumpAnticipation') {
             // 淑女端庄微倾 + 双手轻收胸侧
             const sat = 1.0 - Math.exp(-jumpElapsed / 0.048);
@@ -1312,27 +1227,24 @@ export function createPoseController() {
             lForeY = -0.62; rForeY = 0.62;
             fingerCurl = 0.42;
           } else if (loco === 'jumpAscend' || loco === 'jumpFall') {
-            // 主动掌控方向的御风飞行上身：
-            // 推进中明显前倾 + 双臂顺风优雅后收（空气动力学御风感，绝不摊手乱飘）；悬停时平滑回正直立轻收双手
-            const s = flightSpeedNorm;
-            const floatWave = Math.sin(state.simTime * 2.2) * (1.0 - s * 0.45);
-            spineX = 0.06 + 0.24 * s - clamp(flightY * 0.08, -0.06, 0.08);
-            spineZ = -flightX * 0.06 + floatWave * 0.02;
-            chestX = 0.03 + 0.08 * s;
-            lShoulderZ = -0.02 - 0.06 * s; rShoulderZ = 0.02 + 0.06 * s;
-            // 推进中双臂顺风轻收于体侧偏后，悬停时柔曲轻收胸侧
-            lArmZ = -1.06 - 0.10 * s + floatWave * 0.03;
-            rArmZ = 1.06 + 0.10 * s - floatWave * 0.03;
-            lArmY = -0.22 + 0.48 * s;
-            rArmY = 0.22 - 0.48 * s;
-            lArmX = 0.10 + 0.16 * s;
-            rArmX = 0.10 + 0.16 * s;
-            lForeY = -0.52 * (1.0 - s * 0.55);
-            rForeY = 0.52 * (1.0 - s * 0.55);
-            lForeX = 0.14 + 0.12 * s;
-            rForeX = 0.14 + 0.12 * s;
+            // 腾空上身：微微前倾，双手轻收在胸侧
+            const floatWave = Math.sin(state.simTime * 2.2);
+            spineX = 0.06;
+            spineZ = floatWave * 0.02;
+            chestX = 0.03;
+            lShoulderZ = -0.02; rShoulderZ = 0.02;
+            lArmZ = -1.06 + floatWave * 0.03;
+            rArmZ = 1.06 - floatWave * 0.03;
+            lArmY = -0.22;
+            rArmY = 0.22;
+            lArmX = 0.10;
+            rArmX = 0.10;
+            lForeY = -0.52;
+            rForeY = 0.52;
+            lForeX = 0.14;
+            rForeX = 0.14;
             lForeZ = -0.04; rForeZ = 0.04;
-            fingerCurl = 0.42 - 0.14 * s;
+            fingerCurl = 0.42;
           } else if (loco === 'jumpLand') {
             const lp = clamp(jumpElapsed / 0.22, 0.0, 1.0);
             const lEnv = Math.sin(Math.pow(lp, 0.72) * Math.PI);
@@ -1348,19 +1260,6 @@ export function createPoseController() {
             lArmZ = -1.20; rArmZ = 1.20;
             lForeY = -0.25 - Math.max(0, s) * 0.25;
             rForeY = 0.25 + Math.max(0, -s) * 0.25;
-          } else if (state.typingPulse > 0.05 && state.currentMood !== 'celebrating') {
-            const p = state.typingPulse;
-            const side = state.typingHandSide || 1;
-            spineX = 0.05 + p * 0.025;
-            lArmZ = -0.84; rArmZ = 0.84;
-            lArmY = -0.58; rArmY = 0.58;
-            lArmX = 0.22; rArmX = 0.22;
-            lForeY = -1.04; rForeY = 1.04;
-            lForeX = 0.30 + (side > 0 ? p * 0.26 : -p * 0.05);
-            rForeX = 0.30 + (side < 0 ? p * 0.26 : -p * 0.05);
-            lHandZ = 0.16 + (side > 0 ? p * 0.18 : 0);
-            rHandZ = -0.16 - (side < 0 ? p * 0.18 : 0);
-            fingerCurl = 0.40;
           } else if (state.currentMood === 'thinking') {
             spineZ = 0.04;
             // 双手落点由 6.5 节按臂长求解；左手在坐姿下仍轻搭腿面
@@ -1418,28 +1317,6 @@ export function createPoseController() {
             lForeZ = -0.05; rForeZ = 0.05;
             lHandX = 0.12; rHandX = 0.12;
             fingerCurl = 0.58;
-          } else if (isAerialSeat && aerialSeat === 'starSwing') {
-            // 星月秋千坐姿上半身：双手优雅抬起轻扶两侧金色吊绳，随秋千轻柔悠荡
-            const sw = state.aerialSwingAngle || 0.0;
-            spineX = 0.04 + breath * 0.014;
-            spineZ = -sw * 0.35;
-            lArmZ = -0.76; rArmZ = 0.76;
-            lArmY = -0.34; rArmY = 0.34;
-            lArmX = 0.18; rArmX = 0.18;
-            lForeY = -0.96; rForeY = 0.96;
-            lForeX = 0.28; rForeX = 0.28;
-            lForeZ = 0.26; rForeZ = -0.26;
-            fingerCurl = 0.78;
-          } else if (isAerialSeat && aerialSeat === 'crescentMoon') {
-            // 悬浮弦月坐姿上半身：微倚月牙凹弧，一手轻扶月牙内侧、一手自然轻搭裙膝
-            spineX = -0.03 + breath * 0.014;
-            spineZ = (state.facingLeft ? -0.05 : 0.05) + Math.sin(state.simTime * 1.25) * 0.018;
-            lArmZ = -0.92; rArmZ = 0.96;
-            lArmY = -0.28; rArmY = 0.36;
-            lArmX = 0.16; rArmX = 0.16;
-            lForeY = -0.62; rForeY = 0.74;
-            lForeX = 0.22; rForeX = 0.20;
-            fingerCurl = 0.56;
           } else if (isSitting) {
             spineX = 0.06 + breath * 0.015;
             spineY = 0.02 * Math.sin(state.simTime * 1.2);
@@ -1478,7 +1355,7 @@ export function createPoseController() {
         const upperDriven = upperVrmaActive ? (vrmaCtrl.getActiveDrivenBones ? vrmaCtrl.getActiveDrivenBones() : null) : null;
         const canWriteUpper = (boneName) => !upperDriven || !upperDriven.has(boneName);
 
-        const isAnySitting = isLounge || isRoomSeated || isAerialSeat
+        const isAnySitting = isLounge || isRoomSeated
           || (!isRoomMode && (state.activity === 'sitting' || loco === 'sitEnter' || loco === 'sitIdle' || loco === 'sitExit'));
         const isDesktopCoding = !isRoomMode && !state.isGrabbed && !isAnySitting && !isJumpPhase
           && !isStretch && !state.isSleepy && procWalkAmp <= 0.01 && state.currentMood === 'coding';
@@ -1537,7 +1414,7 @@ export function createPoseController() {
               lThighY = 0.02;
               rThighY = -0.02;
             }
-          } else if (state.activity === 'sitting' || isAerialSeat) {
+          } else if (state.activity === 'sitting') {
             lThighZ = -0.11;
             rThighZ = 0.11;
           } else if (isJumpPhase) {
@@ -1747,7 +1624,7 @@ export function createPoseController() {
 
       // 6.5 手部落点：先定键盘位置、再用双骨 IK 把手放上去；随后叠加待机小动作
       applyHandGoals({
-        vrm, dtSec, state, rendererCtx, vrmaCtrl, room, loco, wantHologramKeyboard, isRoomDeskCoding, isRoomGaming, isRoomSeated, isRoomMode, isLounge, isAerialSeat, isJumpPhase, isRoomDeskThinking,
+        vrm, dtSec, state, rendererCtx, vrmaCtrl, room, loco, wantHologramKeyboard, isRoomDeskCoding, isRoomGaming, isRoomSeated, isRoomMode, isLounge, isJumpPhase, isRoomDeskThinking,
         legsPosed: wantProc > 0.5 && !isRoomWalking && loco !== 'walk' && loco !== 'jog' && loco !== 'crouchWalk'
       });
     }
@@ -1905,12 +1782,6 @@ export function createPoseController() {
         targets.relaxed = 0.68;
         targets.happy = 0;
         microTargets.Fcl_MTH_Fun = 0.12;
-      } else if (state.activity === 'eating') {
-        targets.happy = hasFineFaceMorphs ? 0.12 : 0.45;
-        targets.relaxed = 0.25;
-        microTargets.Fcl_EYE_Fun = 0.52;
-        microTargets.Fcl_BRW_Fun = 0.45;
-        microTargets.Fcl_MTH_Fun = 0.42;
       } else if (state.pettingGlow > 0.12) {
         const g = clamp(state.pettingGlow, 0, 1);
         targets.happy = hasFineFaceMorphs ? 0.06 * g : 0.48 * g;
@@ -2057,7 +1928,7 @@ export function createPoseController() {
 
       // 通用猫牙联动：若模型缺失 Fcl_MTH_SkinFung 但自带 VRM custom expression `catFang`，同步映射虎牙权重
       if (!cachedHasSkinFungMorph && typeof expr.getExpression === 'function' && expr.getExpression('catFang')) {
-        const mouthBusyForFang = state.smoothMouthOpen > 0.04 || state.activity === 'eating' || isLoungeNap || state.isSleepy;
+        const mouthBusyForFang = state.smoothMouthOpen > 0.04 || isLoungeNap || state.isSleepy;
         const targetCatFang = mouthBusyForFang ? 0.0 : clamp(microTargets.Fcl_MTH_SkinFung || 0.0, 0.0, 1.0);
         catFangCurrent += (targetCatFang - catFangCurrent) * exprLerp;
         if (catFangCurrent < 0.002) catFangCurrent = 0;
@@ -2094,45 +1965,9 @@ export function createPoseController() {
       } else if (isRoomApologizing || state.currentMood === 'apologizing') {
         // 报错委屈微嘟嘴（弥补厚刘海遮眉，增强情绪可读性）
         safeSet('aa', 0.08); safeSet('ih', 0); safeSet('ou', 0.22); safeSet('ee', 0); safeSet('oh', 0.10);
-      } else if (state.activity === 'eating') {
-        const chewMouth = Math.max(0, Math.sin(state.simTime * 9.5)) * 0.36;
-        safeSet('aa', chewMouth); safeSet('ih', 0); safeSet('ou', chewMouth * 0.35); safeSet('ee', 0); safeSet('oh', 0);
       } else {
         const actMouth = idleActFrame ? idleActFrame.mouth * idleActFrame.weight : 0.0;
         safeSet('aa', actMouth); safeSet('ih', 0); safeSet('ou', actMouth * 0.4); safeSet('ee', 0); safeSet('oh', 0);
-      }
-    }
-
-    // 9.5 特效舞台弹跳/星光悬浮的后置 Additive 下肢叠加（位于 vrm.update() 之前、独立于 proceduralBlend，保留上半身动捕并彻底消灭直腿僵尸跳）
-    if (humanoid && !isRoomMode && state.specialStage && state.specialStage.active) {
-      const sp = state.specialStage;
-      if (sp.mode === 'aurora_halo') {
-        // 星穹极光光环：仙气空中微屈轻悬 + 双脚尖柔和下垂绷直
-        const h = sp.env;
-        addBoneRot(humanoid, 'leftUpperLeg', -0.16 * h, 0.04 * h, -0.08 * h);
-        addBoneRot(humanoid, 'rightUpperLeg', -0.10 * h, -0.04 * h, 0.08 * h);
-        addBoneRot(humanoid, 'leftLowerLeg', 0.42 * h, 0, 0);
-        addBoneRot(humanoid, 'rightLowerLeg', 0.32 * h, 0, 0);
-        addBoneRot(humanoid, 'leftFoot', 0.32 * h, 0, 0);
-        addBoneRot(humanoid, 'rightFoot', 0.30 * h, 0, 0);
-      } else {
-        // spin_cheer / star_dance：偶像少女轻盈小蹦（波谷并膝轻压、波峰娇俏后勾小腿绷脚尖）
-        const lift = sp.hopLiftNorm; // 0(触地) -> 1(最高点)
-        const squash = sp.hopSquash; // 触地停顿微屈权重
-        const env = sp.env;
-        const asym = sp.mode === 'star_dance' ? Math.sin(sp.p * Math.PI * 6.0) * 0.10 : 0.06;
-        const thighL = (-0.28 * squash - 0.14 * lift - asym * lift) * env;
-        const thighR = (-0.28 * squash - 0.10 * lift + asym * lift) * env;
-        const kneeL = (0.52 * squash + 0.62 * lift + asym * 0.5 * lift) * env;
-        const kneeR = (0.52 * squash + 0.48 * lift - asym * 0.5 * lift) * env;
-        const footL = (0.32 * lift - 0.22 * squash) * env;
-        const footR = (0.30 * lift - 0.22 * squash) * env;
-        addBoneRot(humanoid, 'leftUpperLeg', thighL, 0.03 * env, -0.07 * env);
-        addBoneRot(humanoid, 'rightUpperLeg', thighR, -0.03 * env, 0.07 * env);
-        addBoneRot(humanoid, 'leftLowerLeg', kneeL, 0, 0);
-        addBoneRot(humanoid, 'rightLowerLeg', kneeR, 0, 0);
-        addBoneRot(humanoid, 'leftFoot', footL, 0, 0);
-        addBoneRot(humanoid, 'rightFoot', footR, 0, 0);
       }
     }
 
@@ -2212,7 +2047,7 @@ export function createPoseController() {
     // 12. 在 expressionManager 更新后叠加独立眉/眼/嘴微表情权重（眨眼与口型期间自动让位防穿模）
     if (hasFineFaceMorphs) {
       const eyeSuppression = clamp(1.0 - blinkVal * 1.15, 0.0, 1.0);
-      const mouthBusy = state.smoothMouthOpen > 0.04 || state.activity === 'eating';
+      const mouthBusy = state.smoothMouthOpen > 0.04;
       const mouthSuppression = mouthBusy ? clamp(1.0 - state.smoothMouthOpen * 1.4, 0.15, 1.0) : 1.0;
       const microLerp = Math.min(1.0, dtSec * 10.0);
 

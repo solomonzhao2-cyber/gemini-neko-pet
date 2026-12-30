@@ -49,3 +49,6 @@ models_3d/
 .idea/workspace.xml
 .idea/tasks.xml
 .vscode/settings.json
+
+# 做模型、做动画的资料（本机用，体积大，不入库）
+workshop/

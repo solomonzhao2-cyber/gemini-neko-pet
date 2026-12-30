@@ -4,8 +4,17 @@ import Foundation
 /// WHY-NOT: 不能让 AI 工具直接调用 App 包里的脚本：从网上下载的包带隔离标记，没做苹果公证时每次调用都会被系统拦下并弹窗；
 /// App 被挪走或删掉后也会一直报错。也不能用 copyItem，它会把隔离标记一起拷过来，所以读出内容重新写。
 public enum ConnectKitInstaller {
+    /// 已下线的旧脚本，升级时从数据目录清掉，避免老用户的插件继续调用
+    private static let retiredRelativePaths = ["plugin/hooks/session_start.sh"]
+
     public static func install(from source: URL, to destination: URL) {
         let fm = FileManager.default
+        for stale in retiredRelativePaths {
+            let target = destination.appendingPathComponent(stale)
+            if fm.fileExists(atPath: target.path) {
+                try? fm.removeItem(at: target)
+            }
+        }
         guard let paths = try? fm.subpathsOfDirectory(atPath: source.path) else { return }
         for path in paths {
             let from = source.appendingPathComponent(path)

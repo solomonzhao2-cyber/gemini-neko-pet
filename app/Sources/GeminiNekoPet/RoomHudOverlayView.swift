@@ -25,9 +25,8 @@ struct RoomHudOverlayView: View {
     private var room: RoomSnapshot? { viewModel.roomSnapshot }
 
     var body: some View {
-        let shouldShow = viewModel.displayMode == .cozyRoom
-            && viewModel.renderMode == .vrm
-            && viewModel.isRoomHudVisible
+        let shouldShow = viewModel.isCozyRoomActive && viewModel.isRoomHudVisible
+        let isBedroom = (room?.roomScene == .bedroom)
 
         GeometryReader { geo in
             let w = geo.size.width
@@ -59,14 +58,14 @@ struct RoomHudOverlayView: View {
                                 icon: sizeIcon(for: viewModel.roomWindowSizePreset),
                                 label: viewModel.roomWindowSizePreset.shortLabel,
                                 highlighted: false,
-                                help: "切换客厅画幅（当前：\(viewModel.roomWindowSizePreset.displayName)，点击切换 迷你角窗 / 标准 / 大窗）",
+                                help: "切换房间画幅（当前：\(viewModel.roomWindowSizePreset.displayName)，点击切换 迷你角窗 / 标准 / 大窗）",
                                 action: callbacks.onCycleSizePreset
                             )
                         } else {
                             RoomHudIconButton(
                                 icon: sizeIcon(for: viewModel.roomWindowSizePreset),
                                 highlighted: viewModel.roomWindowSizePreset == .compact,
-                                help: "切换客厅画幅（当前：\(viewModel.roomWindowSizePreset.displayName)，点击切换 迷你角窗 / 标准 / 大窗）",
+                                help: "切换房间画幅（当前：\(viewModel.roomWindowSizePreset.displayName)，点击切换 迷你角窗 / 标准 / 大窗）",
                                 action: callbacks.onCycleSizePreset
                             )
                         }
@@ -101,7 +100,7 @@ struct RoomHudOverlayView: View {
                                     icon: "video.fill",
                                     label: room?.cameraPreset.displayName ?? "柔跟中景",
                                     highlighted: false,
-                                    help: "切换客厅导演机位（柔跟中景 / 全景小窝 / 书桌近景 / 沙发近景）",
+                                    help: "切换房间导演机位（柔跟中景 / 全景小窝 / 桌前近景 / 休闲近景）",
                                     action: callbacks.onCycleCamera
                                 )
                                 RoomHudPillButton(
@@ -115,7 +114,7 @@ struct RoomHudOverlayView: View {
                                 RoomHudIconButton(
                                     icon: "video.fill",
                                     highlighted: false,
-                                    help: "切换客厅导演机位（当前：\(room?.cameraPreset.displayName ?? "柔跟中景")）",
+                                    help: "切换房间导演机位（当前：\(room?.cameraPreset.displayName ?? "柔跟中景")）",
                                     action: callbacks.onCycleCamera
                                 )
                                 RoomHudIconButton(
@@ -129,22 +128,16 @@ struct RoomHudOverlayView: View {
                             RoomHudIconButton(
                                 icon: (room?.lampOn ?? true) ? "lamp.desk.fill" : "lamp.desk",
                                 highlighted: room?.lampOn ?? true,
-                                help: (room?.lampOn ?? true) ? "关闭书桌与落地暖光灯" : "打开书桌与落地暖光灯",
+                                help: (room?.lampOn ?? true) ? "关闭房间暖光灯" : "打开房间暖光灯",
                                 action: callbacks.onToggleLamp
                             )
 
                             // 换房间写明文字，光靠图标用户找不到
                             RoomHudPillButton(
-                                icon: (room?.roomScene == .bedroom)
-                                    ? "sofa.fill"
-                                    : ((room?.bedroomUnlocked ?? false) ? "bed.double.fill" : "lock.fill"),
-                                label: (room?.roomScene == .bedroom) ? "去客厅" : "去卧室",
+                                icon: isBedroom ? "sofa.fill" : "bed.double.fill",
+                                label: isBedroom ? "去客厅" : "去卧室",
                                 highlighted: true,
-                                help: (room?.roomScene == .bedroom)
-                                    ? "回到客厅"
-                                    : ((room?.bedroomUnlocked ?? false)
-                                        ? "前往卧室"
-                                        : "卧室还锁着，点击查看还差多少好感度"),
+                                help: isBedroom ? "回到客厅" : "前往卧室",
                                 action: callbacks.onToggleRoomScene
                             )
 
@@ -154,19 +147,19 @@ struct RoomHudOverlayView: View {
                             RoomHudIconButton(
                                 icon: "laptopcomputer",
                                 highlighted: room?.activity == .deskCoding || room?.activity == .deskThinking,
-                                help: "唤她去书桌陪你写代码",
+                                help: isBedroom ? "唤她去电竞桌前" : "唤她去书桌陪你写代码",
                                 action: callbacks.onGoToDesk
                             )
                             RoomHudIconButton(
-                                icon: "sofa.fill",
+                                icon: isBedroom ? "bed.double.fill" : "sofa.fill",
                                 highlighted: room?.activity == .sofaSit,
-                                help: "唤她去布艺沙发坐下休息",
+                                help: isBedroom ? "唤她去床边坐下休息" : "唤她去布艺沙发坐下休息",
                                 action: callbacks.onSitSofa
                             )
                             RoomHudIconButton(
                                 icon: "moon.zzz.fill",
                                 highlighted: room?.activity == .sofaNap,
-                                help: "让她靠在沙发上打个盹",
+                                help: isBedroom ? "让她上床睡一会儿" : "让她靠在沙发上打个盹",
                                 action: callbacks.onNapSofa
                             )
                             // 伸懒腰只放右键面板：底栏再多一个按钮，最右边的「回桌面」会被挤出窗口

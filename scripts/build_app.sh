@@ -30,21 +30,15 @@ fi
 
 echo "[build_app] 组装原生 .app Bundle: $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/neko" "$APP_BUNDLE/Contents/Resources/neko_v2" "$APP_BUNDLE/Contents/Resources/tts/cache" "$APP_BUNDLE/Contents/Resources/live2d_web" "$APP_BUNDLE/Contents/Resources/vrm_web"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/neko_v2" "$APP_BUNDLE/Contents/Resources/voice" "$APP_BUNDLE/Contents/Resources/vrm_web"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod 755 "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-if [[ -d "$ROOT_DIR/assets/neko" ]]; then
-  cp "$ROOT_DIR"/assets/neko/*.png "$APP_BUNDLE/Contents/Resources/neko/" 2>/dev/null || true
-fi
 if [[ -d "$ROOT_DIR/assets/neko_v2" ]]; then
   cp -R "$ROOT_DIR/assets/neko_v2/." "$APP_BUNDLE/Contents/Resources/neko_v2/"
 fi
-if [[ -d "$ROOT_DIR/tts/cache" ]]; then
-  cp "$ROOT_DIR"/tts/cache/*.mp3 "$APP_BUNDLE/Contents/Resources/tts/cache/" 2>/dev/null || true
-fi
-if [[ -d "$ROOT_DIR/assets/live2d_web" ]]; then
-  cp -R "$ROOT_DIR/assets/live2d_web/." "$APP_BUNDLE/Contents/Resources/live2d_web/"
+if [[ -d "$ROOT_DIR/assets/voice" ]]; then
+  cp -R "$ROOT_DIR/assets/voice/." "$APP_BUNDLE/Contents/Resources/voice/"
 fi
 if [[ -d "$ROOT_DIR/assets/vrm_web" ]]; then
   cp -R "$ROOT_DIR/assets/vrm_web/." "$APP_BUNDLE/Contents/Resources/vrm_web/"
@@ -75,9 +69,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

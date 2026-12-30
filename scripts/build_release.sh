@@ -45,8 +45,10 @@ for name in "${ANIMATIONS[@]}"; do
   cp "$VRM_DIR/animations/$name.vrma" "$RES/vrm_bundle/animations/"
 done
 
-echo "[build_release] 去掉不能分发的预合成语音（会自动改用系统语音）..."
-rm -f "$RES"/tts/cache/*.mp3
+echo "[build_release] 确保不含不能分发的旧 edge-tts 语音与未核清和服小图..."
+rm -rf "$RES/tts"
+# 和服的参考图来源没核清，模型不带，选皮肤的图也不带
+rm -f "$RES"/neko_v2/skins/gemini_kimono.png
 
 # 调试信息里有本机用户名路径，发给别人前去掉
 strip -S -x "$APP/Contents/MacOS/GeminiNekoPet" 2>/dev/null
@@ -57,9 +59,11 @@ codesign --verify --strict "$APP"
 echo "[build_release] 核对包内素材..."
 VRM_COUNT="$(find "$APP" -name '*.vrm' | wc -l | tr -d ' ')"
 VRMA_COUNT="$(find "$APP" -name '*.vrma' | wc -l | tr -d ' ')"
-MP3_COUNT="$(find "$APP" -name '*.mp3' | wc -l | tr -d ' ')"
-if [[ "$VRM_COUNT" != "${#MODELS[@]}" || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$MP3_COUNT" != 0 ]]; then
-  echo "[build_release] 失败：素材数量不对（模型 $VRM_COUNT，动作 $VRMA_COUNT，语音 $MP3_COUNT）" >&2
+VOICE_MP3_COUNT="$(find "$RES/voice" -name '*.mp3' 2>/dev/null | wc -l | tr -d ' ')"
+TOTAL_MP3_COUNT="$(find "$APP" -name '*.mp3' | wc -l | tr -d ' ')"
+CUE_WAV_COUNT="$(find "$RES/voice/cues" -name '*.wav' 2>/dev/null | wc -l | tr -d ' ')"
+if [[ "$VRM_COUNT" != "${#MODELS[@]}" || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$VOICE_MP3_COUNT" != 30 || "$TOTAL_MP3_COUNT" != 30 || "$CUE_WAV_COUNT" != 2 ]]; then
+  echo "[build_release] 失败：素材数量不对（模型 $VRM_COUNT，动作 $VRMA_COUNT，角色语音 $VOICE_MP3_COUNT/$TOTAL_MP3_COUNT，提示音 $CUE_WAV_COUNT）" >&2
   exit 1
 fi
 if grep -rqF "$HOME" "$APP"; then

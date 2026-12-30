@@ -2,30 +2,18 @@ import Foundation
 import WebKit
 
 /// 自定义本地资源协议处理器
-/// - neko-live2d://app/...      -> live2d_web（PixiJS + Live2D）
-/// - neko-live2d://local/...    -> Application Support/GeminiNekoPet/live2d
-/// - neko-live2d://neko/...     -> neko_v2（2D 三阶素材）
 /// - neko-live2d://vrmapp/...   -> vrm_web（Three.js + @pixiv/three-vrm）
 /// - neko-live2d://vrmlocal/... -> Application Support/GeminiNekoPet/vrm
 /// WHY-NOT: file:// 下 WebGL/ESM importmap/fetch 加载本地模型与任意用户目录会触发 CORS 或权限拦截；
-/// 必须通过 WKURLSchemeHandler 提供严格防穿越的只读本地资源服务，并禁用缓存以便模型与皮肤一键热刷新。
+/// 必须通过 WKURLSchemeHandler 提供严格防穿越的只读本地资源服务，并禁用 HTTP 缓存以便模型一键热刷新。
 final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
-    private let appWebRoot: URL?
-    private let localLive2DRoot: URL
-    private let nekoEvolutionRoot: URL?
     private let vrmWebRoot: URL?
     private let localVRMRoot: URL
 
     init(
-        appWebRoot: URL?,
-        localLive2DRoot: URL,
-        nekoEvolutionRoot: URL?,
         vrmWebRoot: URL?,
         localVRMRoot: URL
     ) {
-        self.appWebRoot = appWebRoot?.standardizedFileURL
-        self.localLive2DRoot = localLive2DRoot.standardizedFileURL
-        self.nekoEvolutionRoot = nekoEvolutionRoot?.standardizedFileURL
         self.vrmWebRoot = vrmWebRoot?.standardizedFileURL
         self.localVRMRoot = localVRMRoot.standardizedFileURL
         super.init()
@@ -40,14 +28,6 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
 
         let baseRoot: URL
         switch host {
-        case "app":
-            guard let appWebRoot else { finishWithError(urlSchemeTask, status: 404); return }
-            baseRoot = appWebRoot
-        case "local":
-            baseRoot = localLive2DRoot
-        case "neko":
-            guard let nekoEvolutionRoot else { finishWithError(urlSchemeTask, status: 404); return }
-            baseRoot = nekoEvolutionRoot
         case "vrmapp":
             guard let vrmWebRoot else { finishWithError(urlSchemeTask, status: 404); return }
             baseRoot = vrmWebRoot

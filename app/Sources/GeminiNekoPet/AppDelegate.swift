@@ -1,23 +1,19 @@
 import AppKit
 import Darwin
+import NekoAssets
 import NekoCore
 import NekoIPC
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let configStore = AppConfigStore()
-    let careStateStore = CareStateStore()
-    let todoStore = TodoStore()
     lazy var chatMemory = ChatMemoryModel()
-    let live2DCatalog = Live2DModelCatalog()
     let vrmCatalog = VRMModelCatalog()
     lazy var config = configStore.load()
-    lazy var todoState = todoStore.load()
-    lazy var stateStore = PetStateStore(config: config, careState: careStateStore.load())
+    lazy var stateStore = PetStateStore(config: config)
     lazy var audioManager = AudioManager(config: config)
     lazy var voiceEngine = VoiceEngine(config: config, audioManager: audioManager)
     lazy var assetLoader = PetAssetLoader()
-    let typingPulseMonitor = TypingPulseMonitor()
     let globalHotKeyManager = GlobalHotKeyManager()
 
     var windowController: PetWindowController?
@@ -31,7 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 你离开时最后一次动键鼠的时刻；nil 表示人在
     var awaySince: Date?
     var quickChatController: QuickChatWindowController?
-    var todoController: TodoWindowController?
     var socketServer: UnixSocketServer?
     var periodicCheckTimer: Timer?
     var appNapActivityToken: NSObjectProtocol?
@@ -46,9 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastScalePreviewAt: TimeInterval = 0
     var pendingScaleThrottleItem: DispatchWorkItem?
     var pendingScalePreviewValue: Double?
-    var lastStudioPreviewAt: TimeInterval = 0
-    var pendingStudioThrottleItem: DispatchWorkItem?
-    var pendingStudioPreviewValue: VRMStudioConfig?
     var pendingCompletionSoundItems: [String: DispatchWorkItem] = [:]
     var appearanceObservation: NSKeyValueObservation?
     var lastSignatureLineAt: Date = .distantPast
@@ -61,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 禁用 macOS App Nap，避免长时间待机后本地 IPC 延迟或定时提醒停摆
         syncPowerActivity()
 
-        // 启动时同步落盘 persona_enabled 标记与本地 Live2D / VRM 目录结构
+        // 启动时同步落盘本地 VRM 目录结构与配置
         let isFirstLaunch = !FileManager.default.fileExists(atPath: configStore.fileURL.path)
         vrmCatalog.ensureDirectoriesExist()
         // 只有发布版安装包里有 vrm_bundle；自己编译的版本没有，这里什么也不做
@@ -84,7 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launchAtLoginStatus = LaunchAtLoginManager.currentStatus()
 
         let initialSnapshot = stateStore.snapshot()
-        let initialPack = assetLoader.spritePack(for: initialSnapshot.growth.effectiveStage)
+        assetLoader.litePersona = config.personaVoice
+        let initialPack = (config.renderMode == .vrm)
+            ? PetAssetLoader.emptyPack
+            : assetLoader.spritePack()
         let viewModel = PetViewModel(
             snapshot: initialSnapshot,
             soundMode: config.soundMode,
@@ -101,7 +96,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.quickActionController = makeQuickActionController(initialSnapshot: initialSnapshot)
 
         windowController.show()
-        setupTypingMonitor()
         setupGlobalHotKey()
         setupFullscreenMonitor()
         setupAppearanceObserver()
@@ -133,19 +127,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         periodicCheckTimer = nil
         pendingScaleThrottleItem?.cancel()
         pendingScaleThrottleItem = nil
-        pendingStudioThrottleItem?.cancel()
-        pendingStudioThrottleItem = nil
         cancelAllPendingCompletionSounds(reason: "app_terminate")
         appearanceObservation?.invalidate()
         appearanceObservation = nil
         fullscreenMonitor?.stop()
         fullscreenMonitor = nil
         globalHotKeyManager.teardown()
-        typingPulseMonitor.stop()
         quickActionController?.hide()
         settingsWindowController?.close()
         quickChatController?.close()
-        todoController?.close()
         voiceEngine.stopSpeaking()
         socketServer?.stop()
         socketServer = nil
@@ -163,8 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func refreshSettingsCatalogs() {
         settingsWindowController?.refreshCatalogs(
-            availableVRMModels: vrmCatalog.scanModels(),
-            availableVRMAnimations: vrmCatalog.scanAnimations()
+            availableVRMModels: vrmCatalog.scanModels()
         )
     }
 
@@ -203,23 +192,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    func copySocketPathToPasteboard() {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(NekoIPCDefaults.socketPath, forType: .string)
-    }
-
     func refreshUI(
         with snapshot: PetSnapshot,
-        headpatTriggered: Bool = false,
-        evolved: Bool = false
+        headpatTriggered: Bool = false
     ) {
-        windowController?.syncBedroomUnlock(intimacy: snapshot.care.intimacy)
         windowController?.update(
             snapshot: snapshot,
             soundMode: config.soundMode,
-            headpatTriggered: headpatTriggered,
-            evolved: evolved
+            headpatTriggered: headpatTriggered
         )
         let activeToy = windowController?.activeToyMode ?? .none
         let sitting = windowController?.isSittingOnWindow ?? false
@@ -227,7 +207,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hiddenByUser = windowController?.isHiddenByUser ?? false
         let hiddenByFullscreen = windowController?.isHiddenByFullscreen ?? false
         let isMuted = (config.soundMode == .muted)
-        let isCozyRoom = (config.displayMode == .cozyRoom && config.renderMode == .vrm)
+        let isVRMFallback = windowController?.isVRMFailedFallback ?? false
+        let isCozyRoom = windowController?.isCozyRoomActive ?? (config.displayMode == .cozyRoom && config.renderMode == .vrm)
         statusBarController?.update(
             snapshot: snapshot,
             renderStatus: renderStatusText,
@@ -241,46 +222,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isMuted: isMuted,
             isInteractionLocked: config.interactionLocked,
             isLiteMode: config.renderMode == .lite,
-            hidesDesktopPlay: config.shown.renderMode == .lite,
-            pomodoroFocusMinutes: config.pomodoroFocusMinutes,
-            pendingTodoCount: todoState.pendingCount,
+            canPlay: config.shown.renderMode == .lite,
             bossKeyEnabled: config.bossKeyEnabled,
             bossKeyShortcut: config.bossKeyShortcut,
             hotKeyStatus: hotKeyStatus,
-            callName: config.personaVoice.callName
+            callName: config.personaVoice.inlineName
         )
         quickActionController?.update(
             snapshot: snapshot,
             renderMode: config.shown.renderMode,
             animatesChibi: config.animatesChibi,
+            isVRMFailedFallback: isVRMFallback,
             displayMode: config.displayMode,
             roomScene: config.roomScene,
-            renderStatus: renderStatusText,
             activeToyMode: activeToy,
             activeAerialSeat: aerialSeat,
             isLoungingOnSofa: windowController?.isLoungingOnSofa ?? false,
             isNappingOnSofa: windowController?.isNappingOnSofa ?? false,
-            pomodoroFocusMinutes: config.pomodoroFocusMinutes,
-            pendingTodoCount: todoState.pendingCount,
             isCloseUp: windowController?.isCloseUp ?? false
-        )
-        todoController?.update(
-            todoState: todoState,
-            snapshot: snapshot,
-            avatarImage: assetLoader.image(for: snapshot.growth.effectiveStage, mood: .idle)
         )
         settingsWindowController?.update(
             snapshot: snapshot,
             config: config,
             renderStatus: renderStatusText,
-            activeToyMode: activeToy,
+            isVRMFailedFallback: isVRMFallback,
             isSittingOnWindow: sitting,
             isHiddenByUser: hiddenByUser,
             isHiddenByFullscreen: hiddenByFullscreen,
             hotKeyStatus: hotKeyStatus,
             launchAtLoginStatus: launchAtLoginStatus,
-            avatarProvider: { [weak self] stage in
-                self?.assetLoader.image(for: stage, mood: .idle)
+            avatarProvider: { [weak self] in
+                guard let self else { return nil }
+                return self.assetLoader.portraitImage(for: self.config.personaVoice)
             }
         )
     }

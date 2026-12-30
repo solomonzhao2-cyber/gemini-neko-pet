@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { isCool } from './vrm_skirt.js';
 import { CHAT_EMOTIONS } from './vrm_chat_emotion.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -34,8 +35,6 @@ let currentVrm = null;
 let currentModelURL = null;
 let loadGeneration = 0; // 单调递增加载代数，彻底防止快速切形态的并发 loadAsync 叠模竞态
 
-let chibiHeadScaleEnabled = false;
-
 const state = {
   facingLeft: false,
   currentMood: 'idle',
@@ -43,13 +42,6 @@ const state = {
   locomotionState: 'idle',
   locomotionSpeedRatio: 0.0,
   locomotionEnteredAt: 0.0,
-  flightVelX: 0.0,
-  flightVelY: 0.0,
-  smoothFlightX: 0.0,
-  smoothFlightY: 0.0,
-  aerialSeat: 'none',
-  aerialSwingAngle: 0.0,
-  aerialBobY: 0.0,
   moodEnteredAt: 0.0,
   celebratingHandDropped: false,
   isWalking: false,
@@ -59,8 +51,6 @@ const state = {
   isSleepy: false,
   pettingGlow: 0.0,
   cursorNear: false,
-  typingPulse: 0.0,
-  typingHandSide: 1,
   microIdleKind: null,
   idleActKey: null,
   microIdleStartAt: 0.0,
@@ -84,10 +74,6 @@ const state = {
   pokeExprUntil: 0.0,
   pokeExprName: 'happy',
   focusWinkUntil: 0.0,
-  specialActionId: null,
-  specialActionStartAt: 0.0,
-  specialActionUntil: 0.0,
-  specialStage: null,
   landingSquash: 0.0,
   proceduralBlend: 0.0,
   roomPose: null,
@@ -152,18 +138,6 @@ let lastRoomCelebratedSeq = -1;
 let lastRoomActivitySig = '';
 let lastRoomSnapshotSig = '';
 
-function applyChibiHeadScale(shouldReframe = true) {
-  if (!currentVrm || !currentVrm.humanoid) return;
-  const rawHead = currentVrm.humanoid.getRawBoneNode('head');
-  if (!rawHead) return;
-  const s = chibiHeadScaleEnabled ? 1.55 : 1.0;
-  rawHead.scale.set(s, s, s);
-  if (shouldReframe) {
-    rendererCtx.adjustFramingForChibiHead(chibiHeadScaleEnabled);
-  }
-  markActive();
-}
-
 const CALM_LOCOMOTION = new Set(['idle', 'sitIdle', 'loungeSit', 'loungeNap']);
 // 刚切换姿势（坐下、起身、坐具弹出）时先保持活跃帧率，等动作落定再降
 const CALM_SETTLE_MS = 1500;
@@ -197,7 +171,7 @@ function reactToPoke(region, exprSec) {
 
 function computeTargetFPS(nowMs) {
   const profile = rendererCtx.getQualityProfile();
-  const calmKey = `${state.locomotionState}|${state.aerialSeat}|${isWorkMood(state.currentMood) ? 'work' : state.currentMood}|${state.activity}`;
+  const calmKey = `${state.locomotionState}|${isWorkMood(state.currentMood) ? 'work' : state.currentMood}|${state.activity}`;
   if (calmKey !== calmSince.key) {
     calmSince.key = calmKey;
     calmSince.enteredAt = nowMs;
@@ -229,7 +203,7 @@ function computeTargetFPS(nowMs) {
   }
   // 幅度小、速度慢的状态（思考、敲代码、坐着、月亮 / 秋千、待机小动作）用待机帧率即可，肉眼看不出差别却省近一半绘制
   const isCalmMood = state.currentMood === 'idle' || state.currentMood === 'thinking' || state.currentMood === 'coding';
-  const isCalmActivity = state.activity === 'none' || state.activity === 'sitting' || state.activity === 'focusing';
+  const isCalmActivity = state.activity === 'none' || state.activity === 'sitting';
   if (
     !isCalmMood ||
     !isCalmActivity ||
@@ -326,23 +300,17 @@ function loop(nowMs) {
             }
           }
         }
-        // 小房间模式下立即复位透明桌宠的原点口袋沙发、空中幻化坐具与粒子，杜绝幽灵家具残留
-        if (furnitureCtrl.isActive() || furnitureCtrl.root.visible || (furnitureCtrl.aerialRoot && furnitureCtrl.aerialRoot.visible)) {
+        // 小房间模式下立即复位透明桌宠的原点口袋沙发与粒子，杜绝幽灵家具残留
+        if (furnitureCtrl.isActive() || furnitureCtrl.root.visible) {
           furnitureCtrl.resetImmediate();
         }
-        state.aerialSeat = 'none';
-        state.aerialSwingAngle = 0.0;
-        state.aerialBobY = 0.0;
       } else {
         state.roomPose = null;
         lastRoomWasWalking = false;
         lastRoomActivitySig = '';
         furnitureCtrl.update(dtSec, state.simTime, state, rendererCtx.getBaseModelHeight());
-        state.aerialSwingAngle = furnitureCtrl.getAerialSwingAngle ? furnitureCtrl.getAerialSwingAngle() : 0.0;
-        state.aerialBobY = furnitureCtrl.getAerialBobY ? furnitureCtrl.getAerialBobY() : 0.0;
         rendererCtx.setFurnitureFramingBlend(furnitureCtrl.getFramingBlend());
       }
-      computeSpecialActionStageState();
       poseCtrl.updatePoseAndExpressions({
         vrm: currentVrm,
         dtSec,
@@ -361,7 +329,7 @@ function loop(nowMs) {
         inRoom,
         rendererCtx
       });
-      applySpecialActionStageMotion();
+      updateVertexColorExposure(currentVrm);
       rendererCtx.scheduleShadowUpdate(targetFPS >= 58);
       rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
 
@@ -397,83 +365,6 @@ function loop(nowMs) {
   }
 }
 
-// 在 poseCtrl.updatePoseAndExpressions() 之前计算本帧特效阶段，彻底消除 1 帧滞后并驱动下肢屈膝/悬空叠加
-function computeSpecialActionStageState() {
-  if (!state.specialActionId || roomCtrl.isEnabled()) {
-    state.specialStage = null;
-    return;
-  }
-  if (state.simTime >= state.specialActionUntil) {
-    state.specialStage = null;
-    return;
-  }
-  const span = Math.max(0.1, state.specialActionUntil - state.specialActionStartAt);
-  const p = clamp((state.simTime - state.specialActionStartAt) / span, 0.0, 1.0);
-  const env = Math.sin(p * Math.PI);
-  const mode = state.specialActionId;
-
-  let hopLiftNorm = 0.0;
-  let hopSquash = 0.0;
-  if (mode === 'spin_cheer') {
-    // 转圈时脚下平稳，转完蹲一下再跳一次
-    const squashAt = (a, b) => (p > a && p < b ? Math.sin(((p - a) / (b - a)) * Math.PI) : 0.0);
-    hopSquash = squashAt(0.02, 0.18) + squashAt(0.58, 0.68) + squashAt(0.88, 0.98);
-    hopLiftNorm = squashAt(0.68, 0.88);
-  } else if (mode === 'star_dance') {
-    const frac = (p * 5.0) % 1.0;
-    // 前 24% 留出触地弹性屈膝停顿，后 76% 柔美轻盈腾空（告别尖点 |sin| 硬蹦）
-    if (frac < 0.24) {
-      hopSquash = Math.sin((frac / 0.24) * Math.PI);
-      hopLiftNorm = 0.0;
-    } else {
-      const airT = (frac - 0.24) / 0.76;
-      hopLiftNorm = Math.sin(airT * Math.PI);
-      hopSquash = 0.0;
-    }
-  } else if (mode === 'aurora_halo') {
-    hopLiftNorm = env;
-  }
-
-  state.specialStage = { active: true, mode, p, env, hopLiftNorm, hopSquash };
-}
-
-function applySpecialActionStageMotion() {
-  if (!state.specialActionId) return;
-  if (roomCtrl.isEnabled()) {
-    // 小房间模式下严禁舞台位移/转身覆写 avatarRoot.position.y 与 rotation.y，防止坐姿悬空或偏离导航朝向
-    state.specialActionId = null;
-    state.specialStage = null;
-    return;
-  }
-  const baseYaw = state.facingLeft ? -0.30 : 0.0;
-  if (state.simTime >= state.specialActionUntil) {
-    state.specialActionId = null;
-    state.specialStage = null;
-    rendererCtx.avatarRoot.position.y = 0;
-    rendererCtx.avatarRoot.rotation.z = 0;
-    rendererCtx.avatarRoot.rotation.y = baseYaw;
-    return;
-  }
-  const sp = state.specialStage;
-  if (!sp) return;
-  const { p, env, hopLiftNorm, hopSquash } = sp;
-
-  if (state.specialActionId === 'spin_cheer') {
-    const k = clamp((p - 0.14) / 0.48, 0.0, 1.0);
-    rendererCtx.avatarRoot.rotation.y = baseYaw + k * k * (3.0 - 2.0 * k) * Math.PI * 2.0;
-    rendererCtx.avatarRoot.position.y = (hopLiftNorm * 0.12 - hopSquash * 0.024) * env;
-    rendererCtx.avatarRoot.rotation.z = 0;
-  } else if (state.specialActionId === 'star_dance') {
-    rendererCtx.avatarRoot.rotation.y = baseYaw + Math.sin(p * Math.PI * 4.0) * 0.24 * env;
-    rendererCtx.avatarRoot.rotation.z = Math.sin(p * Math.PI * 6.0) * 0.075 * env;
-    rendererCtx.avatarRoot.position.y = (hopLiftNorm * 0.056 - hopSquash * 0.020) * env;
-  } else if (state.specialActionId === 'aurora_halo') {
-    rendererCtx.avatarRoot.rotation.y = baseYaw + Math.sin(p * Math.PI * 2.0) * 0.32 * env;
-    rendererCtx.avatarRoot.rotation.z = Math.sin(p * Math.PI * 2.0) * 0.03 * env;
-    rendererCtx.avatarRoot.position.y = 0.075 * env + Math.sin(p * Math.PI * 4.0) * 0.014 * env;
-  }
-}
-
 function disposeCurrentVrm() {
   stopLoopTimers();
   vrmaCtrl.reset();
@@ -490,6 +381,28 @@ function disposeCurrentVrm() {
   rendererCtx.purgeAvatarModels();
 }
 
+// 针对纯顶点色模型（白龙娘，顶点色为暗蓝夜光烘焙偏高且 Face shift=1）：
+// 在高辐照度灯光下（桌面日系晨光/黄昏落日、房间白天/落日开灯等）按实际总受光等比同步压低 color 与 shadeColorFactor，
+// 防止 NoToneMapping 高光削顶发白，同时严格保持亮暗同比例（杜绝 MToon 明暗反相），且绝不触碰描边或其他角色。
+const VERTEX_COLOR_EXPOSURE_CEILING = 1.56;
+function updateVertexColorExposure(vrm) {
+  if (!vrm || !vrm.userData || !vrm.userData.__nekoVCExposedMats || vrm.userData.__nekoVCExposedMats.length === 0) return;
+  const eff = roomCtrl.isEnabled()
+    ? roomCtrl.getEffectiveAvatarIrradiance()
+    : rendererCtx.getStudioEffectiveIrradiance();
+  const scale = eff > VERTEX_COLOR_EXPOSURE_CEILING
+    ? clamp(VERTEX_COLOR_EXPOSURE_CEILING / eff, 0.52, 1.0)
+    : 1.0;
+  if (Math.abs((vrm.userData.__nekoLastExposure ?? -1) - scale) < 0.002) return;
+  vrm.userData.__nekoLastExposure = scale;
+  for (const m of vrm.userData.__nekoVCExposedMats) {
+    const origCol = m.userData && m.userData.__nekoOrigColor;
+    if (origCol && m.color) m.color.copy(origCol).multiplyScalar(scale);
+    const origShade = m.userData && m.userData.__nekoOrigShade;
+    if (origShade && m.shadeColorFactor) m.shadeColorFactor.copy(origShade).multiplyScalar(scale);
+  }
+}
+
 async function loadVRM(modelURL, initialFacingLeft, options) {
   // WHY-NOT: 利用 WebGL preserveDrawingBuffer=true 特性：先停循环定格旧画面（不 clear），
   // 立刻 disposeCurrentVrm() 释放显存防双模型峰值翻倍，待新模型首帧 render 无缝覆盖实现零黑闪 + 单份显存。
@@ -499,9 +412,6 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
   state.facingLeft = !!initialFacingLeft;
   state.isSleepy = false;
   const nextQualityMode = (options && typeof options.qualityMode === 'string') ? options.qualityMode : null;
-  if (options) {
-    if (typeof options.chibiHead === 'boolean') chibiHeadScaleEnabled = options.chibiHead;
-  }
 
   try {
     const gltf = await loader.loadAsync(modelURL);
@@ -523,12 +433,26 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
     vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
     VRMUtils.rotateVRM0(vrm);
     // 白龙娘没有贴图，颜色画在顶点上；MToon 默认不看顶点颜色，模型里打了标记的才打开
+    // 同时登记非描边材质原始 color / shadeColorFactor，供高亮度灯光下等比压光防发白
+    const vcExposedMats = [];
+    const seenVcMats = new Set();
     vrm.scene.traverse((o) => {
       if (!o.isMesh) return;
       for (const m of [].concat(o.material)) {
-        if (m.userData && m.userData.nekoVertexColor && 'ignoreVertexColor' in m) m.ignoreVertexColor = false;
+        if (m && m.userData && m.userData.nekoVertexColor && 'ignoreVertexColor' in m) {
+          m.ignoreVertexColor = false;
+          if (!m.isOutline && m.side !== THREE.BackSide && !seenVcMats.has(m)) {
+            seenVcMats.add(m);
+            m.userData.__nekoOrigColor = m.color ? m.color.clone() : null;
+            m.userData.__nekoOrigShade = m.shadeColorFactor ? m.shadeColorFactor.clone() : null;
+            vcExposedMats.push(m);
+          }
+        }
       }
     });
+    vrm.userData = vrm.userData || {};
+    vrm.userData.__nekoVCExposedMats = vcExposedMats;
+    vrm.userData.__nekoLastExposure = -1;
     await rendererCtx.optimizeVrmTextures(vrm);
 
     if (myGen !== loadGeneration) {
@@ -546,9 +470,9 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
     rendererCtx.avatarRoot.rotation.set(0, state.facingLeft ? -0.30 : 0.0, 0);
     rendererCtx.avatarRoot.add(vrm.scene);
 
-    applyChibiHeadScale(false);
     rendererCtx.fitCameraToAvatar(vrm, true);
 
+    const skipInitialRender = Boolean(options && options.skipInitialRender && !roomCtrl.isEnabled());
     state.proceduralBlend = 1.0;
     poseCtrl.updatePoseAndExpressions({
       vrm,
@@ -557,18 +481,29 @@ async function loadVRM(modelURL, initialFacingLeft, options) {
       rendererCtx,
       vrmaCtrl
     });
-    rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
-    rendererCtx.sendAlphaMask(vrm);
+    if (!skipInitialRender) {
+      updateVertexColorExposure(vrm);
+      rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
+      if (!roomCtrl.isEnabled()) {
+        rendererCtx.sendAlphaMask(vrm);
+      }
+    }
 
     const metaVer = (vrm.meta && vrm.meta.metaVersion) ? String(vrm.meta.metaVersion) : 'unknown';
     const triCount = rendererCtx.countTriangles(vrm.scene);
 
-    isSleepingZeroFPS = false;
     const loadedNow = performance.now();
     lastInteractionAt = loadedNow;
     lastFrameAt = loadedNow;
     nextTargetFrameMs = loadedNow;
-    scheduleLoop();
+    if (skipInitialRender) {
+      // 目标为小房间时暂停 rAF，等待原生端紧随其后的 setDisplayMode('cozy_room') + renderRoomNow() 一次直出房间首帧，
+      // 彻底消除“先编译一遍 desktop_float 材质再整套重编房间材质”的双倍开销。
+      isSleepingZeroFPS = true;
+    } else {
+      isSleepingZeroFPS = false;
+      scheduleLoop();
+    }
 
     vrmaCtrl.preloadCore(
       () => myGen === loadGeneration,
@@ -606,7 +541,6 @@ window.nekoBridge = {
     const changed = rendererCtx.setQualityMode(mode);
     if (changed && currentModelURL) {
       loadVRM(currentModelURL, state.facingLeft, {
-        chibiHead: chibiHeadScaleEnabled,
         qualityMode: rendererCtx.getQualityMode()
       });
     }
@@ -636,31 +570,12 @@ window.nekoBridge = {
     state.facingLeft = !!flag;
     markActive();
   },
-  setWalking(flag) {
-    state.isWalking = !!flag;
-    if (state.isWalking) {
-      state.isSleepy = false;
-      if (state.locomotionState === 'idle') {
-        state.locomotionState = 'walk';
-        state.locomotionSpeedRatio = 1.0;
-        vrmaCtrl.applyLocomotion('walk', 1.0, state.simTime, { stateChanged: true });
-      }
-      markActive();
-    } else if (state.locomotionState === 'walk') {
-      state.locomotionState = 'idle';
-      state.locomotionSpeedRatio = 0.0;
-      vrmaCtrl.applyLocomotion('idle', 0.0, state.simTime, { stateChanged: true });
-    }
-  },
   setDisplayMode(mode) {
     const next = (mode === 'cozy_room') ? 'cozy_room' : 'desktop_float';
     poseCtrl.resetTransitionSnapshot();
     rendererCtx.setDisplayMode(next);
     roomCtrl.setEnabled(next === 'cozy_room');
     if (next === 'cozy_room') {
-      state.aerialSeat = 'none';
-      state.aerialSwingAngle = 0.0;
-      state.aerialBobY = 0.0;
       furnitureCtrl.resetImmediate();
       rendererCtx.setFurnitureFramingBlend(0.0);
       state.isGrabbed = false;
@@ -754,16 +669,6 @@ window.nekoBridge = {
     vrmaCtrl.applyLocomotion(next, ratio, state.simTime, { stateChanged });
     markActive();
   },
-  setFlightVelocity(vx, vy) {
-    state.flightVelX = clamp(Number(vx) || 0.0, -1.0, 1.0);
-    state.flightVelY = clamp(Number(vy) || 0.0, -1.0, 1.0);
-    markActive();
-  },
-  setAerialSeat(kind) {
-    const k = String(kind || 'none');
-    state.aerialSeat = (!roomCtrl.isEnabled() && (k === 'crescentMoon' || k === 'starSwing')) ? k : 'none';
-    markActive();
-  },
   setSleepy(flag) {
     state.isSleepy = !!flag;
     if (state.isSleepy) {
@@ -810,13 +715,6 @@ window.nekoBridge = {
     const fx = CHAT_EMOTIONS[emotion].fx;
     if (isNew && fx) emoteFxCtrl.triggerBurst(fx, state.simTime, 2.6);
     markActive();
-  },
-  triggerTypingPulse() {
-    state.isSleepy = false;
-    state.typingPulse = 1.0;
-    state.typingHandSide = -state.typingHandSide;
-    // WHY-NOT: 不要在这里延长活跃帧率；用户每敲一下键盘都会触发，打字期间会一直满速绘制，拖慢正在用的程序
-    if (isSleepingZeroFPS) markActive();
   },
   setMood(mood) {
     const next = mood || 'idle';
@@ -891,14 +789,11 @@ window.nekoBridge = {
     }
     markActive();
   },
-  setChibiHeadScale(enabled) {
-    chibiHeadScaleEnabled = !!enabled;
-    applyChibiHeadScale(true);
-  },
   setStudioParams(params) {
     rendererCtx.setStudioParams(params);
     markActive();
     if (currentVrm && !isPowerSuspended) {
+      updateVertexColorExposure(currentVrm);
       rendererCtx.renderer.render(rendererCtx.scene, rendererCtx.camera);
       const now = performance.now();
       if (now - lastMaskAt >= 180) {
@@ -906,45 +801,6 @@ window.nekoBridge = {
         rendererCtx.sendAlphaMask(currentVrm);
       }
     }
-  },
-  triggerEvolutionEffect() {
-    state.isSleepy = false;
-    state.pokeBounce = 1.0;
-    state.pokeExprName = 'happy';
-    state.pokeExprUntil = state.simTime + 2.2;
-    window.nekoBridge.playSpecialAction('spin_cheer');
-  },
-  playSpecialAction(actionId) {
-    const id = String(actionId || '');
-    if (!id) return;
-    // WHY-NOT: Claude 娘不做转圈欢呼，用户觉得不符合人设，别加回来
-    if (id === 'spin_cheer' && isCool(currentVrm)) return;
-    state.isSleepy = false;
-    state.isWalking = false;
-    state.specialActionId = id;
-    state.specialActionStartAt = state.simTime;
-    if (id === 'spin_cheer') {
-      state.specialActionUntil = state.simTime + 2.5;
-      state.pokeBounce = 1.0;
-      state.pokeExprName = 'happy';
-      state.pokeExprUntil = state.simTime + 2.5;
-    } else if (id === 'star_dance') {
-      state.specialActionUntil = state.simTime + 2.9;
-      state.pokeBounce = 0.85;
-      state.pokeExprName = 'happy';
-      state.pokeExprUntil = state.simTime + 2.9;
-    } else if (id === 'aurora_halo') {
-      state.specialActionUntil = state.simTime + 3.3;
-      state.pokeBounce = 0.7;
-      state.pokeExprName = 'relaxed';
-      state.pokeExprUntil = state.simTime + 3.3;
-    }
-    // 小房间里不做舞台位移，改用原地手势回应
-    if (roomCtrl.isEnabled()) {
-      state.specialActionId = null;
-      poseCtrl.playIdleAct(id === 'aurora_halo' ? 'greet' : 'salute');
-    }
-    markActive();
   },
   poke(nx, ny) {
     state.isSleepy = false;
@@ -973,8 +829,6 @@ window.nekoBridge = {
       activeVrmaKey: vrmaCtrl.getActiveKey(),
       idleActKey: state.idleActKey,
       isSofaVisible: furnitureCtrl.isSofaVisible(),
-      isAerialVisible: furnitureCtrl.isAerialVisible ? furnitureCtrl.isAerialVisible() : false,
-      aerialSeat: state.aerialSeat,
       furniturePop: furnitureCtrl.getPopProgress(),
       baseModelHeight: rendererCtx.getBaseModelHeight(),
       restHipsY: rendererCtx.getRestHipsY(),

@@ -1,12 +1,10 @@
 import Foundation
 
-/// 成长经验、陪伴计时、久坐与多部位点戳互动引擎（由 PetStateStore 统一协调）
+/// 久坐计时与多部位点戳互动引擎（由 PetStateStore 统一协调）
 struct GrowthCareEngine {
-    var growthXP: Int
     var headpatCount: Int = 0
     var lastHeadpatAt: Date?
     var lastSedentaryResetAt: Date
-    var lastCompanionAwardAt: Date
 
     private static let headpatReplies: [String] = [
         "呜喵～再摸头耳朵要融化啦 ♥",
@@ -16,66 +14,8 @@ struct GrowthCareEngine {
         "呼噜呼噜…有你在旁边敲代码真安心喵 ♥"
     ]
 
-    init(config: AppConfig, now: Date) {
-        self.growthXP = max(0, config.growthXP)
+    init(now: Date) {
         self.lastSedentaryResetAt = now
-        self.lastCompanionAwardAt = now
-    }
-
-    mutating func syncConfig(_ newConfig: AppConfig) {
-        self.growthXP = max(0, newConfig.growthXP)
-    }
-
-    func currentProgress(config: AppConfig) -> PetGrowthProgress {
-        let natural = PetGrowthSelection.naturalStage(
-            forXP: growthXP,
-            maidenThreshold: config.maidenGrowthXPThreshold,
-            matureThreshold: config.matureGrowthXPThreshold
-        )
-        let effective = config.growthSelection.resolvedStage(
-            forXP: growthXP,
-            maidenThreshold: config.maidenGrowthXPThreshold,
-            matureThreshold: config.matureGrowthXPThreshold
-        )
-        let nextXP: Int?
-        switch natural {
-        case .kitten:
-            nextXP = config.maidenGrowthXPThreshold
-        case .maiden:
-            nextXP = config.matureGrowthXPThreshold
-        case .mature:
-            nextXP = nil
-        }
-        return PetGrowthProgress(
-            xp: growthXP,
-            naturalStage: natural,
-            effectiveStage: effective,
-            nextStageXP: nextXP,
-            selection: config.growthSelection
-        )
-    }
-
-    /// 增加成长经验并检测是否触发跨阶段自然进化
-    mutating func awardGrowthXP(_ delta: Int, config: AppConfig) -> (updatedXP: Int?, evolvedStage: PetGrowthStage?) {
-        guard delta > 0 else { return (nil, nil) }
-        let before = currentProgress(config: config)
-        growthXP += delta
-        let after = currentProgress(config: config)
-        let evolved: PetGrowthStage? = (after.naturalStage > before.naturalStage && after.effectiveStage > before.effectiveStage)
-            ? after.effectiveStage
-            : nil
-        return (growthXP, evolved)
-    }
-
-    mutating func evaluateCompanionTick(config: AppConfig, now: Date) -> (updatedXP: Int?, evolvedStage: PetGrowthStage?)? {
-        let interval = max(30.0, config.companionTickSeconds)
-        guard now.timeIntervalSince(lastCompanionAwardAt) >= interval else {
-            return nil
-        }
-        let ticks = Int(now.timeIntervalSince(lastCompanionAwardAt) / interval)
-        guard ticks > 0 else { return nil }
-        lastCompanionAwardAt = lastCompanionAwardAt.addingTimeInterval(Double(ticks) * interval)
-        return awardGrowthXP(ticks * config.xpPerCompanionTick, config: config)
     }
 
     func isSedentaryDue(config: AppConfig, now: Date) -> Bool {
@@ -94,8 +34,6 @@ struct GrowthCareEngine {
         let voiceKey: VoicePhraseKey
         let soundCue: SoundCue
         let bubbleDuration: TimeInterval
-        let evolvedStage: PetGrowthStage?
-        let updatedXP: Int?
     }
 
     mutating func handlePoke(region: String, config: AppConfig, now: Date) -> PokeOutcome? {
@@ -105,11 +43,10 @@ struct GrowthCareEngine {
 
         headpatCount += 1
         lastHeadpatAt = now
-        let growthResult = awardGrowthXP(config.xpPerHeadpat, config: config)
 
         let normalized = region.lowercased()
-        var title: String
-        var reply: String
+        let title: String
+        let reply: String
         switch normalized {
         case "face":
             title = "捏捏脸蛋 ♥"
@@ -125,24 +62,15 @@ struct GrowthCareEngine {
             reply = Self.headpatReplies[(headpatCount - 1) % Self.headpatReplies.count]
         }
 
-        if let stage = growthResult.evolvedStage {
-            title = stage.evolutionBubbleTitle
-            reply = stage.evolutionBubbleBody
-        }
-
-        let voiceKey: VoicePhraseKey = (growthResult.evolvedStage != nil)
-            ? .stopOk
-            : ((headpatCount % 2 == 1) ? .headpat1 : .headpat2)
-        let duration = min(growthResult.evolvedStage != nil ? 6.5 : 3.8, config.bubbleDisplaySeconds)
+        let voiceKey: VoicePhraseKey = (headpatCount % 2 == 1) ? .headpat1 : .headpat2
+        let duration = min(3.8, config.bubbleDisplaySeconds)
 
         return PokeOutcome(
             title: title,
             reply: reply,
             voiceKey: voiceKey,
-            soundCue: growthResult.evolvedStage != nil ? .completion : .headpat,
-            bubbleDuration: duration,
-            evolvedStage: growthResult.evolvedStage,
-            updatedXP: growthResult.updatedXP
+            soundCue: .headpat,
+            bubbleDuration: duration
         )
     }
 }

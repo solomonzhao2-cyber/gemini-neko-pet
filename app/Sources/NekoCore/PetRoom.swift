@@ -440,8 +440,6 @@ public struct RoomSnapshot: Codable, Sendable, Equatable {
     public let celebrateInPlace: Bool
     /// P8 当前所在房间场景（客厅 / 专属卧室）
     public let roomScene: RoomSceneKind
-    /// P8 专属卧室是否已由好感度解锁（Lv.3 / intimacy >= 100）
-    public let bedroomUnlocked: Bool
 
     public init(
         seq: Int,
@@ -457,8 +455,7 @@ public struct RoomSnapshot: Codable, Sendable, Equatable {
         cameraPreset: RoomCameraPreset,
         lampOn: Bool,
         celebrateInPlace: Bool,
-        roomScene: RoomSceneKind = .livingRoom,
-        bedroomUnlocked: Bool = false
+        roomScene: RoomSceneKind = .livingRoom
     ) {
         self.seq = seq
         self.anchor = anchor
@@ -474,7 +471,6 @@ public struct RoomSnapshot: Codable, Sendable, Equatable {
         self.lampOn = lampOn
         self.celebrateInPlace = celebrateInPlace
         self.roomScene = roomScene
-        self.bedroomUnlocked = bedroomUnlocked
     }
 
     public func toBridgeJSONString() -> String {
@@ -506,12 +502,6 @@ public struct PetRoomDirector: Sendable {
     public static let bedWakeSeconds: TimeInterval = 1.2
     /// 卧室躺床睡觉至少持续多久才自主换活动（秒）；含换睡衣过场，太短会不停换衣服
     public static let bedSleepHoldSeconds: TimeInterval = 150.0
-    /// 进卧室所需好感度。测试版设为 0，一开始就能进；以后想恢复门槛改这一个数（原来是 100，对应亲密 Lv.3）
-    public static let bedroomUnlockIntimacy: Int = 0
-
-    public static func isBedroomUnlocked(intimacy: Int) -> Bool {
-        intimacy >= bedroomUnlockIntimacy
-    }
 
     /// P8.2 卧室床边分时段治愈问候（早安 / 午后小憩 / 晚安哄睡）
     public static func bedtimeGreeting(forHour hour: Int) -> (title: String, body: String) {
@@ -538,7 +528,6 @@ public struct PetRoomDirector: Sendable {
     public private(set) var lampOn: Bool
     public private(set) var celebrateInPlace: Bool = false
     public private(set) var roomScene: RoomSceneKind = .livingRoom
-    public private(set) var bedroomUnlocked: Bool = false
 
     private var isWorkLatched: Bool = false
     /// AI 干活时用户又亲自安排她去别处：听用户的，这一轮活干完之前不再拉回书桌
@@ -555,14 +544,12 @@ public struct PetRoomDirector: Sendable {
         cameraPreset: RoomCameraPreset = .smartFollow,
         lampOn: Bool = true,
         roomScene: RoomSceneKind = .livingRoom,
-        bedroomUnlocked: Bool = false,
         now: Date = Date()
     ) {
         self.weather = weather
         self.cameraPreset = cameraPreset
         self.lampOn = lampOn
-        self.bedroomUnlocked = bedroomUnlocked
-        self.roomScene = bedroomUnlocked ? roomScene : .livingRoom
+        self.roomScene = roomScene
         self.startedAt = now
         self.lastAutoHour = Calendar.current.component(.hour, from: now)
     }
@@ -583,46 +570,13 @@ public struct PetRoomDirector: Sendable {
             cameraPreset: cameraPreset,
             lampOn: lampOn,
             celebrateInPlace: celebrateInPlace,
-            roomScene: roomScene,
-            bedroomUnlocked: bedroomUnlocked
+            roomScene: roomScene
         )
     }
 
-    /// 同步专属卧室好感度解锁状态（若回退未解锁且当前在卧室则自动回退客厅）
-    @discardableResult
-    public mutating func setBedroomUnlocked(_ unlocked: Bool, now: Date = Date()) -> Bool {
-        var changed = false
-        if bedroomUnlocked != unlocked {
-            bedroomUnlocked = unlocked
-            changed = true
-        }
-        if !unlocked && roomScene == .bedroom {
-            roomScene = .livingRoom
-            currentAnchor = .sofa
-            fromAnchor = .sofa
-            currentActivity = .sofaSit
-            startedAt = now
-            walkDurationSec = 0.0
-            sitExitDurationSec = 0.0
-            sitEnterDurationSec = 0.0
-            celebrateInPlace = false
-            oneShotUntil = .distantPast
-            activityElapsed = 0.0
-            nextAutoDecisionIn = 18.0
-            changed = true
-        }
-        if changed {
-            seq += 1
-        }
-        return changed
-    }
-
-    /// 切换房间场景（客厅 ↔ 专属卧室）；未解锁时拒绝切入卧室并返回 false
+    /// 切换房间场景（客厅 ↔ 专属卧室）
     @discardableResult
     public mutating func setRoomScene(_ scene: RoomSceneKind, now: Date = Date()) -> Bool {
-        if scene == .bedroom && !bedroomUnlocked {
-            return false
-        }
         guard roomScene != scene else { return false }
         roomScene = scene
         // 切房瞬间直接就位于新房间的核心舒适锚点（客厅沙发 / 卧室星空床边），杜绝跨房穿墙步行
@@ -671,13 +625,11 @@ public struct PetRoomDirector: Sendable {
     public mutating func syncWorkSignal(
         isActivelyWorking: Bool,
         workMood: PetMood,
-        isPomodoroFocusing: Bool,
         now: Date = Date()
     ) -> Bool {
-        let wantWork = isActivelyWorking || isPomodoroFocusing
-        if wantWork {
+        if isActivelyWorking {
             workIdlePendingSince = nil
-            let desiredActivity: RoomActivityKind = (workMood == .thinking && !isPomodoroFocusing) ? .deskThinking : .deskCoding
+            let desiredActivity: RoomActivityKind = (workMood == .thinking) ? .deskThinking : .deskCoding
             activeWorkMood = workMood
             if !isWorkLatched {
                 isWorkLatched = true

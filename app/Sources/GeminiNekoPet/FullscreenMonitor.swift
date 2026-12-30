@@ -53,11 +53,13 @@ final class FullscreenMonitor {
 
     private func startTimer() {
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: Self.pollIntervalSeconds, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: Self.pollIntervalSeconds, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.evaluateNow()
             }
         }
+        timer.tolerance = 0.5
+        pollTimer = timer
     }
 
     private func installObservers() {

@@ -14,15 +14,13 @@ final class QuickActionViewModel {
     var snapshot: PetSnapshot
     var renderMode: RenderMode
     var animatesChibi: Bool = false
+    var isVRMFailedFallback: Bool = false
     var displayMode: PetDisplayMode = .cozyRoom
     var roomScene: RoomSceneKind = .livingRoom
-    var renderStatus: String = "Q 版动画"
     var activeToyMode: PetToyMode = .none
     var activeAerialSeat: PetAerialSeatKind = .none
     var isLoungingOnSofa: Bool = false
     var isNappingOnSofa: Bool = false
-    var pomodoroFocusMinutes: Int = 25
-    var pendingTodoCount: Int = 0
     var isCloseUp: Bool = false
     /// WHY-NOT: 纯 CLT 无 SwiftUIMacros，悬停高亮 ID 归口 @Observable，并在 hide() 时清空防止下次打开残留。
     var hoveredTileID: String?
@@ -41,21 +39,16 @@ struct QuickActionCallbacks {
     let onOpenConversation: (ConversationSummary) -> Void
     let onAcknowledgeAll: () -> Void
     let onOpenAlert: (AlertHistoryItem) -> Void
-    let onFeedDefaultSnack: () -> Void
     let onToggleLaserToy: () -> Void
     let onToggleYarnToy: () -> Void
     let onToggleAerialSeat: (PetAerialSeatKind) -> Void
     let onToggleSofaSit: () -> Void
     let onToggleSofaNap: () -> Void
-    let onTriggerStretch: () -> Void
-    let onTogglePomodoro: () -> Void
     let onOpenQuickChat: () -> Void
-    let onOpenTodo: () -> Void
     let onToggleCloseUp: () -> Void
     /// 去客厅 / 卧室；nil 表示回到桌面
     let onGoToPlace: (RoomSceneKind?) -> Void
-    let onCycleRenderMode: () -> Void
-    let onToggleLiteMode: () -> Void
+    let onSelectMode: (RenderMode) -> Void
     let onOpenSettings: () -> Void
 }
 
@@ -87,15 +80,13 @@ final class QuickActionOverlayController {
         snapshot: PetSnapshot,
         renderMode: RenderMode,
         animatesChibi: Bool,
+        isVRMFailedFallback: Bool = false,
         displayMode: PetDisplayMode,
         roomScene: RoomSceneKind,
-        renderStatus: String,
         activeToyMode: PetToyMode,
         activeAerialSeat: PetAerialSeatKind,
         isLoungingOnSofa: Bool,
         isNappingOnSofa: Bool,
-        pomodoroFocusMinutes: Int,
-        pendingTodoCount: Int,
         isCloseUp: Bool
     ) {
         let listChanged = viewModel.snapshot.conversations.map(\.id) != snapshot.conversations.map(\.id)
@@ -104,15 +95,13 @@ final class QuickActionOverlayController {
         viewModel.snapshot = snapshot
         viewModel.renderMode = renderMode
         viewModel.animatesChibi = animatesChibi
+        viewModel.isVRMFailedFallback = isVRMFailedFallback
         viewModel.displayMode = displayMode
         viewModel.roomScene = roomScene
-        viewModel.renderStatus = renderStatus
         viewModel.activeToyMode = activeToyMode
         viewModel.activeAerialSeat = activeAerialSeat
         viewModel.isLoungingOnSofa = isLoungingOnSofa
         viewModel.isNappingOnSofa = isNappingOnSofa
-        viewModel.pomodoroFocusMinutes = pomodoroFocusMinutes
-        viewModel.pendingTodoCount = pendingTodoCount
         viewModel.isCloseUp = isCloseUp
         if listChanged, let panel, panel.isVisible {
             resizeKeepingTop(panel)
@@ -162,20 +151,15 @@ final class QuickActionOverlayController {
                 onOpenConversation: { [weak self] item in self?.hide(); self?.callbacks.onOpenConversation(item) },
                 onAcknowledgeAll: { [weak self] in self?.callbacks.onAcknowledgeAll() },
                 onOpenAlert: { [weak self] item in self?.hide(); self?.callbacks.onOpenAlert(item) },
-                onFeedDefaultSnack: { [weak self] in self?.hide(); self?.callbacks.onFeedDefaultSnack() },
                 onToggleLaserToy: { [weak self] in self?.hide(); self?.callbacks.onToggleLaserToy() },
                 onToggleYarnToy: { [weak self] in self?.hide(); self?.callbacks.onToggleYarnToy() },
                 onToggleAerialSeat: { [weak self] kind in self?.hide(); self?.callbacks.onToggleAerialSeat(kind) },
                 onToggleSofaSit: { [weak self] in self?.hide(); self?.callbacks.onToggleSofaSit() },
                 onToggleSofaNap: { [weak self] in self?.hide(); self?.callbacks.onToggleSofaNap() },
-                onTriggerStretch: { [weak self] in self?.hide(); self?.callbacks.onTriggerStretch() },
-                onTogglePomodoro: { [weak self] in self?.hide(); self?.callbacks.onTogglePomodoro() },
                 onOpenQuickChat: { [weak self] in self?.hide(); self?.callbacks.onOpenQuickChat() },
-                onOpenTodo: { [weak self] in self?.hide(); self?.callbacks.onOpenTodo() },
                 onToggleCloseUp: { [weak self] in self?.hide(); self?.callbacks.onToggleCloseUp() },
                 onGoToPlace: { [weak self] scene in self?.hide(); self?.callbacks.onGoToPlace(scene) },
-                onCycleRenderMode: { [weak self] in self?.hide(); self?.callbacks.onCycleRenderMode() },
-                onToggleLiteMode: { [weak self] in self?.hide(); self?.callbacks.onToggleLiteMode() },
+                onSelectMode: { [weak self] mode in self?.hide(); self?.callbacks.onSelectMode(mode) },
                 onOpenSettings: { [weak self] in self?.hide(); self?.callbacks.onOpenSettings() }
             )
             let hosting = NSHostingView(rootView: QuickActionPanelView(

@@ -87,6 +87,15 @@ struct AgentConnectorTests {
         #expect(connector.status(of: .claudeCode) == .connected)
         #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == real.path)
         #expect(try String(contentsOf: real, encoding: .utf8).contains("dispatch.sh"))
+        // 少了弹权限的即时信号，就是旧版接入，再点一次就补上
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: real)) as? [String: Any])
+        var hooks = try #require(root["hooks"] as? [String: Any])
+        #expect(hooks.removeValue(forKey: "PermissionRequest") != nil)
+        root["hooks"] = hooks
+        try JSONSerialization.data(withJSONObject: root).write(to: real)
+        #expect(connector.status(of: .claudeCode) == .outdated)
+        #expect(connector.connect(.claudeCode) == .done)
+        #expect(connector.status(of: .claudeCode) == .connected)
         #expect(connector.disconnect(.claudeCode) == .done)
         #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == real.path)
         let after = try JSONSerialization.jsonObject(with: Data(contentsOf: real)) as? NSDictionary

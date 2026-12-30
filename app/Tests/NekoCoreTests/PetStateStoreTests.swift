@@ -331,23 +331,23 @@ struct PetStateStoreTests {
             .appendingPathComponent("neko-s4-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        // 1) 模拟切片 3 老版仅含 soundMode 的 config.json，验证向后兼容解码不崩且补默认值
+        // 1) 模拟切片 3 老版仅含 soundMode 的 config.json + 历史残留 persona_enabled，验证向后兼容解码不崩且主动清理旧开关
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         let cfgURL = tmpDir.appendingPathComponent("config.json")
-        let flagURL = tmpDir.appendingPathComponent("persona_enabled")
-        try Data(#"{"soundMode":"important_only"}"#.utf8).write(to: cfgURL)
+        let legacyPersonaFlagURL = tmpDir.appendingPathComponent("persona_enabled")
+        try Data("1\n".utf8).write(to: legacyPersonaFlagURL)
+        try Data(#"{"soundMode":"important_only","personaInjectionEnabled":true}"#.utf8).write(to: cfgURL)
 
-        let cfgStore = AppConfigStore(fileURL: cfgURL, personaFlagURL: flagURL)
+        let cfgStore = AppConfigStore(fileURL: cfgURL)
         var loaded = cfgStore.load()
         #expect(loaded.soundMode == .importantOnly)
         #expect(loaded.voiceEnabled == false) // 用户嫌合成语音难听，默认改为关闭
         #expect(loaded.wanderEnabled == true)
-        #expect(loaded.personaInjectionEnabled == false)
+        #expect(!FileManager.default.fileExists(atPath: legacyPersonaFlagURL.path))
 
-        // 2) 开启人设开关并保存，验证 persona_enabled 同步写入 "1"
-        loaded.personaInjectionEnabled = true
+        // 2) 保存配置后不会再写回 persona_enabled
         cfgStore.save(loaded)
-        #expect(try String(contentsOf: flagURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "1")
+        #expect(!FileManager.default.fileExists(atPath: legacyPersonaFlagURL.path))
 
         // 3) 久坐提醒计时器验证（设为 120s：119s 不触发，120s 触发一次且重置计时，121s 不重复触发）
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -364,34 +364,12 @@ struct PetStateStoreTests {
         #expect(stateStore.evaluateSedentaryReminder(now: t0.addingTimeInterval(121)) == nil)
     }
 
-    @Test("Live2D 模型目录扫描、Core 运行时校验与多部位点戳反应")
-    func live2DCatalogAndMultiRegionPoke() throws {
-        let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("neko-l2d-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
-
-        let catalog = Live2DModelCatalog(rootURL: tmpDir)
-        catalog.ensureDirectoriesExist()
-
-        let c4Dir = catalog.modelsDirectoryURL.appendingPathComponent("mao_pro", isDirectory: true)
-        let c2Dir = catalog.modelsDirectoryURL.appendingPathComponent("tororo", isDirectory: true)
-        try FileManager.default.createDirectory(at: c4Dir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: c2Dir, withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: c4Dir.appendingPathComponent("mao_pro.model3.json"))
-        try Data("{}".utf8).write(to: c2Dir.appendingPathComponent("tororo.model.json"))
-
-        let models = catalog.scanModels()
-        #expect(models.count == 2)
-        #expect(models.first(where: { $0.displayName == "mao_pro" })?.cubismVersion == .cubism4)
-        #expect(models.first(where: { $0.displayName == "tororo" })?.cubismVersion == .cubism2)
-
-        // 无 Core 时不可运行，返回 nil 触发静态立绘自动回退
-        #expect(catalog.resolveActiveModel(preferredRelativePath: nil) == nil)
-
-        // 仅放 Cubism4 Core 后可解析到 mao_pro
-        try Data("// core".utf8).write(to: catalog.runtimeDirectoryURL.appendingPathComponent("live2dcubismcore.min.js"))
-        let resolved = catalog.resolveActiveModel(preferredRelativePath: nil)
-        #expect(resolved?.relativePath == "mao_pro/mao_pro.model3.json")
+    @Test("多部位点戳反应与旧版 Live2D 配置兼容解码")
+    func multiRegionPokeAndLegacyConfigMigration() throws {
+        // 旧版含 renderMode="auto" 与 selectedLive2DModel 的 config.json 须无损解码并自动迁至 .vrm
+        let legacyJSON = #"{"renderMode":"auto","selectedLive2DModel":"mao_pro/mao_pro.model3.json"}"#
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.renderMode == .vrm)
 
         // 多部位点戳差异化回复验证
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -402,61 +380,6 @@ struct PetStateStoreTests {
         #expect(facePoke.bubble?.title == "捏捏脸蛋 ♥")
         let tailPoke = store.handlePoke(region: "tail", now: t0.addingTimeInterval(1.0))
         #expect(tailPoke.bubble?.title == "尾巴警告 ✦")
-    }
-
-    @Test("三阶成长进化（Q 版→元气→星辰）、陪伴成长巡检与手动形态锁定")
-    func threeStageGrowthEvolutionAndManualSelection() throws {
-        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        var cfg = AppConfig.default
-        cfg.maidenGrowthXPThreshold = 50
-        cfg.matureGrowthXPThreshold = 100
-        cfg.xpPerTaskCompletion = 30
-        cfg.xpPerHeadpat = 10
-        cfg.xpPerCompanionTick = 20
-        cfg.companionTickSeconds = 60
-        cfg.headpatCooldownSeconds = 0.2
-
-        let store = PetStateStore(config: cfg, now: t0)
-        #expect(store.snapshot(now: t0).growth.effectiveStage == .kitten)
-        #expect(store.snapshot(now: t0).growth.xp == 0)
-
-        // 1) 完成一次任务 (+30 XP)：仍为 Q 版
-        let s1 = store.handle(PetEvent(kind: .stop, conversationId: "g-1", status: "ok", fullyIdle: true, timestamp: t0.addingTimeInterval(1)))
-        #expect(s1.updatedGrowthXP == 30)
-        #expect(s1.evolvedToStage == nil)
-        #expect(s1.snapshot.growth.effectiveStage == .kitten)
-
-        // 2) 报错任务绝不给成长经验；挂起 Stop(fullyIdle: false) 也不给经验
-        let bg = store.handle(PetEvent(kind: .stop, conversationId: "g-2", status: "ok", fullyIdle: false, timestamp: t0.addingTimeInterval(2)))
-        #expect(bg.updatedGrowthXP == nil)
-        let err = store.handle(PetEvent(kind: .stop, conversationId: "g-3", status: "error", fullyIdle: true, timestamp: t0.addingTimeInterval(3)))
-        #expect(err.updatedGrowthXP == nil)
-
-        // 3) 摸头两次 (+20 XP -> 总 50 XP)：自动进化为 Lv.2 少女
-        let p1 = store.handleHeadpat(now: t0.addingTimeInterval(4))
-        #expect(p1.updatedGrowthXP == 40)
-        #expect(p1.evolvedToStage == nil)
-        let p2 = store.handleHeadpat(now: t0.addingTimeInterval(5))
-        #expect(p2.updatedGrowthXP == 50)
-        #expect(p2.evolvedToStage == .maiden)
-        #expect(p2.snapshot.growth.effectiveStage == .maiden)
-        #expect(p2.bubble?.title == PetGrowthStage.maiden.evolutionBubbleTitle)
-
-        // 4) 陪伴计时满 3 个周期 (+60 XP -> 总 110 XP)：自动进化为 Lv.3 星辰完全体
-        let comp = store.evaluateCompanionGrowth(now: t0.addingTimeInterval(180))
-        #expect(comp?.updatedGrowthXP == 110)
-        #expect(comp?.evolvedToStage == .mature)
-        #expect(comp?.snapshot.growth.effectiveStage == .mature)
-        #expect(comp?.snapshot.growth.nextStageXP == nil)
-
-        // 5) 手动锁定回 Q 版形态，但不丢失累计成长值
-        cfg.growthXP = 110
-        cfg.growthSelection = .kitten
-        store.updateConfig(cfg)
-        let snapManual = store.snapshot(now: t0.addingTimeInterval(185))
-        #expect(snapManual.growth.xp == 110)
-        #expect(snapManual.growth.naturalStage == .mature)
-        #expect(snapManual.growth.effectiveStage == .kitten)
     }
 
     @Test("3D VRM 目录扫描、偏好解析与配置持久化")
@@ -485,13 +408,31 @@ struct PetStateStoreTests {
         var cfg = AppConfig.default
         cfg.renderMode = .vrm
         cfg.selectedVRMModel = "neko/maiden.vrm"
-        cfg.vrmChibiHeadScaleEnabled = true
+        cfg.vrmQualityMode = .high
         cfgStore.save(cfg)
 
         let loaded = cfgStore.load()
         #expect(loaded.renderMode == .vrm)
         #expect(loaded.selectedVRMModel == "neko/maiden.vrm")
-        #expect(loaded.vrmChibiHeadScaleEnabled == true)
+        #expect(loaded.vrmQualityMode == .high)
+
+        // 老版本 config.json 含已移除的 vrmChibiHeadScaleEnabled / pomodoro / bongoCat / persona 字段仍无损解码
+        let legacyJSON = """
+        {
+          "renderMode": "vrm",
+          "selectedVRMModel": "neko/maiden.vrm",
+          "vrmChibiHeadScaleEnabled": true,
+          "bongoCatTypingEnabled": true,
+          "personaInjectionEnabled": true,
+          "pomodoroFocusMinutes": 30,
+          "growthXP": 888,
+          "petScale": 1.15
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(AppConfig.self, from: Data(legacyJSON.utf8))
+        #expect(legacyDecoded.renderMode == .vrm)
+        #expect(legacyDecoded.selectedVRMModel == "neko/maiden.vrm")
+        #expect(abs(legacyDecoded.petScale - 1.15) < 0.001)
     }
 
     @Test("没选模型时用 Gemini 娘，停用的旧猫娘不再出现")
@@ -522,23 +463,18 @@ struct PetStateStoreTests {
         }
         #expect(catalog.resolveActiveModel(preferredRelativePath: "alpha.vrm")?.relativePath == "alpha.vrm")
 
-        // 4) 老存档缺配饰字段，星尘币和亲密度不丢；买过的配饰记录也原样留着
-        let care = try JSONDecoder().decode(CareState.self, from: Data(#"{"stardustCoins":42,"intimacy":88}"#.utf8))
-        #expect(care.stardustCoins == 42 && care.intimacy == 88 && care.unlockedAccessories.isEmpty)
-        let bought = try JSONDecoder().decode(CareState.self, from: Data(#"{"unlockedAccessories":["mini_crown"]}"#.utf8))
-        #expect(bought.unlockedAccessories == ["mini_crown"])
-
-        // 5) 历史配置文件中的废弃 renderMode "evolution" 应无损迁移为 .sprite
+        // 4) 历史配置文件中的废弃 renderMode "evolution" 应无损迁移为 .sprite
         let legacyJSON = Data(#"{"renderMode":"evolution"}"#.utf8)
         let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
         #expect(decodedLegacy.renderMode == .sprite)
     }
 
-    @Test("配置未知枚举值逐字段容错不清空 growthXP，且支持 VRMQualityMode 持久化")
-    func configUnknownEnumFallbackPreservesGrowthXP() throws {
+    @Test("配置未知枚举值逐字段容错不清空持久化数据，且支持 VRMQualityMode 持久化")
+    func configUnknownEnumFallbackPreservesData() throws {
         let futureJSON = Data(#"""
         {
           "growthXP": 4505,
+          "petScale": 1.24,
           "renderMode": "future_mode_v9",
           "soundMode": "future_sound_v9",
           "growthSelection": "future_stage_v9",
@@ -546,15 +482,14 @@ struct PetStateStoreTests {
         }
         """#.utf8)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: futureJSON)
-        #expect(decoded.growthXP == 4505)
+        #expect(abs(decoded.petScale - 1.24) < 0.001)
         #expect(decoded.renderMode == AppConfig.default.renderMode)
         #expect(decoded.soundMode == AppConfig.default.soundMode)
-        #expect(decoded.growthSelection == AppConfig.default.growthSelection)
         #expect(decoded.vrmQualityMode == .balanced)
 
-        let ecoJSON = Data(#"{"growthXP": 120, "vrmQualityMode": "eco"}"#.utf8)
+        let ecoJSON = Data(#"{"petScale": 0.92, "vrmQualityMode": "eco"}"#.utf8)
         let decodedEco = try JSONDecoder().decode(AppConfig.self, from: ecoJSON)
-        #expect(decodedEco.growthXP == 120)
+        #expect(abs(decodedEco.petScale - 0.92) < 0.001)
         #expect(decodedEco.vrmQualityMode == .eco)
     }
 
@@ -620,13 +555,13 @@ struct PetStateStoreTests {
 
         let badShortcutJSON = Data(#"""
         {
-          "growthXP": 88,
+          "petScale": 1.18,
           "bossKeyEnabled": true,
           "bossKeyShortcut": { "keyCode": 4, "carbonModifiers": 0 }
         }
         """#.utf8)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: badShortcutJSON)
-        #expect(decoded.growthXP == 88)
+        #expect(abs(decoded.petScale - 1.18) < 0.001)
         #expect(decoded.bossKeyEnabled == true)
         #expect(decoded.bossKeyShortcut == .default)
 
@@ -790,17 +725,17 @@ struct PetStateStoreTests {
         #expect(restored.y >= laptopVisible.minY + 24)
         #expect(restored.y + scaledSize.height <= laptopVisible.maxY - 24)
 
-        // 4) AppConfig 解码超界缩放/透明度自动夹紧且保留 growthXP
+        // 4) AppConfig 解码超界缩放/透明度自动夹紧且保留其他有效配置
         let badJSON = Data(#"""
         {
-          "growthXP": 199,
+          "roomScene": "bedroom",
           "petScale": 9.9,
           "petOpacity": -0.5,
           "interactionLocked": true
         }
         """#.utf8)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: badJSON)
-        #expect(decoded.growthXP == 199)
+        #expect(decoded.roomScene == .bedroom)
         #expect(decoded.petScale == 1.35)
         #expect(decoded.petOpacity == 0.35)
         #expect(decoded.interactionLocked == true)
@@ -824,7 +759,6 @@ struct PetStateStoreTests {
         let subStop = store.handle(PetEvent(kind: .stop, conversationId: "sub-late", status: "ok", terminationReason: "NO_TOOL_CALL", fullyIdle: true, isSubagent: true, timestamp: t0.addingTimeInterval(2)))
         #expect(subStop.soundCue == nil)
         #expect(subStop.bubble == nil)
-        #expect(subStop.updatedGrowthXP == nil)
         #expect(subStop.snapshot.unreadCount == 0)
         #expect(store.sessionState(for: "sub-late") == nil)
         // 绝不能因残留 pendingTools 在 20s 后触发卡审批误报
@@ -868,6 +802,7 @@ struct PetStateStoreTests {
         let legacyDefaultJSON = Data(#"""
         {
           "growthXP": 4695,
+          "petScale": 1.15,
           "approvalReminderEnabled": true,
           "fastToolApprovalTimeoutSeconds": 15,
           "slowToolApprovalTimeoutSeconds": 60,
@@ -876,7 +811,7 @@ struct PetStateStoreTests {
         """#.utf8)
         let migratedDefault = try JSONDecoder().decode(AppConfig.self, from: legacyDefaultJSON)
         #expect(migratedDefault.configVersion == AppConfig.currentConfigVersion)
-        #expect(migratedDefault.growthXP == 4695)
+        #expect(abs(migratedDefault.petScale - 1.15) < 0.001)
         #expect(migratedDefault.approvalReminderEnabled == false)
         #expect(migratedDefault.slowToolNameKeywords.contains("mcp"))
         #expect(migratedDefault.offlineFallbackSoundEnabled == false)
@@ -964,16 +899,10 @@ struct PetStateStoreTests {
         for (idx, kind) in allKinds.enumerated() {
             let now = previewStart.addingTimeInterval(TimeInterval(idx))
             let eff = store.preview(kind, now: now)
-            #expect(eff.updatedCareState == nil)
-            #expect(eff.updatedGrowthXP == nil)
             #expect(eff.bubble?.isAlert != true)
             #expect(store.sessionState(for: "preview") == nil)
 
             let snap = eff.snapshot
-            #expect(snap.care.stardustCoins == baseline.care.stardustCoins)
-            #expect(snap.care.intimacy == baseline.care.intimacy)
-            #expect(snap.care.totalTasksRewarded == baseline.care.totalTasksRewarded)
-            #expect(snap.growth.xp == baseline.growth.xp)
             #expect(snap.unreadCount == baseline.unreadCount)
             #expect(snap.unreadAgents == baseline.unreadAgents)
             #expect(snap.unreadAlertIDs == baseline.unreadAlertIDs)
@@ -983,14 +912,19 @@ struct PetStateStoreTests {
             if kind == .waiting {
                 #expect(snap.mood == .thinking)
                 #expect(snap.previewNeedsYou == true)
+                #expect(snap.previewSleepy == false)
                 #expect(eff.soundCue == .attention)
                 let frame = liteDirector.step(
                     LiteInputs(snapshot: snap, isDragged: false, isHeadpatted: false),
                     now: TimeInterval(idx + 1)
                 )
                 #expect(frame.pose == .waiting)
+            } else if kind == .sleepy {
+                #expect(snap.previewNeedsYou == false)
+                #expect(snap.previewSleepy == true)
             } else {
                 #expect(snap.previewNeedsYou == false)
+                #expect(snap.previewSleepy == false)
             }
         }
 
@@ -1009,5 +943,123 @@ struct PetStateStoreTests {
         let sedentaryDue = store.evaluateSedentaryReminder(now: t0.addingTimeInterval(45 * 60 + 1))
         #expect(sedentaryDue != nil)
         #expect(sedentaryDue?.snapshot.unreadCount == 2)
+    }
+
+    @Test("预录角色语音轮播、旧系统音迁移与等你确认语音键")
+    func preRecordedVoiceRotationAndLegacySoundMigration() throws {
+        // 1) 每角色 5 种场合按 3/2/2/2/1 轮着说，且角色之间游标独立
+        var rotator = VoiceClipRotator()
+        #expect(rotator.nextRelativePath(for: .neko, phraseKey: .stopOk) == "gemini/done_1.mp3")
+        #expect(rotator.nextRelativePath(for: .neko, phraseKey: .stopOk) == "gemini/done_2.mp3")
+        #expect(rotator.nextRelativePath(for: .neko, phraseKey: .stopOk) == "gemini/done_3.mp3")
+        #expect(rotator.nextRelativePath(for: .neko, phraseKey: .stopOk) == "gemini/done_1.mp3")
+
+        #expect(rotator.nextRelativePath(for: .lady, phraseKey: .stopOk) == "claude/done_1.mp3")
+        #expect(rotator.nextRelativePath(for: .dragon, phraseKey: .approvalWait) == "gpt/ask_1.mp3")
+        #expect(rotator.nextRelativePath(for: .dragon, phraseKey: .approvalWait) == "gpt/ask_2.mp3")
+        #expect(rotator.nextRelativePath(for: .dragon, phraseKey: .approvalWait) == "gpt/ask_1.mp3")
+
+        // headpat1 / headpat2 统一归到 pat 场合顺序轮播
+        #expect(rotator.nextRelativePath(for: .lady, phraseKey: .headpat1) == "claude/pat_1.mp3")
+        #expect(rotator.nextRelativePath(for: .lady, phraseKey: .headpat2) == "claude/pat_2.mp3")
+        #expect(rotator.nextRelativePath(for: .lady, phraseKey: .headpat1) == "claude/pat_1.mp3")
+
+        #expect(rotator.nextRelativePath(for: .neko, phraseKey: .sedentary) == "gemini/sedentary_1.mp3")
+        #expect(rotator.nextRelativePath(for: .neko, phraseKey: .sedentary) == "gemini/sedentary_1.mp3")
+
+        // 2) 旧存档里的系统默认音路径当作没改过（nil），用户自定义路径原样保留
+        let legacyCfg = AppConfig(
+            completionSoundPath: AppConfig.legacyDefaultCompletionSoundPath,
+            alertSoundPath: AppConfig.legacyDefaultAlertSoundPath,
+            headpatSoundPath: AppConfig.legacyDefaultHeadpatSoundPath
+        )
+        #expect(legacyCfg.customSoundPath(for: .completion) == nil)
+        #expect(legacyCfg.customSoundPath(for: .attention) == nil)
+        #expect(legacyCfg.customSoundPath(for: .apology) == nil)
+        #expect(legacyCfg.customSoundPath(for: .headpat) == nil)
+
+        let customCfg = AppConfig(
+            completionSoundPath: "/Users/demo/my_done.wav",
+            alertSoundPath: "/System/Library/Sounds/Submarine.aiff",
+            headpatSoundPath: "/Users/demo/my_pat.wav"
+        )
+        #expect(customCfg.customSoundPath(for: .completion) == "/Users/demo/my_done.wav")
+        #expect(customCfg.customSoundPath(for: .attention) == "/System/Library/Sounds/Submarine.aiff")
+        #expect(customCfg.customSoundPath(for: .apology) == "/System/Library/Sounds/Submarine.aiff")
+        #expect(customCfg.customSoundPath(for: .headpat) == "/Users/demo/my_pat.wav")
+
+        // 3) 等你拿主意（Stop asksUser）和普通 Notification 都映射到 .approvalWait
+        let store = PetStateStore(config: .default)
+        let t0 = Date(timeIntervalSince1970: 50_000)
+        _ = store.handle(PetEvent(kind: .preInvocation, conversationId: "ask-c"), now: t0)
+        var askEvent = PetEvent(kind: .stop, conversationId: "ask-c", status: "COMPLETED")
+        askEvent.reply = "方案准备好了，要不要现在继续？"
+        let askStop = store.handle(askEvent, now: t0.addingTimeInterval(20))
+        #expect(askStop.soundCue == .attention)
+        #expect(askStop.voicePhraseKey == .approvalWait)
+
+        let notif = store.handle(
+            PetEvent(kind: .notification, conversationId: "ask-n", message: "等待你确认权限"),
+            now: t0.addingTimeInterval(25)
+        )
+        #expect(notif.soundCue == .attention)
+        #expect(notif.voicePhraseKey == .approvalWait)
+    }
+
+    @Test("打盹试播 12 秒自动过期，点戳（含冷却期内）与拖拽/追玩具均立即唤醒且不吞气泡")
+    func previewSleepyExpiresAndWakesImmediatelyOnInteraction() {
+        let store = PetStateStore(config: .default)
+        let t0 = Date(timeIntervalSince1970: 60_000)
+
+        // 1) 12 秒自动到期清零 previewSleepy
+        let sleepy = store.preview(.sleepy, now: t0)
+        #expect(sleepy.snapshot.previewSleepy == true)
+        #expect(store.expirePreviewIfNeeded(now: t0.addingTimeInterval(11.0)) == nil)
+        let expired = store.expirePreviewIfNeeded(now: t0.addingTimeInterval(12.1))
+        #expect(expired != nil)
+        #expect(expired?.previewSleepy == false)
+
+        // 2) 非冷却点戳立即清掉 previewSleepy 且正常冒出点戳气泡（绝不被 previewOverride 吞掉）
+        _ = store.preview(.sleepy, now: t0.addingTimeInterval(20))
+        let poke1 = store.handlePoke(region: "head", now: t0.addingTimeInterval(21))
+        #expect(poke1.debounced == false)
+        #expect(poke1.snapshot.previewSleepy == false)
+        #expect(poke1.snapshot.bubble != nil)
+
+        // 3) 冷却期内再次点戳：虽然 debounced == true，但 previewSleepy 仍立即清零防 3D 永久睡死
+        _ = store.preview(.sleepy, now: t0.addingTimeInterval(21.2))
+        #expect(store.snapshot(now: t0.addingTimeInterval(21.3)).previewSleepy == true)
+        let poke2 = store.handlePoke(region: "head", now: t0.addingTimeInterval(21.4))
+        #expect(poke2.debounced == true)
+        #expect(poke2.snapshot.previewSleepy == false)
+
+        // 4) 拖拽与追玩具也立即唤醒
+        _ = store.preview(.sleepy, now: t0.addingTimeInterval(30))
+        #expect(store.setDragged(true, now: t0.addingTimeInterval(30.5)).previewSleepy == false)
+        _ = store.preview(.sleepy, now: t0.addingTimeInterval(35))
+        #expect(store.setChasingToy(true, now: t0.addingTimeInterval(35.5)).previewSleepy == false)
+    }
+
+    @Test("VRMModelCatalog 自动刷新旧版内置 README.txt，但不覆盖用户自写说明")
+    func vrmCatalogRefreshesLegacyReadmeOnly() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("neko-readme-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tmp) }
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let readmeURL = tmp.appendingPathComponent("README.txt")
+        let legacy = "双子猫娘 - 本地 3D VRM 模型与动作目录说明\n旧版：在菜单栏一键试播"
+        try Data(legacy.utf8).write(to: readmeURL)
+
+        let catalog = VRMModelCatalog(rootURL: tmp)
+        catalog.ensureDirectoriesExist()
+        let refreshed = try String(contentsOf: readmeURL, encoding: .utf8)
+        #expect(!refreshed.contains("一键试播"))
+        #expect(refreshed.contains("外观与模型"))
+
+        let custom = "用户自己写的备忘录"
+        try Data(custom.utf8).write(to: readmeURL)
+        catalog.ensureDirectoriesExist()
+        #expect(try String(contentsOf: readmeURL, encoding: .utf8) == custom)
     }
 }

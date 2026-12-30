@@ -7,7 +7,7 @@ import Foundation
 public final class PetStateStore {
     public static let maxAlertHistoryCount: Int = 20
 
-    /// 设置页无害试播类型（只短暂覆写展示态与试播气泡，绝不改真实会话、币/亲密度/经验、未读或久坐计时）
+    /// 设置页无害试播类型（只短暂覆写展示态与试播气泡，绝不改真实会话、未读或久坐计时）
     public enum PreviewKind: Sendable, Equatable {
         case mood(PetMood)
         case waiting
@@ -18,6 +18,7 @@ public final class PetStateStore {
     struct PreviewOverride: Equatable {
         let mood: PetMood
         let needsYou: Bool
+        let sleepy: Bool
         let bubble: BubbleMessage?
         let expiresAt: Date
     }
@@ -31,8 +32,6 @@ public final class PetStateStore {
     var alertHistory: [AlertHistoryItem] = []
     var systemUnreadAlerts: Int = 0
     var careEngine: GrowthCareEngine
-    var careState: CareState
-    var pomodoroEngine = PomodoroEngine()
     var isDragged: Bool = false
     var isSittingOnWindow: Bool = false
     var isChasingToy: Bool = false
@@ -42,16 +41,14 @@ public final class PetStateStore {
     var lastSourceApp: String?
     var lastUpdatedAt: Date
 
-    public init(config: AppConfig = .default, careState: CareState = .default, now: Date = Date()) {
+    public init(config: AppConfig = .default, now: Date = Date()) {
         self.config = config
-        self.careEngine = GrowthCareEngine(config: config, now: now)
-        self.careState = careState
+        self.careEngine = GrowthCareEngine(now: now)
         self.lastUpdatedAt = now
     }
 
     public func updateConfig(_ newConfig: AppConfig) {
         self.config = newConfig
-        self.careEngine.syncConfig(newConfig)
     }
 
     public func sessionState(for conversationId: String) -> ConversationSessionState? {
@@ -71,8 +68,7 @@ public final class PetStateStore {
             latestToolName: latestSession?.toolName,
             latestStatusMessage: latestSession?.statusMessage,
             latestBubbleTitle: snap.bubble?.title,
-            latestBubbleBody: snap.bubble?.body,
-            focusTaskTitle: snap.pomodoro.focusTaskTitle
+            latestBubbleBody: snap.bubble?.body
         )
     }
 
@@ -94,9 +90,6 @@ public final class PetStateStore {
         }
         if isSittingOnWindow {
             return .sitting
-        }
-        if pomodoroEngine.phase == .focusing {
-            return .focusing
         }
         return .none
     }
@@ -138,25 +131,24 @@ public final class PetStateStore {
             bubble: activeBubble?.voiced(by: persona),
             unreadCount: unread,
             headpatCount: careEngine.headpatCount,
-            growth: careEngine.currentProgress(config: config),
-            care: careState,
-            pomodoro: pomodoroEngine.snapshot(now: now),
             lastSourceApp: lastSourceApp,
             recentAlerts: alertHistory.map { $0.voiced(by: persona) },
             unreadAgents: AgentKind.allCases.filter { kind in sessions.values.contains { $0.agent == kind && $0.unreadAlerts > 0 } },
             unreadAlertIDs: Set(sessions.values.filter { $0.unreadAlerts > 0 }.compactMap(\.alertBubbleID)),
             conversations: conversationSummaries(now: now),
             previewNeedsYou: activePreview?.needsYou ?? false,
+            previewSleepy: activePreview?.sleepy ?? false,
             lastUpdatedAt: lastUpdatedAt
         )
     }
 
-    /// 无害试播：短暂覆写展示态与非告警气泡，不写 sessions / 奖励 / 未读 / 提醒历史 / 久坐计时
+    /// 无害试播：短暂覆写展示态与非告警气泡，不写 sessions / 未读 / 提醒历史 / 久坐计时
     @discardableResult
     public func preview(_ kind: PreviewKind, now: Date = Date()) -> EventEffect {
         let baseDuration = max(config.bubbleDisplaySeconds, 6.0)
         let mood: PetMood
         let needsYou: Bool
+        var sleepy = false
         let duration: TimeInterval
         let bubble: BubbleMessage?
         let soundCue: SoundCue?
@@ -220,6 +212,7 @@ public final class PetStateStore {
         case .sleepy:
             mood = .idle
             needsYou = false
+            sleepy = true
             duration = 12.0
             bubble = nil
             soundCue = nil
@@ -239,6 +232,7 @@ public final class PetStateStore {
         previewOverride = PreviewOverride(
             mood: mood,
             needsYou: needsYou,
+            sleepy: sleepy,
             bubble: bubble,
             expiresAt: now.addingTimeInterval(duration)
         )
@@ -324,9 +318,6 @@ public final class PetStateStore {
         var voicePhraseKey: VoicePhraseKey?
         var voiceText: String?
         var newBubble: BubbleMessage?
-        var evolvedStage: PetGrowthStage?
-        var updatedXP: Int?
-        var updatedCare: CareState?
         var session = sessions[event.conversationId] ?? ConversationSessionState(
             conversationId: event.conversationId,
             mood: .idle,
@@ -371,7 +362,8 @@ public final class PetStateStore {
             session.moodGeneration &+= 1
             session.lastDebouncedEventAt = timestamp
             session.lastDebouncedToolCallId = nil
-            session.pendingTools.removeAll()
+            ApprovalTracker.endMainLoopTools(in: &session)
+            session.alertIsApproval = false
             session.statusMessage = event.message ?? "正在思考中…"
             retractAlertBubble(of: session)
             // Stop Guard 拦截续跑或新回合开始回收旧未读后，若已无其他未读则顺手清除残留告警/完成气泡
@@ -399,6 +391,7 @@ public final class PetStateStore {
                 session.workStartedAt = timestamp
             }
             ApprovalTracker.dropFinishedCodexTools(in: &session, event: event, timestamp: timestamp)
+            ApprovalTracker.dropAnsweredApprovals(in: &session, event: event, timestamp: timestamp)
             withdrawAlertIfResumed(&session, by: event)
             session.mood = .coding
             session.moodGeneration &+= 1
@@ -422,7 +415,7 @@ public final class PetStateStore {
             }
 
         case .postToolUse:
-            ApprovalTracker.resolvePendingTool(in: &session, toolCallId: event.toolCallId)
+            ApprovalTracker.resolvePendingTool(in: &session, toolCallId: event.toolCallId, toolName: event.toolName)
             withdrawAlertIfResumed(&session, by: event)
             // WHY-NOT: PostToolUse 携带 error 是 Agent 自主试错/修错的正常中间过程，绝不可在此弹窗报警或累加未读，
             // 否则会出现“频繁报执行出错、切回来一看 Agent 早就自己修好”的严重误报；仅在 Stop(ERROR) 时才向用户告警。
@@ -431,16 +424,32 @@ public final class PetStateStore {
             session.statusMessage = session.hasPendingTools ? "仍有工具执行中…" : "继续思考中…"
 
         case .stop:
-            session.pendingTools.removeAll()
+            // 子智能体结束：主循环早就收尾的，别把「完成了」又变回「干活中」；还在干的，也别动它正等审批的工具
+            if event.isSubagentStop {
+                if session.workStartedAt != nil {
+                    session.mood = .coding
+                    session.moodGeneration &+= 1
+                }
+                break
+            }
+            ApprovalTracker.endMainLoopTools(in: &session)
+            if session.alertIsApproval {
+                session.alertIsApproval = false
+                session.unreadAlerts = 0
+            }
             session.lastDebouncedEventAt = nil
             session.lastDebouncedToolCallId = nil
 
             let canceled = isCanceledStatus(event.status, reason: event.terminationReason)
             let failed = !canceled && isErrorStatus(event.status)
 
+            let digest = failed || !config.replyDigestEnabled ? nil : event.reply.flatMap(ReplyDigest.init)
+            // 后台还在跑，但话里在问你：现在就得叫你，不能等后台跑完
+            let asksUser = digest?.asksUser == true && !canceled
+
             // WHY-NOT: Antigravity 在后台任务/子智能体仍在运行、主循环暂时挂起等唤醒时会发送 Stop(fullyIdle: false)，
             // 此时任务并未完成且 Antigravity 自身不会响铃；必须静默保持干活态，严禁弹完成气泡或累加未读。
-            if event.fullyIdle == false && !failed && !canceled {
+            if event.fullyIdle == false && !failed && !canceled && !asksUser {
                 session.awaitingBackground = true
                 session.mood = .coding
                 session.moodGeneration &+= 1
@@ -448,8 +457,9 @@ public final class PetStateStore {
                 break
             }
 
-            // Claude Code 开着后台命令就停下：常是等结果的阶段性停顿，先等一会儿；期间一有动静就作废
-            if event.hasBackgroundCommand && !failed && !canceled {
+            // Claude Code 开着后台命令就停下：跑完会自己醒来接着干，到时候才算完成；期间一有动静就作废
+            let isNewBackground = event.wakeAt != nil || !event.backgroundIDs.isSubset(of: session.reportedBackgroundIDs)
+            if event.hasBackgroundCommand && isNewBackground && !failed && !canceled && !asksUser {
                 session.deferredStop = event
                 session.awaitingBackground = true
                 session.mood = .coding
@@ -469,45 +479,31 @@ public final class PetStateStore {
                 break
             }
 
-            let targetMood: PetMood = failed ? .apologizing : .celebrating
+            let targetMood: PetMood = failed ? .apologizing : (event.isBackgroundOverdue ? .thinking : .celebrating)
             session.mood = targetMood
             session.moodGeneration &+= 1
             // 被 Stop Guard 拦下续跑后再次停下，仍是同一件事，不重复累加未读
             if event.continuationActive != true || session.unreadAlerts == 0 {
                 session.unreadAlerts += 1
             }
-            let digest = failed || !config.replyDigestEnabled ? nil : event.reply.flatMap(ReplyDigest.init)
-            let asksUser = digest?.asksUser == true
-            session.alertPhase = failed ? .failed : (asksUser ? .needsYou : .done)
-            soundCue = failed ? .apology : (asksUser ? .attention : .completion)
+            let needsUser = asksUser || event.isBackgroundOverdue
+            session.alertPhase = failed ? .failed : (needsUser ? .needsYou : .done)
+            soundCue = failed ? .apology : (needsUser ? .attention : .completion)
 
-            let title = asksUser ? "等你拿主意"
+            let title = event.isBackgroundOverdue ? "后台还在跑" : asksUser ? "等你拿主意"
                 : session.agent == nil ? (failed ? "任务异常" : "任务完成") : (failed ? "出错了" : "完成了")
             let defaultBody = failed ? "任务执行中断或报错了，主人快来看看喵～" : "任务完成啦，主人快来看喵！"
             var body = event.message ?? digest?.line ?? defaultBody
             let isLongTask = workedSeconds >= PetRoomDirector.longTaskCelebrationThreshold
-            if isLongTask && !asksUser {
+            if isLongTask && !needsUser {
                 body = "\(body)\n这次跑了 \(Self.durationText(workedSeconds))"
             }
-            if !failed {
-                let growthResult = careEngine.awardGrowthXP(config.xpPerTaskCompletion, config: config)
-                updatedXP = growthResult.updatedXP
-                careState.totalTasksRewarded += 1
-                let unlocked = careState.applyReward(coins: 15, intimacyGain: 8, now: timestamp)
-                updatedCare = careState
-                if let stage = growthResult.evolvedStage {
-                    evolvedStage = stage
-                    body = "\(body)\n\(stage.evolutionBubbleBody)"
-                } else if let firstTitle = unlocked.first {
-                    body = "\(body)\n解锁新称呼「\(firstTitle)」✦"
-                }
-            }
             // 回复内容只显示不朗读，免得在外面被念出来
-            voicePhraseKey = failed ? .stopError : (asksUser ? nil : .stopOk)
+            voicePhraseKey = failed ? .stopError : (needsUser ? .approvalWait : .stopOk)
             voiceText = asksUser ? "有件事要你拿主意，主人快来看看喵～" : (digest == nil ? body : defaultBody)
             session.statusMessage = body
             newBubble = makeBubble(
-                title: asksUser ? title : (evolvedStage?.evolutionBubbleTitle ?? title),
+                title: title,
                 body: body,
                 mood: targetMood,
                 project: session.displayName,
@@ -516,11 +512,16 @@ public final class PetStateStore {
                 now: timestamp,
                 isAlert: true,
                 // 还有别的对话在等你时，普通完成冒个泡就让位
-                displaySeconds: asksUser || (isLongTask && (failed || !hasHeldBubble(except: event.conversationId, now: timestamp)))
+                displaySeconds: needsUser || (isLongTask && (failed || !hasHeldBubble(except: event.conversationId, now: timestamp)))
                     ? config.longTaskAlertDisplaySeconds : nil
             )
 
         case .notification:
+            // 权限窗弹出时已经叫过你了，几秒后跟来的同一条通知不再重复叫
+            if event.notificationType == "permission_prompt", ApprovalTracker.absorbsPermissionNotice(in: &session) {
+                break
+            }
+            session.alertIsApproval = false
             let failed = isErrorStatus(event.status)
             let targetMood: PetMood = failed ? .apologizing : max(session.mood, .thinking)
             session.mood = targetMood
@@ -528,7 +529,7 @@ public final class PetStateStore {
             session.alertPhase = failed ? .failed : .needsYou
             soundCue = failed ? .apology : .attention
             let body = event.message ?? "有一条新提醒，需要你确认一下喵～"
-            voicePhraseKey = failed ? .stopError : nil
+            voicePhraseKey = failed ? .stopError : .approvalWait
             voiceText = body
             session.statusMessage = body
             newBubble = makeBubble(
@@ -580,9 +581,6 @@ public final class PetStateStore {
             voicePhraseKey: voicePhraseKey,
             voiceText: voiceText,
             bubble: newBubble,
-            evolvedToStage: evolvedStage,
-            updatedGrowthXP: updatedXP,
-            updatedCareState: updatedCare,
             snapshot: snapshot(now: timestamp)
         )
     }
@@ -594,7 +592,7 @@ public final class PetStateStore {
             sessions: &sessions,
             config: config,
             now: now,
-            makeBubble: { self.makeBubble(title: $0, body: $1, mood: $2, project: $3, sourceApp: $4, agent: $5, now: $6, isAlert: $7) }
+            makeBubble: { self.makeBubble(title: $0, body: $1, mood: $2, project: $3, sourceApp: $4, agent: $5, now: $6, isAlert: $7, displaySeconds: $8) }
         ) else {
             return nil
         }
@@ -651,48 +649,6 @@ public final class PetStateStore {
         careEngine.resetSedentaryTimer(now: now)
     }
 
-    /// 陪伴成长巡检
-    @discardableResult
-    public func evaluateCompanionGrowth(now: Date = Date()) -> EventEffect? {
-        guard let growthResult = careEngine.evaluateCompanionTick(config: config, now: now),
-              let updatedXP = growthResult.updatedXP else {
-            return nil
-        }
-        lastUpdatedAt = now
-
-        if let stage = growthResult.evolvedStage {
-            let bubble = makeBubble(
-                title: stage.evolutionBubbleTitle,
-                body: stage.evolutionBubbleBody,
-                mood: .celebrating,
-                project: nil,
-                sourceApp: nil,
-                now: now,
-                isAlert: false
-            )
-            currentBubble = bubble
-            return EventEffect(
-                debounced: false,
-                soundCue: .completion,
-                voicePhraseKey: .stopOk,
-                voiceText: stage.evolutionBubbleBody,
-                bubble: bubble,
-                evolvedToStage: stage,
-                updatedGrowthXP: updatedXP,
-                snapshot: snapshot(now: now)
-            )
-        }
-
-        return EventEffect(
-            debounced: false,
-            soundCue: nil,
-            bubble: nil,
-            evolvedToStage: nil,
-            updatedGrowthXP: updatedXP,
-            snapshot: snapshot(now: now)
-        )
-    }
-
     @discardableResult
     public func handleHeadpat(now: Date = Date()) -> EventEffect {
         handlePoke(region: "head", now: now)
@@ -700,6 +656,7 @@ public final class PetStateStore {
 
     @discardableResult
     public func handlePoke(region: String, now: Date = Date()) -> EventEffect {
+        previewOverride = nil
         guard let outcome = careEngine.handlePoke(region: region, config: config, now: now) else {
             return EventEffect(
                 debounced: true,
@@ -725,8 +682,6 @@ public final class PetStateStore {
             voicePhraseKey: outcome.voiceKey,
             voiceText: outcome.reply,
             bubble: bubble,
-            evolvedToStage: outcome.evolvedStage,
-            updatedGrowthXP: outcome.updatedXP,
             snapshot: snapshot(now: now)
         )
     }

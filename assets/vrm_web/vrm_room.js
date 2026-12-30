@@ -1,12 +1,10 @@
 import { MOOD_EVERY_SEC, createGameRounds } from './vrm_game_react.js';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createNormalExtrudeOutlineMaterial } from './vrm_fx.js';
 import { buildLivingDecorGroup } from './vrm_living.js';
 import { BED_ANCHOR, BED_FOOTPRINT, BEDROOM_HUB, BEDROOM_RUG_SPOT, BEDROOM_WINDOW_APPROACH, buildBedroomDecorGroup, createAllDoorPlaqueTextures } from './vrm_bedroom.js';
 
 const TEXTURE_BASE = 'neko-live2d://vrmapp/textures/';
-const FURNITURE_BASE = 'neko-live2d://vrmapp/furniture/';
 
 /**
  * 构建二次元赛璐璐 Toon 色阶梯度贴图（严格 NearestFilter + 无 mipmap + NoColorSpace，杜绝退化成平滑 Lambert）
@@ -644,58 +642,29 @@ function createCreamWallTexture() {
  * 中央长圆角奶油星月毛绒大地毯纹理
  */
 /**
- * 卧室木门「小猫锁牌」挂牌纹理（为好感度解锁卧室预留自然仪式感伏笔）
+ * 柔和家具落地假阴影贴片（全房间共享单张 128×128 径向渐变纹理，消除 12 份重复 CanvasTexture 分配）
  */
-function createBedroomPlaqueTexture() {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const ctx = c.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.fillStyle = '#f8eedc';
-  ctx.fillRect(0, 0, 256, 128);
-  ctx.strokeStyle = '#c89e72';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(8, 8, 240, 112);
-
-  // 小锁头图标
-  ctx.strokeStyle = '#9c7154';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.arc(52, 54, 12, Math.PI, 0);
-  ctx.stroke();
-  ctx.fillStyle = '#e8b86d';
-  ctx.fillRect(36, 54, 32, 26);
-
-  ctx.fillStyle = '#6c4d3c';
-  ctx.font = 'bold 28px -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('卧室 · 待解锁', 82, 65);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/**
- * 柔和家具落地假阴影贴片
- */
-function createContactDecal(rx, rz, opacity = 0.28) {
+let sharedContactDecalTex = null;
+function getSharedContactDecalTexture() {
+  if (sharedContactDecalTex) return sharedContactDecalTex;
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 128;
   const ctx = c.getContext('2d');
   if (ctx) {
     const g = ctx.createRadialGradient(64, 64, 10, 64, 64, 60);
-    g.addColorStop(0, `rgba(42, 30, 66, ${opacity})`);
-    g.addColorStop(0.6, `rgba(42, 30, 66, ${opacity * 0.4})`);
-    g.addColorStop(1, 'rgba(42, 30, 66, 0)');
+    g.addColorStop(0, 'rgba(42, 30, 66, 1.0)');
+    g.addColorStop(0.6, 'rgba(42, 30, 66, 0.4)');
+    g.addColorStop(1, 'rgba(42, 30, 66, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
   }
-  const tex = new THREE.CanvasTexture(c);
-  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 1.0 });
+  sharedContactDecalTex = new THREE.CanvasTexture(c);
+  return sharedContactDecalTex;
+}
+
+function createContactDecal(rx, rz, opacity = 0.28) {
+  const mat = new THREE.MeshBasicMaterial({ map: getSharedContactDecalTexture(), transparent: true, depthWrite: false, opacity });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(rx * 2, rz * 2), mat);
   mesh.rotation.x = -Math.PI * 0.5;
   mesh.position.y = 0.005;
@@ -949,14 +918,10 @@ function samplePolyline(pts, tNorm) {
 }
 
 /**
- * 3D 治愈宽敞大客厅控制器（14.5㎡ 真实比例 + 卧室木门伏笔 + 滚轮无级景别推拉）
+ * 3D 治愈宽敞大客厅控制器实现（在首次进入小房间时由外部懒构建壳实例化）
  */
-export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSpringBones }) {
+function createCozyRoomControllerImpl(roomRoot, rendererCtx, { onTeleportResetSpringBones }) {
   const texLoader = new THREE.TextureLoader();
-  const roomRoot = new THREE.Group();
-  roomRoot.name = 'CozyStarLivingRoomRoot';
-  roomRoot.visible = false;
-  scene.add(roomRoot);
 
   const interactiveMeshes = [];
 
@@ -978,7 +943,7 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   const floorTex = createWarmWoodFloorTexture();
   const wallTex = createCreamWallTexture();
   const doorPlaqueTextures = createAllDoorPlaqueTextures();
-  const plaqueTex = doorPlaqueTextures.locked || createBedroomPlaqueTexture();
+  const plaqueTex = doorPlaqueTextures.unlocked;
   const livingOnlyObjects = [];
   const animeWoodTex = createAnimeFurnitureWoodTexture('#e3be99', 'rgba(136, 90, 56, 0.14)');
   const animeDarkWoodTex = createAnimeFurnitureWoodTexture('#be916d', 'rgba(92, 56, 36, 0.18)');
@@ -1024,12 +989,11 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     color: 0xfaf3eb,
     gradientMap: animeFurnitureToonGrad
   });
-  const goldTrimMat = new THREE.MeshStandardMaterial({
+  const goldTrimMat = new THREE.MeshToonMaterial({
     color: 0xf5d68c,
     emissive: 0x694e16,
     emissiveIntensity: 0.26,
-    roughness: 0.30,
-    metalness: 0.45
+    gradientMap: animeFurnitureToonGrad
   });
   const creamSoftMat = new THREE.MeshToonMaterial({
     map: animeFabricTex,
@@ -1201,10 +1165,10 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   const knob = new THREE.Mesh(new THREE.SphereGeometry(0.036, 14, 12), goldTrimMat);
   knob.position.set(0.33, 1.02, 0.058);
   doorGroup.add(knob);
-  // 门上动态挂牌（「🔒 卧室 · 待解锁」 / 「✨ 我的卧室」 / 「← 返回客厅」）
+  // 门上动态挂牌（「✨ 我的卧室」 / 「← 返回客厅」）
   let doorPlaqueMat = null;
   if (plaqueTex) {
-    doorPlaqueMat = new THREE.MeshLambertMaterial({ map: plaqueTex, emissive: 0xffffff, emissiveMap: plaqueTex, emissiveIntensity: 0.08 });
+    doorPlaqueMat = new THREE.MeshToonMaterial({ map: plaqueTex, emissive: 0xffffff, emissiveMap: plaqueTex, emissiveIntensity: 0.08, gradientMap: softArchToonGrad });
     const plaque = new THREE.Mesh(
       new THREE.BoxGeometry(0.34, 0.16, 0.014),
       doorPlaqueMat
@@ -1390,7 +1354,7 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     leftX,
     rightX: rightWallX
   });
-  const { tableGroup, tableShellGroup, floorLampLight, shadeMat: flShadeMat } = livingPack;
+  const { tableGroup, tableShellGroup, floorLampPos, hearthLightPos, shadeMat: flShadeMat } = livingPack;
   roomRoot.add(livingPack.group);
   livingOnlyObjects.push(livingPack.group);
 
@@ -1508,8 +1472,8 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   const laptopGroup = new THREE.Group();
   laptopGroup.position.set(0.02, DESK_TOP_Y + 0.004, -0.075);
   laptopGroup.rotation.y = -0.14;
-  // 低金属度珍珠银白（无 envMap 下防发灰素模感）
-  const laptopBodyMat = new THREE.MeshStandardMaterial({ color: 0xf4f5fc, roughness: 0.32, metalness: 0.08 });
+  // 珍珠银白笔记本（统一 MeshToonMaterial 减少独立 PBR Shader Program 编译）
+  const laptopBodyMat = new THREE.MeshToonMaterial({ color: 0xf4f5fc, gradientMap: animeFurnitureToonGrad });
   const laptopBase = new THREE.Mesh(createRoundedSlabGeometry(0.33, 0.21, 0.013, 0.015), laptopBodyMat);
   laptopGroup.add(laptopBase);
   // 程序化精致键盘键帽 + 触控板贴图（告别纯色灰方块）
@@ -1649,41 +1613,97 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.25, 10), goldTrimMat);
   lampStem.position.y = 0.135;
   lampGroup.add(lampStem);
-  const lampShadeMat = new THREE.MeshStandardMaterial({
+  const lampShadeMat = new THREE.MeshToonMaterial({
     color: 0xfff0cc,
     emissive: 0xffc668,
     emissiveIntensity: 0.85,
-    roughness: 0.45
+    gradientMap: animeFurnitureToonGrad
   });
   const lampShade = new THREE.Mesh(new THREE.SphereGeometry(0.098, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.56), lampShadeMat);
   lampShade.position.y = 0.245;
   lampShade.userData.shadowRole = 'none';
   lampGroup.add(lampShade);
-  const lampLight = new THREE.PointLight(0xffcb78, 0.95, 2.8, 1.5);
-  lampLight.position.set(-0.08, 0.22, -0.04);
-  lampGroup.add(lampLight);
+  const livingDeskLampAnchor = new THREE.Object3D();
+  livingDeskLampAnchor.position.set(-0.08, 0.22, -0.04);
+  lampGroup.add(livingDeskLampAnchor);
   tagInteractive(lampGroup, 'lamp');
   deskGroup.add(lampGroup);
 
   roomRoot.add(deskGroup);
   livingOnlyObjects.push(deskGroup);
 
-  // P8：构建专属卧室 3D 家具组（默认隐藏，好感度 Lv.3 解锁且切入 bedroom 时与客厅家具硬互斥显示）
-  const bedroomPack = buildBedroomDecorGroup({
-    animeFurnitureToonGrad,
-    softArchToonGrad,
-    animeFabricTex,
-    createRoundedSlabGeometry,
-    createPlushPillowGeometry,
-    createContactDecal,
-    DESK_TOP_Y,
-    DESK_CENTER: BEDROOM_DESK_CENTER,
-    DESK_SEAT: BEDROOM_DESK_SEAT,
-    DESK_YAW: BEDROOM_DESK_YAW,
-    backZ,
-    leftX
-  });
-  roomRoot.add(bedroomPack.group);
+  // 共享 3 盏 PointLight 池（直接挂在 roomRoot 下，客厅与卧室均保持 NUM_POINT_LIGHTS === 3，切房间零 Shader 重编！）
+  const sharedLampA = new THREE.PointLight(0xffcb78, 0.95, 2.8, 1.5); // 客厅书桌台灯 / 卧室床头月球灯
+  const sharedLampB = new THREE.PointLight(0xffcf82, 0.78, 3.4, 1.4); // 客厅落地灯 / 卧室电竞桌氛围灯
+  const sharedLampC = new THREE.PointLight(0xff9450, 1.10, 4.6, 1.3); // 客厅壁炉暖光 / 卧室态 intensity=0 占位
+  roomRoot.add(sharedLampA, sharedLampB, sharedLampC);
+
+  roomRoot.updateMatrixWorld(true);
+  const livingDeskLampWorldPos = new THREE.Vector3();
+  livingDeskLampAnchor.getWorldPosition(livingDeskLampWorldPos);
+  const bedroomDeskLampWorldPos = new THREE.Vector3();
+
+  function syncSharedPointLightsForScene(isBedroom) {
+    if (isBedroom && bedroomPack) {
+      sharedLampA.color.setHex(0xffcf84);
+      sharedLampA.distance = 3.0;
+      sharedLampA.decay = 1.5;
+      sharedLampA.position.set(...bedroomPack.nightLampPos);
+
+      sharedLampB.color.setHex(0xd8a0ff);
+      sharedLampB.distance = 2.6;
+      sharedLampB.decay = 1.5;
+      sharedLampB.position.copy(bedroomDeskLampWorldPos);
+
+      sharedLampC.intensity = 0.0;
+    } else {
+      sharedLampA.color.setHex(0xffcb78);
+      sharedLampA.distance = 2.8;
+      sharedLampA.decay = 1.5;
+      sharedLampA.position.copy(livingDeskLampWorldPos);
+
+      sharedLampB.color.setHex(0xffcf82);
+      sharedLampB.distance = 3.4;
+      sharedLampB.decay = 1.4;
+      sharedLampB.position.set(...floorLampPos);
+
+      sharedLampC.color.setHex(0xff9450);
+      sharedLampC.distance = 4.6;
+      sharedLampC.decay = 1.3;
+      sharedLampC.position.set(...hearthLightPos);
+    }
+  }
+
+  // P8：专属卧室 3D 家具组改为按需懒构建（未解锁或仅待在客厅时零卧室几何体/贴图/材质开销）
+  let bedroomPack = null;
+  let lastTypingArmLen = 0.47;
+  function ensureBedroomBuilt() {
+    if (bedroomPack) return bedroomPack;
+    bedroomPack = buildBedroomDecorGroup({
+      animeFurnitureToonGrad,
+      softArchToonGrad,
+      animeFabricTex,
+      createRoundedSlabGeometry,
+      createPlushPillowGeometry,
+      createContactDecal,
+      DESK_TOP_Y,
+      DESK_CENTER: BEDROOM_DESK_CENTER,
+      DESK_SEAT: BEDROOM_DESK_SEAT,
+      DESK_YAW: BEDROOM_DESK_YAW,
+      backZ,
+      leftX
+    });
+    bedroomPack.group.visible = true;
+    roomRoot.add(bedroomPack.group);
+    bedroomPack.gamingKeyboard.position.z = laptopGroup.position.z - 0.008;
+    bedroomPack.group.updateMatrixWorld(true);
+    bedroomPack.deskLampAnchor.getWorldPosition(bedroomDeskLampWorldPos);
+    applyRoomShadowPolicy();
+    rebuildInteractiveMeshes();
+    rendererCtx.renderer.shadowMap.needsUpdate = true;
+    return bedroomPack;
+  }
+  syncSharedPointLightsForScene(false);
 
   // 11. 头顶情绪漫符（含蓬松云朵 zZ）已由 vrm_emote_fx.js 统一接管，此处彻底移除旧 sleepZItems 消灭双 zZ 重影
 
@@ -1727,106 +1747,6 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   }
   rebuildInteractiveMeshes();
 
-  // 可选离线 GLB 家具外壳热替换管线（仅当 manifest.json 显式 enabled=true 时执行，绝不 404 刷屏；
-  // 严格按 authored OBB 校验越界即拒载，保留原桌面所有功能道具，并统一覆写二次元 Toon 材质与释放旧资源）
-  function disposeObject3D(obj) {
-    obj.traverse((child) => {
-      if (!child.isMesh) return;
-      if (child.geometry) child.geometry.dispose();
-      const mats = Array.isArray(child.material) ? child.material : [child.material];
-      for (const m of mats) {
-        if (m && typeof m.dispose === 'function') m.dispose();
-      }
-    });
-  }
-
-  function convertGroupToAnimeToon(rootObj) {
-    rootObj.traverse((child) => {
-      if (!child.isMesh) return;
-      const oldMats = Array.isArray(child.material) ? child.material : [child.material];
-      const nextMats = oldMats.map((oldMat) => {
-        const nextMat = new THREE.MeshToonMaterial({
-          color: (oldMat && oldMat.color) ? oldMat.color.clone() : new THREE.Color(0xffffff),
-          map: (oldMat && oldMat.map) ? oldMat.map : null,
-          vertexColors: Boolean(oldMat && oldMat.vertexColors),
-          transparent: Boolean(oldMat && oldMat.transparent),
-          opacity: (oldMat && typeof oldMat.opacity === 'number') ? oldMat.opacity : 1.0,
-          emissive: (oldMat && oldMat.emissive) ? oldMat.emissive.clone() : new THREE.Color(0x000000),
-          emissiveMap: (oldMat && oldMat.emissiveMap) ? oldMat.emissiveMap : null,
-          emissiveIntensity: (oldMat && typeof oldMat.emissiveIntensity === 'number') ? oldMat.emissiveIntensity : 0.0,
-          gradientMap: animeFurnitureToonGrad
-        });
-        if (oldMat && typeof oldMat.dispose === 'function') oldMat.dispose();
-        return nextMat;
-      });
-      child.material = Array.isArray(child.material) ? nextMats : nextMats[0];
-    });
-  }
-
-  async function tryLoadOptionalFurnitureGLBs() {
-    try {
-      const resp = await fetch(FURNITURE_BASE + 'manifest.json');
-      if (!resp.ok) return;
-      const manifest = await resp.json();
-      if (!manifest || !manifest.enabled || !manifest.items) return;
-
-      const gltfLoader = new GLTFLoader();
-      const slotMap = {
-        desk: { shell: deskShellGroup, parent: deskGroup, targetY: DESK_TOP_Y, obbId: 'desk', interact: 'desk' },
-        coffee_table: { shell: tableShellGroup, parent: tableGroup, targetY: TABLE_TOP_Y, obbId: 'coffee_table', interact: null }
-      };
-
-      for (const [slotKey, entry] of Object.entries(manifest.items)) {
-        const spec = slotMap[slotKey];
-        if (!spec || !entry || !entry.file) continue;
-        const builtinObb = ROOM_FURNITURE_OBBS.find((o) => o.id === spec.obbId);
-        const obb = (entry.authoredOBB && typeof entry.authoredOBB === 'object')
-          ? {
-            halfW: Number(entry.authoredOBB.halfW) || (builtinObb ? builtinObb.halfW : 0.6),
-            halfD: Number(entry.authoredOBB.halfD) || (builtinObb ? builtinObb.halfD : 0.4)
-          }
-          : builtinObb;
-        if (!obb) continue;
-        try {
-          const gltf = await gltfLoader.loadAsync(FURNITURE_BASE + encodeURIComponent(entry.file));
-          const model = gltf.scene;
-          const box = new THREE.Box3().setFromObject(model);
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
-          box.getSize(size);
-          box.getCenter(center);
-          if (size.y < 0.05) continue;
-
-          // 支持 manifest 中的 surfaceTopY / seatTopY / targetTopY 约束，以目标高度等比缩放并底面归零 Y = 0
-          const desiredTopY = Number(entry.surfaceTopY) || Number(entry.seatTopY) || Number(entry.targetTopY) || spec.targetY;
-          const scale = desiredTopY / size.y;
-          const scaledW = size.x * scale;
-          const scaledD = size.z * scale;
-          // 严格校验不超过 authored OBB（允许 4cm 边缘容差），超界即拒绝加载防破坏切片 B 防穿模！
-          if (scaledW > obb.halfW * 2.0 + 0.04 || scaledD > obb.halfD * 2.0 + 0.04) {
-            disposeObject3D(model);
-            continue;
-          }
-          model.scale.setScalar(scale);
-          model.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
-          convertGroupToAnimeToon(model);
-          if (spec.interact) tagInteractive(model, spec.interact);
-
-          spec.parent.remove(spec.shell);
-          disposeObject3D(spec.shell);
-          spec.parent.add(model);
-          applyRoomShadowPolicy();
-          rebuildInteractiveMeshes();
-        } catch (_) {
-          // 单个 GLB 异常静默保持内置精装外壳，绝不影响房间正常展示
-        }
-      }
-    } catch (_) {
-      // 无 manifest 或离线未配置时保持内置精装家具
-    }
-  }
-  tryLoadOptionalFurnitureGLBs();
-
   // =========================================================================
   // 权威快照消费 + 权威三段进出座导航（SitExit → Walk → SitEnter）+ 舒展多景别运镜
   // =========================================================================
@@ -1845,12 +1765,11 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     cameraPreset: 'smart_follow',
     lampOn: true,
     celebrateInPlace: false,
-    roomScene: 'living_room',
-    bedroomUnlocked: false
+    roomScene: 'living_room'
   };
-  let currentPlaqueMode = 'locked';
-  // 卧室睡觉流程进行中收到的新动作先存着，等她起床换好衣服再执行
-  const sleep = bedroomPack.sleep;
+  let currentPlaqueMode = 'unlocked';
+  // 卧室睡觉流程进行中收到的新动作先存着，等她起床换好衣服再执行（卧室懒构建前为 null）
+  const getSleep = () => (bedroomPack ? bedroomPack.sleep : null);
   let pendingSnapshot = null;
   let startShift = null; // { orig, now }：推迟执行后，同一动作的后续快照也按推迟后的起点算
   let lastVrm = null;
@@ -1859,9 +1778,8 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   const activeAnchors = () => (currentBedroomActive ? BEDROOM_ANCHORS : ROOM_ANCHORS);
 
   function syncRoomSceneAndDoorPlaque() {
-    const unlocked = Boolean(lastSnapshot.bedroomUnlocked);
-    const wantBedroom = unlocked && lastSnapshot.roomScene === 'bedroom';
-    const nextPlaqueMode = wantBedroom ? 'back' : (unlocked ? 'unlocked' : 'locked');
+    const wantBedroom = lastSnapshot.roomScene === 'bedroom';
+    const nextPlaqueMode = wantBedroom ? 'back' : 'unlocked';
     if (doorPlaqueMat && nextPlaqueMode !== currentPlaqueMode && doorPlaqueTextures[nextPlaqueMode]) {
       currentPlaqueMode = nextPlaqueMode;
       doorPlaqueMat.map = doorPlaqueTextures[nextPlaqueMode];
@@ -1873,9 +1791,16 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
       for (const obj of livingOnlyObjects) {
         if (obj) obj.visible = !wantBedroom;
       }
-      bedroomPack.group.visible = wantBedroom;
+      if (wantBedroom) {
+        ensureBedroomBuilt();
+        bedroomPack.group.visible = true;
+      } else if (bedroomPack) {
+        bedroomPack.group.visible = false;
+      }
+      syncSharedPointLightsForScene(wantBedroom);
       refreshTypingSurface();
       rebuildInteractiveMeshes();
+      rendererCtx.renderer.shadowMap.needsUpdate = true;
     }
   }
   let activeWalkWaypoints = [{ x: SOFA_SEAT.x, z: SOFA_SEAT.z }];
@@ -1905,6 +1830,10 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
   const tmpNDC = new THREE.Vector2();
   const tmpVec = new THREE.Vector3();
   const tmpWallLift = new THREE.Color();
+  const tmpColor = new THREE.Color();
+  const tmpWallColor = new THREE.Color();
+  const tmpCamPos = new THREE.Vector3();
+  const tmpCamTarget = new THREE.Vector3();
 
   const gameRounds = createGameRounds();
   const roomPoseOutput = {
@@ -1928,23 +1857,26 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
 
   /** 按模型实测臂长把笔记本拉向座位（短臂最多拉近 9cm，仍留在桌沿内），并刷新键盘区世界坐标 */
   function setTypingReach(armLen) {
+    lastTypingArmLen = armLen;
     laptopGroup.position.z = -0.075 - clamp(0.47 - armLen, 0.0, 0.09);
-    bedroomPack.gamingKeyboard.position.z = laptopGroup.position.z - 0.008; // 卧室键盘与同一打字落点对齐
+    if (bedroomPack) {
+      bedroomPack.gamingKeyboard.position.z = laptopGroup.position.z - 0.008; // 卧室键盘与同一打字落点对齐
+    }
     refreshTypingSurface();
   }
 
   /** 双手落点跟着当前房间的那张桌子走（两个房间书桌位置、朝向都不同） */
   function refreshTypingSurface() {
-    const board = currentBedroomActive ? bedroomPack.gamingKeyboard : laptopGroup;
+    const board = (currentBedroomActive && bedroomPack) ? bedroomPack.gamingKeyboard : laptopGroup;
     board.updateWorldMatrix(true, true);
-    if (currentBedroomActive) {
+    if (currentBedroomActive && bedroomPack) {
       roomPoseOutput.typingSurface.pos.set(0, 0.0185, 0).applyMatrix4(board.matrixWorld);
     } else {
       kbPad.getWorldPosition(roomPoseOutput.typingSurface.pos);
     }
     board.getWorldQuaternion(roomPoseOutput.typingSurface.quat);
   }
-  setTypingReach(0.47);
+  setTypingReach(lastTypingArmLen);
 
   function setEnabled(flag) {
     const next = !!flag;
@@ -1967,6 +1899,8 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
 
   function cancelSleep() {
     pendingSnapshot = null;
+    const sleep = getSleep();
+    if (!sleep) return;
     if (sleep.isActive()) sleep.abort(lastVrm);
     sleep.clearWipe(); // 起床过场打开到一半时流程已结束，幕布要单独撤
   }
@@ -1983,9 +1917,10 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
       return;
     }
     if (startShift && snap.startedAtUnixMs === startShift.orig) snap = { ...snap, startedAtUnixMs: startShift.now };
-    if (sleep.isActive()) {
+    const sleep = getSleep();
+    if (sleep && sleep.isActive()) {
       const next = { ...lastSnapshot, ...snap };
-      if (!forceSnapPosition && next.roomScene === 'bedroom' && next.bedroomUnlocked) {
+      if (!forceSnapPosition && next.roomScene === 'bedroom') {
         const { seq, weather, resolvedWeather, cameraPreset, lampOn } = next;
         if (cameraPreset !== lastSnapshot.cameraPreset) userZoomFactor = 1.0;
         lastSnapshot = { ...lastSnapshot, seq, weather, resolvedWeather, cameraPreset, lampOn };
@@ -2147,77 +2082,82 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     // 联动影棚基础灯光 + 小房间独立世界主光（静音影棚旧 keyLight 防双主光叠加！）
     const lightLerp = Math.min(1.0, dtSec * 3.5);
     const shadowActive = Boolean(rendererCtx.isRealtimeShadowActive && rendererCtx.isRealtimeShadowActive());
-    roomKeyLight.color.lerp(new THREE.Color(pal.keyColor), lightLerp);
+    roomKeyLight.color.lerp(tmpColor.setHex(pal.keyColor), lightLerp);
     roomKeyLight.intensity = lerp(roomKeyLight.intensity, pal.keyInt, lightLerp);
     roomKeyLight.castShadow = shadowActive;
 
     const lights = rendererCtx.lights;
     if (lights) {
       if (lights.hemiLight) {
-        lights.hemiLight.color.lerp(new THREE.Color(pal.hemiSky), lightLerp);
-        lights.hemiLight.groundColor.lerp(new THREE.Color(pal.hemiGround), lightLerp);
+        lights.hemiLight.color.lerp(tmpColor.setHex(pal.hemiSky), lightLerp);
+        lights.hemiLight.groundColor.lerp(tmpColor.setHex(pal.hemiGround), lightLerp);
         lights.hemiLight.intensity = lerp(lights.hemiLight.intensity, pal.hemiInt, lightLerp);
       }
       if (lights.keyLight) {
-        // 小房间模式下静音影棚旧主光，由远距世界 roomKeyLight 唯一担当主光与软阴影投射源
+        // 小房间模式下隐藏并静音影棚旧主光，由远距世界 roomKeyLight 唯一担当主光与软阴影投射源
+        lights.keyLight.visible = false;
         lights.keyLight.intensity = 0.0;
       }
       if (lights.fillLight) {
-        lights.fillLight.color.lerp(new THREE.Color(pal.fillColor), lightLerp);
+        lights.fillLight.color.lerp(tmpColor.setHex(pal.fillColor), lightLerp);
         lights.fillLight.intensity = lerp(lights.fillLight.intensity, pal.fillInt, lightLerp);
       }
       if (lights.rimLight) {
-        lights.rimLight.color.lerp(new THREE.Color(pal.beamColor), lightLerp);
+        lights.rimLight.color.lerp(tmpColor.setHex(pal.beamColor), lightLerp);
         lights.rimLight.intensity = lerp(lights.rimLight.intensity, (wKey === 'day') ? 0.24 : 0.36, lightLerp);
       }
     }
 
-    // 开启实时软阴影时将旧假阴影贴片透明度降至 0.12 防双层脏黑叠影
-    const decalScale = shadowActive ? 0.42 : 1.0;
+    // 开启实时软阴影时将旧假阴影贴片透明度降至 0.12 防双层脏黑叠影（共享单张纹理后直接驱动 material.opacity）
     for (const decal of contactDecals) {
       if (decal.material) {
         const baseOp = decal.userData.baseDecalOpacity || 0.28;
-        decal.material.opacity = shadowActive ? Math.min(0.12 / Math.max(0.12, baseOp), 1.0) : decalScale;
+        decal.material.opacity = shadowActive ? Math.min(0.12, baseOp) : baseOp;
       }
     }
 
-    const wallTargetColor = new THREE.Color(pal.wallTint);
+    tmpWallColor.setHex(pal.wallTint);
     if (currentBedroomActive) {
       // 夜 / 雨时墙面往浅雾蓝灰提亮（允许大于 1），让她的紫头发从背景里跳出来
-      if (wKey === 'day' || wKey === 'sunset') wallTargetColor.multiply(new THREE.Color(0xfff1f8));
-      else wallTargetColor.multiply(tmpWallLift.setRGB(1.34, 1.60, 1.27));
+      if (wKey === 'day' || wKey === 'sunset') tmpWallColor.multiply(tmpWallLift.setHex(0xfff1f8));
+      else tmpWallColor.multiply(tmpWallLift.setRGB(1.34, 1.60, 1.27));
     } else if (wKey === 'day' || wKey === 'sunset') {
-      wallTargetColor.multiply(tmpWallLift.setRGB(1.24, 1.18, 1.07));
+      tmpWallColor.multiply(tmpWallLift.setRGB(1.24, 1.18, 1.07));
     } else {
       // 客厅夜里往暖奶油色提亮，不让整间屋子泛紫
-      wallTargetColor.multiply(tmpWallLift.setRGB(1.66, 1.50, 1.08));
+      tmpWallColor.multiply(tmpWallLift.setRGB(1.66, 1.50, 1.08));
     }
-    wallMat.color.lerp(wallTargetColor, lightLerp);
+    wallMat.color.lerp(tmpWallColor, lightLerp);
     // 客厅夜里护墙板也往暖白提，白底最容易被夜色染成蓝紫
     const warmPanel = !currentBedroomActive && (wKey === 'night' || wKey === 'rainy_night');
     wainscotMat.color.lerp(warmPanel ? tmpWallLift.setRGB(1.30, 1.16, 0.84) : tmpWallLift.setHex(0xfaf6fe), lightLerp);
     creamDoorMat.color.lerp(warmPanel ? tmpWallLift.setRGB(1.26, 1.10, 0.80) : tmpWallLift.setHex(0xfaf3eb), lightLerp);
-    beamMat.color.lerp(new THREE.Color(pal.beamColor), lightLerp);
+    beamMat.color.lerp(tmpColor.setHex(pal.beamColor), lightLerp);
     beamMat.opacity = lerp(beamMat.opacity, pal.beamOpacity, lightLerp);
     rainMat.uniforms.uTime.value = simTime;
     rainMat.uniforms.uOpacity.value = lerp(rainMat.uniforms.uOpacity.value, pal.rainOpacity, lightLerp);
 
-    // 客厅与卧室暖光灯按当前激活房间互斥开关，杜绝隐藏房间的点光源串光
-    const lampTargetInt = (!currentBedroomActive && lastSnapshot.lampOn) ? ((wKey === 'day') ? 0.32 : 0.95) : 0.0;
-    const flTargetInt = (!currentBedroomActive && lastSnapshot.lampOn) ? ((wKey === 'day') ? 0.24 : 0.78) : 0.0;
-    const bedNightInt = (currentBedroomActive && lastSnapshot.lampOn) ? ((wKey === 'day') ? 0.26 : 0.74) : 0.0;
-    const bedDeskInt = (currentBedroomActive && lastSnapshot.lampOn) ? ((wKey === 'day') ? 0.16 : 0.40) : 0.0;
-    lampLight.intensity = lerp(lampLight.intensity, lampTargetInt, Math.min(1.0, dtSec * 8.0));
-    lampShadeMat.emissiveIntensity = lerp(lampShadeMat.emissiveIntensity, lastSnapshot.lampOn ? 0.92 : 0.04, Math.min(1.0, dtSec * 8.0));
-    floorLampLight.intensity = lerp(floorLampLight.intensity, flTargetInt, Math.min(1.0, dtSec * 8.0));
-    flShadeMat.emissiveIntensity = lerp(flShadeMat.emissiveIntensity, lastSnapshot.lampOn ? 0.78 : 0.05, Math.min(1.0, dtSec * 8.0));
-    bedroomPack.nightLampLight.intensity = lerp(bedroomPack.nightLampLight.intensity, bedNightInt, Math.min(1.0, dtSec * 8.0));
-    bedroomPack.nightLampOrbMat.emissiveIntensity = lerp(bedroomPack.nightLampOrbMat.emissiveIntensity, lastSnapshot.lampOn ? 0.95 : 0.08, Math.min(1.0, dtSec * 8.0));
-    bedroomPack.deskLampLight.intensity = lerp(bedroomPack.deskLampLight.intensity, bedDeskInt, Math.min(1.0, dtSec * 8.0));
-    bedroomPack.vlShadeMat.emissiveIntensity = lerp(bedroomPack.vlShadeMat.emissiveIntensity, lastSnapshot.lampOn ? 0.86 : 0.05, Math.min(1.0, dtSec * 8.0));
-
-    if (currentBedroomActive) bedroomPack.updateGlow(simTime, dtSec, lastSnapshot.lampOn);
-    else livingPack.updateGlow(simTime, dtSec, lastSnapshot.lampOn);
+    // 客厅与卧室暖光灯共用 3 盏 PointLight 池，按当前激活房间切换强度，零跨房串光且零 Shader 重编
+    const lampLerp = Math.min(1.0, dtSec * 8.0);
+    if (currentBedroomActive && bedroomPack) {
+      const bedNightInt = lastSnapshot.lampOn ? ((wKey === 'day') ? 0.26 : 0.74) : 0.0;
+      const bedDeskInt = lastSnapshot.lampOn ? ((wKey === 'day') ? 0.16 : 0.40) : 0.0;
+      sharedLampA.intensity = lerp(sharedLampA.intensity, bedNightInt, lampLerp);
+      sharedLampB.intensity = lerp(sharedLampB.intensity, bedDeskInt, lampLerp);
+      sharedLampC.intensity = 0.0;
+      bedroomPack.nightLampOrbMat.emissiveIntensity = lerp(bedroomPack.nightLampOrbMat.emissiveIntensity, lastSnapshot.lampOn ? 0.95 : 0.08, lampLerp);
+      bedroomPack.vlShadeMat.emissiveIntensity = lerp(bedroomPack.vlShadeMat.emissiveIntensity, lastSnapshot.lampOn ? 0.86 : 0.05, lampLerp);
+      bedroomPack.updateGlow(simTime, dtSec, lastSnapshot.lampOn);
+    } else {
+      const lampTargetInt = lastSnapshot.lampOn ? ((wKey === 'day') ? 0.32 : 0.95) : 0.0;
+      const flTargetInt = lastSnapshot.lampOn ? ((wKey === 'day') ? 0.24 : 0.78) : 0.0;
+      sharedLampA.intensity = lerp(sharedLampA.intensity, lampTargetInt, lampLerp);
+      sharedLampB.intensity = lerp(sharedLampB.intensity, flTargetInt, lampLerp);
+      lampShadeMat.emissiveIntensity = lerp(lampShadeMat.emissiveIntensity, lastSnapshot.lampOn ? 0.92 : 0.04, lampLerp);
+      flShadeMat.emissiveIntensity = lerp(flShadeMat.emissiveIntensity, lastSnapshot.lampOn ? 0.78 : 0.05, lampLerp);
+      const hearthScale = (wKey === 'day') ? 0.35 : (wKey === 'sunset' ? 0.70 : 1.0);
+      sharedLampC.intensity = livingPack.updateGlow(simTime, dtSec, lastSnapshot.lampOn, hearthScale);
+    }
 
     // 星光串灯轻柔闪烁
     for (const b of fairyBulbs) {
@@ -2226,32 +2166,31 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
       b.mesh.material.color.setRGB(1.0 * Math.max(0.35, v), 0.90 * Math.max(0.32, v), 0.62 * Math.max(0.25, v));
     }
 
-    // 猫爪杯热气粒子
-    const showSteam = lastSnapshot.activity !== 'sofa_nap';
-    for (const item of steamSprites) {
-      if (!showSteam) {
-        item.sp.visible = false;
-        continue;
+    // 仅在客厅可见时驱动猫爪杯热气粒子与 4Hz 笔记本屏幕重绘，避免卧室态空转画布上传
+    if (!currentBedroomActive) {
+      const showSteam = lastSnapshot.activity !== 'sofa_nap';
+      for (const item of steamSprites) {
+        if (!showSteam) {
+          item.sp.visible = false;
+          continue;
+        }
+        const cyc = (simTime * 0.42 + item.offset) % 1.0;
+        item.sp.visible = true;
+        item.sp.position.set(
+          0.30 + Math.sin(cyc * Math.PI * 2 + item.offset * 5) * 0.018,
+          DESK_TOP_Y + 0.095 + cyc * 0.16,
+          -0.07
+        );
+        const s = 0.036 + cyc * 0.042;
+        item.sp.scale.set(s, s, 1);
+        item.sp.material.opacity = Math.sin(cyc * Math.PI) * 0.45;
       }
-      const cyc = (simTime * 0.42 + item.offset) % 1.0;
-      item.sp.visible = true;
-      item.sp.position.set(
-        0.30 + Math.sin(cyc * Math.PI * 2 + item.offset * 5) * 0.018,
-        DESK_TOP_Y + 0.095 + cyc * 0.16,
-        -0.07
-      );
-      const s = 0.036 + cyc * 0.042;
-      item.sp.scale.set(s, s, 1);
-      item.sp.material.opacity = Math.sin(cyc * Math.PI) * 0.45;
-    }
 
-    // 书桌未读发光火漆小信封
-
-    // 笔记本屏幕约 4Hz 轻刷
-    if (simTime - lastScreenDrawAt >= 0.28) {
-      lastScreenDrawAt = simTime;
-      const working = lastSnapshot.activity === 'desk_coding' || lastSnapshot.activity === 'desk_thinking';
-      redrawLaptopScreen(simTime, lastSnapshot.activity, working);
+      if (simTime - lastScreenDrawAt >= 0.28) {
+        lastScreenDrawAt = simTime;
+        const working = lastSnapshot.activity === 'desk_coding' || lastSnapshot.activity === 'desk_thinking';
+        redrawLaptopScreen(simTime, lastSnapshot.activity, working);
+      }
     }
   }
 
@@ -2315,7 +2254,8 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
           // 床比沙发长，镜头略左移并压低，整张床和皇冠纱帘都要入画
           targetLook = [-0.86, 0.88, 0.05];
           targetPos = [1.70, 2.22, 4.25];
-          if (sleep.isAsleep()) {
+          const sleep = getSleep();
+          if (sleep && sleep.isAsleep()) {
             // 睡着后镜头慢慢推近，看得清睡脸
             targetLook = [-1.42, 0.62, 0.38];
             targetPos = [0.35, 2.05, 3.05];
@@ -2387,8 +2327,8 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     ];
 
     const camLerp = Math.min(1.0, dtSec * (focusBlend > 0.05 ? 5.2 : 3.8));
-    smoothCamPos.lerp(new THREE.Vector3(rotPos[0], rotPos[1], rotPos[2]), camLerp);
-    smoothCamTarget.lerp(new THREE.Vector3(finalLook[0], finalLook[1], finalLook[2]), camLerp);
+    smoothCamPos.lerp(tmpCamPos.set(rotPos[0], rotPos[1], rotPos[2]), camLerp);
+    smoothCamTarget.lerp(tmpCamTarget.set(finalLook[0], finalLook[1], finalLook[2]), camLerp);
     smoothCamFov = lerp(smoothCamFov, targetFov, camLerp);
 
     rendererCtx.applyRoomCamera(
@@ -2471,9 +2411,10 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     }
 
     lastVrm = vrm;
-    sleep.tickWipe(dtSec);
+    const sleep = getSleep();
+    if (sleep) sleep.tickWipe(dtSec);
     let sleepFrame = null;
-    if (vrm && (sleep.isActive() || (currentBedroomActive && (currentPhase === 'idle' || currentPhase === 'sit_enter') && lastSnapshot.activity === 'sofa_nap'))) {
+    if (sleep && vrm && (sleep.isActive() || (currentBedroomActive && (currentPhase === 'idle' || currentPhase === 'sit_enter') && lastSnapshot.activity === 'sofa_nap'))) {
       if (!sleep.isActive()) sleep.start(navX, navZ, currentSeatBlend);
       // WHY-NOT: 不要在这里先把根节点扶正再放平；中间那一下会进头发弹簧的计算，头发每帧被猛甩一次
       sleepFrame = sleep.update(dtSec, simTime, vrm, rendererCtx.avatarNavRoot);
@@ -2496,7 +2437,7 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
         applySnapshot(next);
       }
     }
-    if (!sleep.isActive()) { sleepNav.x = navX; sleepNav.z = navZ; }
+    if (!sleep || !sleep.isActive()) { sleepNav.x = navX; sleepNav.z = navZ; }
 
     const walkingNow = currentPhase === 'walking';
     if (!(sleepFrame && sleepFrame.transform)) {
@@ -2576,6 +2517,29 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     return { kind: 'none' };
   }
 
+  function lightPeakWeight(col) {
+    if (!col) return 1.0;
+    const lum = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
+    const mx = Math.max(col.r, col.g, col.b);
+    return 0.5 * lum + 0.5 * mx;
+  }
+
+  function getEffectiveAvatarIrradiance() {
+    const lights = rendererCtx.lights;
+    const key = roomKeyLight.intensity * lightPeakWeight(roomKeyLight.color);
+    const hemi = (lights && lights.hemiLight) ? lights.hemiLight.intensity * lightPeakWeight(lights.hemiLight.color) : 0;
+    const fill = (lights && lights.fillLight) ? lights.fillLight.intensity * lightPeakWeight(lights.fillLight.color) : 0;
+    const rim = (lights && lights.rimLight) ? lights.rimLight.intensity * lightPeakWeight(lights.rimLight.color) * 0.45 : 0;
+    // 估算角色所在位置感受到的房间总受光（主光+半球+补光+背光+近身点光源衰减贡献）
+    const pA = sharedLampA.intensity * lightPeakWeight(sharedLampA.color);
+    const pB = sharedLampB.intensity * lightPeakWeight(sharedLampB.color);
+    const pC = sharedLampC.intensity * lightPeakWeight(sharedLampC.color);
+    const pointContrib = currentBedroomActive
+      ? (pA * 0.45 + pB * 0.35)
+      : (pA * 0.30 + pB * 0.40 + pC * 0.45);
+    return key + hemi + fill + rim + pointContrib;
+  }
+
   return {
     root: roomRoot,
     setEnabled,
@@ -2588,8 +2552,11 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
     setTypingReach,
     update,
     pickTapTarget,
+    getEffectiveAvatarIrradiance,
     getState: () => ({
       enabled: isEnabled,
+      roomScene: currentBedroomActive ? 'bedroom' : 'living_room',
+      bedroomBuilt: Boolean(bedroomPack),
       seq: lastSnapshot.seq,
       anchor: lastSnapshot.anchor,
       activity: lastSnapshot.activity,
@@ -2600,6 +2567,82 @@ export function createCozyRoomController(scene, rendererCtx, { onTeleportResetSp
       userZoomFactor: Number(userZoomFactor.toFixed(3)),
       focusBlend: Number(focusBlend.toFixed(3)),
       navPos: [Number(navX.toFixed(2)), Number(navZ.toFixed(2))]
+    })
+  };
+}
+
+/**
+ * 3D 治愈宽敞大客厅懒构建代理壳：透明桌面模式下零房间几何体/纹理/光源开销，首次切入 cozy_room 时按需构建。
+ */
+export function createCozyRoomController(scene, rendererCtx, deps) {
+  const roomRoot = new THREE.Group();
+  roomRoot.name = 'CozyStarLivingRoomRoot';
+  roomRoot.visible = false;
+  scene.add(roomRoot);
+
+  let impl = null;
+  let savedArmLen = 0.47;
+  let savedSnap = null;
+  const inactivePose = { active: false };
+
+  function ensureImpl() {
+    if (impl) return impl;
+    impl = createCozyRoomControllerImpl(roomRoot, rendererCtx, deps);
+    impl.setTypingReach(savedArmLen);
+    if (savedSnap) impl.applySnapshot(savedSnap, true);
+    return impl;
+  }
+
+  return {
+    root: roomRoot,
+    setEnabled(flag) {
+      if (flag) {
+        ensureImpl().setEnabled(true);
+      } else if (impl) {
+        impl.setEnabled(false);
+      }
+    },
+    isEnabled: () => (impl ? impl.isEnabled() : false),
+    applySnapshot(snap, forceSnapPosition = false) {
+      if (impl) {
+        impl.applySnapshot(snap, forceSnapPosition);
+      } else if (snap && typeof snap === 'object') {
+        const incomingSeq = Number(snap.seq) || 0;
+        const prevSeq = savedSnap ? (Number(savedSnap.seq) || 0) : 0;
+        if (forceSnapPosition || incomingSeq === 0 || incomingSeq >= prevSeq) {
+          savedSnap = savedSnap ? { ...savedSnap, ...snap } : { ...snap };
+        }
+      }
+    },
+    adjustOrbit(dx, dy) { if (impl) impl.adjustOrbit(dx, dy); },
+    adjustZoom(delta) { if (impl) impl.adjustZoom(delta); },
+    setCloseUp(on) { if (impl) impl.setCloseUp(on); },
+    triggerInteractionFocus(vrm, simTime, dur) { if (impl) impl.triggerInteractionFocus(vrm, simTime, dur); },
+    setTypingReach(armLen) {
+      savedArmLen = armLen;
+      if (impl) impl.setTypingReach(armLen);
+    },
+    update(dtSec, simTime, vrm = null) {
+      return impl ? impl.update(dtSec, simTime, vrm) : inactivePose;
+    },
+    pickTapTarget(vrm, nx, nyTopDown) {
+      return impl ? impl.pickTapTarget(vrm, nx, nyTopDown) : { kind: 'none' };
+    },
+    getEffectiveAvatarIrradiance: () => (impl ? impl.getEffectiveAvatarIrradiance() : 0),
+    getState: () => (impl ? impl.getState() : {
+      enabled: false,
+      roomScene: savedSnap && savedSnap.roomScene === 'bedroom' ? 'bedroom' : 'living_room',
+      bedroomBuilt: false,
+      seq: savedSnap ? (Number(savedSnap.seq) || 0) : 0,
+      anchor: (savedSnap && savedSnap.anchor) || 'sofa',
+      activity: (savedSnap && savedSnap.activity) || 'sofa_sit',
+      weather: (savedSnap && savedSnap.resolvedWeather) || 'night',
+      cameraPreset: (savedSnap && savedSnap.cameraPreset) || 'smart_follow',
+      lampOn: savedSnap ? Boolean(savedSnap.lampOn) : true,
+      isWalking: false,
+      userZoomFactor: 1.0,
+      focusBlend: 0.0,
+      navPos: [0, 0]
     })
   };
 }

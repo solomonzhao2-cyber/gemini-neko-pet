@@ -42,7 +42,7 @@ public enum SoundCue: String, Sendable, Equatable {
     case headpat
 }
 
-/// 预缓存高频猫娘语音包键名（对应 tts/cache/<rawValue>.mp3）
+/// 预录角色语音触发键名
 public enum VoicePhraseKey: String, Sendable, Equatable, CaseIterable {
     case stopOk = "stop_ok"
     case stopError = "stop_error"
@@ -50,6 +50,59 @@ public enum VoicePhraseKey: String, Sendable, Equatable, CaseIterable {
     case headpat1 = "headpat_1"
     case headpat2 = "headpat_2"
     case sedentary = "sedentary"
+
+    /// 映射到 5 种固定预录语音场合
+    public var category: VoiceCategory {
+        switch self {
+        case .stopOk: return .done
+        case .stopError: return .error
+        case .approvalWait: return .ask
+        case .headpat1, .headpat2: return .pat
+        case .sedentary: return .sedentary
+        }
+    }
+}
+
+/// 内置预录语音的 5 种场合（每人共 10 句，轮着说）
+public enum VoiceCategory: String, Sendable, Equatable, Hashable, CaseIterable {
+    case done
+    case ask
+    case error
+    case pat
+    case sedentary
+
+    /// 每个角色在该场合下的预录条数
+    public var clipCount: Int {
+        switch self {
+        case .done: return 3
+        case .ask: return 2
+        case .error: return 2
+        case .pat: return 2
+        case .sedentary: return 1
+        }
+    }
+}
+
+/// 按「角色 + 场合」顺序轮播预录语音文件，避免连续重复同一句
+public struct VoiceClipRotator: Sendable {
+    private var cursors: [String: Int] = [:]
+
+    public init() {}
+
+    /// 返回相对于 voice/ 目录的路径，例如 "gemini/done_1.mp3"
+    public mutating func nextRelativePath(for persona: PersonaVoice, phraseKey: VoicePhraseKey) -> String {
+        nextRelativePath(for: persona, category: phraseKey.category)
+    }
+
+    public mutating func nextRelativePath(for persona: PersonaVoice, category: VoiceCategory) -> String {
+        let folder = persona.voiceFolderName
+        let count = max(1, category.clipCount)
+        let bucket = "\(folder)/\(category.rawValue)"
+        let current = cursors[bucket, default: 0]
+        let index = (current % count) + 1
+        cursors[bucket] = current &+ 1
+        return "\(folder)/\(category.rawValue)_\(index).mp3"
+    }
 }
 
 /// 单个挂起工具调用追踪（按 toolCallId 隔离，避免同一回合并行多工具互相覆盖）
@@ -58,8 +111,10 @@ public struct PendingToolCall: Sendable, Equatable {
     public let name: String
     public var startedAt: Date
     public var alertFired: Bool
-    /// 来源软件明确说了这一步要审批（Codex）
+    /// 来源软件明确说了这一步要审批
     public var approvalRequested = false
+    /// 是内部子智能体开的工具：主循环停下不代表它结束
+    public var isInnerAgent = false
 
     public init(id: String, name: String, startedAt: Date, alertFired: Bool = false) {
         self.id = id
@@ -103,6 +158,10 @@ public struct ConversationSessionState: Sendable, Equatable {
     public var alertPhase: ConversationPhase?
     /// 停下时还挂着后台命令，先不提醒；到点仍没动静才放行
     public var deferredStop: PetEvent?
+    /// 已经提醒过「还没跑完」的后台命令，之后停下不再等它（多半是常驻服务）
+    var reportedBackgroundIDs: Set<String> = []
+    /// 当前提醒是在等你点允许：点完就能准确撤回
+    var alertIsApproval = false
 
     public var hasPendingTools: Bool {
         !pendingTools.isEmpty
@@ -155,7 +214,7 @@ public struct BubbleMessage: Sendable, Equatable, Identifiable {
     public let createdAt: Date
     public let expiresAt: Date
     public let isAlert: Bool
-    /// 来自哪个对话（点击时直达用）；番茄钟等桌宠自己的提醒为 nil
+    /// 来自哪个对话（点击时直达用）；久坐等桌宠自己的提醒为 nil
     public var conversationId: String?
 
     public init(
@@ -238,9 +297,6 @@ public struct PetSnapshot: Sendable, Equatable {
     public let bubble: BubbleMessage?
     public let unreadCount: Int
     public let headpatCount: Int
-    public let growth: PetGrowthProgress
-    public let care: CareState
-    public let pomodoro: PomodoroSnapshot
     public let lastSourceApp: String?
     public let recentAlerts: [AlertHistoryItem]
     /// 哪些 AI 工具还有未读提醒（未读角标据此上色）
@@ -251,6 +307,8 @@ public struct PetSnapshot: Sendable, Equatable {
     public let conversations: [ConversationSummary]
     /// 仅设置页试播「等你确认」时短暂为 true，用于驱动简洁模式等待立绘而不污染真实会话
     public let previewNeedsYou: Bool
+    /// 仅设置页试播「打盹」时短暂为 true，用于驱动非 3D 模式打盹立绘
+    public let previewSleepy: Bool
     public let lastUpdatedAt: Date
 
     public var hasUnreadAlert: Bool {
@@ -265,15 +323,13 @@ public struct PetSnapshot: Sendable, Equatable {
         bubble: BubbleMessage?,
         unreadCount: Int,
         headpatCount: Int = 0,
-        growth: PetGrowthProgress = PetGrowthProgress(),
-        care: CareState = .default,
-        pomodoro: PomodoroSnapshot = PomodoroSnapshot(),
         lastSourceApp: String? = nil,
         recentAlerts: [AlertHistoryItem] = [],
         unreadAgents: [AgentKind] = [],
         unreadAlertIDs: Set<UUID> = [],
         conversations: [ConversationSummary] = [],
         previewNeedsYou: Bool = false,
+        previewSleepy: Bool = false,
         lastUpdatedAt: Date
     ) {
         self.mood = mood
@@ -287,15 +343,13 @@ public struct PetSnapshot: Sendable, Equatable {
         self.bubble = bubble
         self.unreadCount = unreadCount
         self.headpatCount = headpatCount
-        self.growth = growth
-        self.care = care
-        self.pomodoro = pomodoro
         self.lastSourceApp = lastSourceApp
         self.recentAlerts = recentAlerts
         self.unreadAgents = unreadAgents
         self.unreadAlertIDs = unreadAlertIDs
         self.conversations = conversations
         self.previewNeedsYou = previewNeedsYou
+        self.previewSleepy = previewSleepy
         self.lastUpdatedAt = lastUpdatedAt
     }
 }
@@ -307,12 +361,6 @@ public struct EventEffect: Sendable, Equatable {
     public let voicePhraseKey: VoicePhraseKey?
     public let voiceText: String?
     public let bubble: BubbleMessage?
-    /// 若本次事件触发了自动形态进化，携带进化后的目标阶段
-    public let evolvedToStage: PetGrowthStage?
-    /// 若本次事件改变了累计成长值，携带最新 XP 供外层持久化
-    public let updatedGrowthXP: Int?
-    /// 若本次事件改变了纯正向轻养成数据，携带最新 CareState 供外层原子写 care_state.json
-    public let updatedCareState: CareState?
     public let snapshot: PetSnapshot
 
     public init(
@@ -321,9 +369,6 @@ public struct EventEffect: Sendable, Equatable {
         voicePhraseKey: VoicePhraseKey? = nil,
         voiceText: String? = nil,
         bubble: BubbleMessage?,
-        evolvedToStage: PetGrowthStage? = nil,
-        updatedGrowthXP: Int? = nil,
-        updatedCareState: CareState? = nil,
         snapshot: PetSnapshot
     ) {
         self.debounced = debounced
@@ -331,9 +376,6 @@ public struct EventEffect: Sendable, Equatable {
         self.voicePhraseKey = voicePhraseKey
         self.voiceText = voiceText
         self.bubble = bubble
-        self.evolvedToStage = evolvedToStage
-        self.updatedGrowthXP = updatedGrowthXP
-        self.updatedCareState = updatedCareState
         self.snapshot = snapshot
     }
 }

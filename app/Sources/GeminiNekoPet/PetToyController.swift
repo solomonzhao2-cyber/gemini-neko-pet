@@ -1,4 +1,5 @@
 import AppKit
+import NekoAssets
 import NekoCore
 import SwiftUI
 
@@ -20,8 +21,11 @@ enum PetToyMode: Equatable {
 /// 轻量玩具画布绘制与毛线球直拖视图（仅在玩具激活期间挂载渲染）
 private final class PetToyCanvasView: NSView {
     var mode: PetToyMode = .none
-    var laserTrail: [NSPoint] = []
     var ballPosition: NSPoint = .zero
+    /// 羽毛逗猫棒（画布坐标）
+    var feather: FeatherToy?
+    var isFeatherHeld = false
+    private static let featherImage = PetAssetLoader.sharedImage(stem: "toy_feather")
     var ballRotation: CGFloat = 0
     var ballFloorYLocal: CGFloat = 42.0
     var isBallGrabbed: Bool = false
@@ -58,6 +62,11 @@ private final class PetToyCanvasView: NSView {
         onBallDragMoved?(screenPt)
     }
 
+    func cancelBallDrag() {
+        draggingBall = false
+        dragTracker.reset()
+    }
+
     override func mouseUp(with event: NSEvent) {
         guard draggingBall else { return }
         draggingBall = false
@@ -74,67 +83,31 @@ private final class PetToyCanvasView: NSView {
         case .none:
             return
         case .laserPointer:
-            drawLaserTrail()
+            drawFeather()
         case .yarnBall:
             drawYarnBall()
         }
     }
 
-    private func drawLaserTrail() {
-        guard !laserTrail.isEmpty, let ctx = NSGraphicsContext.current?.cgContext else { return }
-
-        // 柔和星尘丝带拖尾
-        if laserTrail.count >= 2 {
-            for i in 1..<laserTrail.count {
-                let ratio = CGFloat(i) / CGFloat(laserTrail.count)
-                ctx.saveGState()
-                ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.45, blue: 0.80, alpha: ratio * 0.42).cgColor)
-                ctx.setLineWidth(2.0 + ratio * 5.0)
-                ctx.setLineCap(.round)
-                ctx.beginPath()
-                ctx.move(to: laserTrail[i - 1])
-                ctx.addLine(to: laserTrail[i])
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
-        }
-
-        if let tip = laserTrail.last {
-            ctx.saveGState()
-            // 外层星辉光晕
-            let haloRadius: CGFloat = 16.0
-            let colors = [
-                NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.86, alpha: 0.55).cgColor,
-                NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.78, alpha: 0.0).cgColor
-            ] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0]) {
-                ctx.drawRadialGradient(
-                    grad,
-                    startCenter: tip,
-                    startRadius: 1.0,
-                    endCenter: tip,
-                    endRadius: haloRadius,
-                    options: []
-                )
-            }
-
-            // 精致四角星芒
-            ctx.translateBy(x: tip.x, y: tip.y)
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.99, alpha: 0.96).cgColor)
-            let star = CGMutablePath()
-            let outerR: CGFloat = 9.5
-            let innerR: CGFloat = 2.6
-            for i in 0..<8 {
-                let angle = CGFloat(i) * (.pi / 4.0)
-                let r = (i % 2 == 0) ? outerR : innerR
-                let pt = CGPoint(x: cos(angle) * r, y: sin(angle) * r)
-                if i == 0 { star.move(to: pt) } else { star.addLine(to: pt) }
-            }
-            star.closeSubpath()
-            ctx.addPath(star)
-            ctx.fillPath()
-            ctx.restoreGState()
-        }
+    /// 绳子、手柄和羽毛；她接住以后羽毛画在她手里，这里就不画了
+    private func drawFeather() {
+        guard let feather, !isFeatherHeld, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.55, green: 0.50, blue: 0.72, alpha: 0.85).cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.setLineCap(.round)
+        ctx.move(to: feather.hand)
+        ctx.addLine(to: feather.tip)
+        ctx.strokePath()
+        ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.74, blue: 0.88, alpha: 1).cgColor)
+        ctx.fillEllipse(in: CGRect(x: feather.hand.x - 5, y: feather.hand.y - 5, width: 10, height: 10))
+        guard let image = Self.featherImage, image.size.width > 0 else { return }
+        let width: CGFloat = 56
+        let height = width * image.size.height / image.size.width
+        ctx.translateBy(x: feather.tip.x, y: feather.tip.y)
+        ctx.rotate(by: feather.swing * 0.9)
+        image.draw(in: CGRect(x: -width / 2, y: -height + 4, width: width, height: height))
     }
 
     private func drawYarnBall() {
@@ -229,6 +202,10 @@ private final class PetToyCanvasView: NSView {
 final class PetToyController {
     private static let tickSeconds: TimeInterval = 1.0 / 30.0
     private static let autoStopSeconds: TimeInterval = 60.0
+    /// 抱着毛线球玩多久再抛出去
+    private static let hugSeconds: TimeInterval = 3.2
+    /// 「抓到啦」的气泡和声音别太勤
+    private static let rewardInterval: TimeInterval = 9.0
 
     private(set) var mode: PetToyMode = .none
     private var overlayPanel: NonActivatingPanel?
@@ -238,15 +215,18 @@ final class PetToyController {
     private var lastActivityAt: Date = Date()
     private var lastCatchRewardAt: Date = .distantPast
     private var lastLaserPos: NSPoint = .zero
+    private var feather: FeatherToy?
+    private var isFeatherHeld = false
 
     // 毛线球真实物理状态（屏幕坐标）
     private var ballState = YarnBallState(position: .zero)
 
     /// 每帧通知猫娘当前玩具位置与类型（isYarnBall: true 表示毛线球，false 表示逗猫棒）
     var onStepChaseTarget: ((NSPoint, Bool, TimeInterval) -> Void)?
-    /// 猫娘靠近毛线球触发伸爪拍飞时的演出回调（传入 facingLeft）
-    var onPawSwat: ((Bool) -> Void)?
     var onToyCaught: ((String) -> Void)?
+    var onHugChanged: ((Bool) -> Void)?
+    private var hugUntil: Date?
+    private var huggingPetFrame: NSRect = .zero
     var onModeChanged: ((PetToyMode) -> Void)?
 
     func start(mode newMode: PetToyMode, near petFrame: NSRect) {
@@ -257,6 +237,10 @@ final class PetToyController {
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(petFrame) }) ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
 
+        if hugUntil != nil {
+            hugUntil = nil
+            onHugChanged?(false)
+        }
         mode = newMode
         activeScreenFrame = visible
         lastActivityAt = Date()
@@ -264,7 +248,7 @@ final class PetToyController {
 
         ensureOverlayPanel(frame: visible)
         canvasView?.mode = newMode
-        canvasView?.laserTrail.removeAll()
+        canvasView?.feather = nil
         canvasView?.ballFloorYLocal = 24.0 + YarnBallPhysics.radius
 
         if newMode == .yarnBall {
@@ -282,6 +266,8 @@ final class PetToyController {
             )
         } else {
             lastLaserPos = NSEvent.mouseLocation
+            feather = FeatherToy(at: lastLaserPos)
+            isFeatherHeld = false
             overlayPanel?.ignoresMouseEvents = true
         }
 
@@ -293,17 +279,44 @@ final class PetToyController {
     func stop() {
         let wasActive = (mode != .none)
         mode = .none
+        if hugUntil != nil {
+            hugUntil = nil
+            onHugChanged?(false)
+        }
         tickTimer?.invalidate()
         tickTimer = nil
         ballState.isGrabbedByUser = false
         canvasView?.mode = .none
-        canvasView?.laserTrail.removeAll()
+        feather = nil
+        isFeatherHeld = false
         overlayPanel?.ignoresMouseEvents = true
         overlayPanel?.orderOut(nil)
         overlayPanel = nil
         canvasView = nil
         if wasActive {
             onModeChanged?(.none)
+        }
+    }
+
+    /// 被她指尖点了一下
+    func pushFeather(_ impulse: CGVector) {
+        feather?.push(impulse)
+    }
+
+    /// 有专用动作的角色自己判断接没接住，这里只管藏羽毛和报喜
+    func setFeatherHeld(_ held: Bool) {
+        guard mode == .laserPointer, held != isFeatherHeld else { return }
+        isFeatherHeld = held
+        // 当场藏起来，不然会有一帧手里和绳子上各一根
+        canvasView?.isFeatherHeld = held
+        canvasView?.needsDisplay = true
+        // 松手时羽毛从鼠标那儿重新垂下来
+        if !held { feather = FeatherToy(at: NSEvent.mouseLocation) }
+        let now = Date()
+        lastActivityAt = now
+        if held, now.timeIntervalSince(lastCatchRewardAt) >= Self.rewardInterval {
+            lastCatchRewardAt = now
+            onToyCaught?("星光逗猫棒")
         }
     }
 
@@ -317,35 +330,45 @@ final class PetToyController {
         case .none:
             return
         case .laserPointer:
-            let dist = hypot(lastLaserPos.x - petCatchPoint.x, lastLaserPos.y - petCatchPoint.y)
-            if dist < 54.0, now.timeIntervalSince(lastCatchRewardAt) >= 3.2 {
+            let target = feather?.target ?? lastLaserPos
+            let dist = hypot(target.x - petCatchPoint.x, target.y - petCatchPoint.y)
+            if dist < 54.0, now.timeIntervalSince(lastCatchRewardAt) >= Self.rewardInterval {
                 lastCatchRewardAt = now
                 lastActivityAt = now
                 onToyCaught?("星光逗猫棒")
             }
         case .yarnBall:
-            guard !ballState.isGrabbedByUser else { return }
-            let dx = abs(ballState.position.x - petFrame.midX)
-            let dy = abs(ballState.position.y - (petFrame.minY + 46.0))
-            // 猫娘跑近地面附近的毛线球：停步伸爪拍飞（含 1.35s 冷却防鬼畜连击）
-            if dx < 72.0 && dy < 88.0 {
-                let swat = YarnBallPhysics.applyPawSwat(
-                    state: ballState,
-                    petCenterX: petFrame.midX,
-                    visibleFrame: activeScreenFrame,
-                    randomFactor: Double.random(in: 0.15...0.90)
-                )
-                if swat.didSwat {
-                    ballState = swat.state
-                    lastActivityAt = now
-                    onPawSwat?(swat.facingLeft)
-                    if now.timeIntervalSince(lastCatchRewardAt) >= 3.2 {
-                        lastCatchRewardAt = now
-                        onToyCaught?("毛线球")
-                    }
-                }
+            guard hugUntil == nil, YarnBallPhysics.canCatch(state: ballState, petFrame: petFrame) else { return }
+            if ballState.isGrabbedByUser {
+                // 从你手里抢走：这次拖拽作废，要再拿得重新按下去
+                ballState.isGrabbedByUser = false
+                canvasView?.cancelBallDrag()
+            }
+            hugUntil = now.addingTimeInterval(Self.hugSeconds)
+            huggingPetFrame = petFrame
+            lastActivityAt = max(lastActivityAt, now.addingTimeInterval(-Self.autoStopSeconds * 0.5))
+            onHugChanged?(true)
+            if now.timeIntervalSince(lastCatchRewardAt) >= Self.rewardInterval {
+                lastCatchRewardAt = now
+                onToyCaught?("毛线球")
             }
         }
+    }
+
+    /// 抱够了：把球抛到旁边，接着追
+    private func releaseHug() {
+        hugUntil = nil
+        ballState.position = CGPoint(x: huggingPetFrame.midX, y: huggingPetFrame.minY + huggingPetFrame.height * 0.35)
+        ballState.velocity = .zero
+        ballState.swatCooldownRemaining = 0
+        ballState = YarnBallPhysics.applyPawSwat(
+            state: ballState,
+            petCenterX: huggingPetFrame.midX + (Bool.random() ? 1 : -1),
+            visibleFrame: activeScreenFrame,
+            randomFactor: Double.random(in: 0.35...1.0)
+        ).state
+        canvasView?.mode = .yarnBall
+        onHugChanged?(false)
     }
 
     private func ensureOverlayPanel(frame: NSRect) {
@@ -363,6 +386,7 @@ final class PetToyController {
             self.ballState.isGrabbedByUser = true
             self.ballState.position = screenPt
             self.ballState.velocity = .zero
+            self.ballState.swatCooldownRemaining = YarnBallPhysics.pickUpGraceSeconds
             self.lastActivityAt = Date()
         }
         canvas.onBallDragMoved = { [weak self] screenPt in
@@ -408,15 +432,23 @@ final class PetToyController {
                 lastActivityAt = Date()
             }
             lastLaserPos = mouse
-            let local = NSPoint(x: mouse.x - activeScreenFrame.minX, y: mouse.y - activeScreenFrame.minY)
-            canvas.laserTrail.append(local)
-            if canvas.laserTrail.count > 12 {
-                canvas.laserTrail.removeFirst()
-            }
+            feather?.step(mouse: mouse, dt: Self.tickSeconds)
+            canvas.feather = feather?.offsetBy(dx: -activeScreenFrame.minX, dy: -activeScreenFrame.minY)
+            canvas.isFeatherHeld = isFeatherHeld
             canvas.needsDisplay = true
-            onStepChaseTarget?(mouse, false, Self.tickSeconds)
+            onStepChaseTarget?(feather?.target ?? mouse, false, Self.tickSeconds)
 
         case .yarnBall:
+            if let hugUntil {
+                // 球画在她怀里，外面那颗先藏起来
+                if canvas.mode != .none {
+                    canvas.mode = .none
+                    canvas.needsDisplay = true
+                    overlayPanel?.ignoresMouseEvents = true
+                }
+                if Date() < hugUntil { return }
+                releaseHug()
+            }
             // 自愈防护：若拖拽毛线球中途因系统切换焦点丢失 mouseUp，检测到鼠标按键已释放立即自动放球，防止阻塞桌面点击
             if ballState.isGrabbedByUser && NSEvent.pressedMouseButtons == 0 {
                 ballState.isGrabbedByUser = false

@@ -11,80 +11,47 @@ struct AppearanceSettingsTab: View {
     var body: some View {
         CharacterSettingsCard(viewModel: viewModel, callbacks: callbacks)
 
-        SettingsSectionCard(title: "\(character.title)的模式") {
+        SettingsSectionCard(title: "\(character.title) 的模式") {
             HStack(spacing: 10) {
-                modeCard(.vrm, "cube.transparent", "3D", "会走动 · 能进房间", missing: "缺模型文件")
-                modeCard(.sprite, "sparkles", "动画版", "Q 版动画 · 省电", missing: "还没做")
+                modeCard(.vrm, "cube.transparent", "3D", "桌面摆件 · 能进房间", missing: "缺模型文件")
+                modeCard(.sprite, "sparkles", "动画版", "会动 · 能玩玩具", missing: "还没做")
                 modeCard(.lite, "leaf.fill", "简洁模式", "只管提醒 · 最省电", missing: "还没做")
             }
         }
 
+        SkinSettingsCard(viewModel: viewModel, callbacks: callbacks)
+
         AppearanceDisplayControlsCard(viewModel: viewModel, callbacks: callbacks)
 
-        SettingsSectionCard(title: "成长与 3D 表现") {
-            NekoFormRow(title: "成长形态", subtitle: viewModel.snapshot.growth.summaryText) {
-                NekoSegmentedControl(
-                    items: PetGrowthSelection.allCases,
-                    selection: viewModel.config.growthSelection,
-                    label: growthShortLabel,
-                    onSelect: callbacks.onSelectGrowthSelection
-                )
-            }
-
-            NekoFormDivider()
-
-            NekoFormRow(title: "3D 画质与功耗档位", subtitle: "省电 1.0x (512px·15/8fps) · 均衡 1.5x (60/30fps) · 高清 2.0x 原图 (60/30fps)") {
-                NekoSegmentedControl(
-                    items: VRMQualityMode.allCases,
-                    selection: viewModel.config.vrmQualityMode,
-                    label: qualityShortLabel,
-                    onSelect: callbacks.onSelectVRMQualityMode
-                )
-            }
-
-            NekoFormDivider()
-
-            HStack(spacing: 8) {
-                Menu("3D 模型（\(viewModel.availableVRMModels.count)）") {
-                    ForEach(viewModel.availableVRMModels, id: \.relativePath) { m in
-                        Button(m.displayName) { callbacks.onSelectVRMModel(m.relativePath) }
+        if viewModel.config.renderMode == .vrm {
+            SettingsSectionCard(title: "3D 画质与资源目录") {
+                if effectiveVRM {
+                    NekoFormRow(title: "3D 画质与功耗档位", subtitle: "省电 1.0x (512px·15/8fps) · 均衡 1.5x (60/30fps) · 高清 2.0x 原图 (60/30fps)") {
+                        NekoSegmentedControl(
+                            items: VRMQualityMode.allCases,
+                            selection: viewModel.config.vrmQualityMode,
+                            label: qualityShortLabel,
+                            onSelect: callbacks.onSelectVRMQualityMode
+                        )
                     }
-                }
-                .controlSize(.small)
 
-                if !viewModel.availableVRMAnimations.isEmpty {
-                    Menu("动捕（\(viewModel.availableVRMAnimations.count)）") {
-                        ForEach(viewModel.availableVRMAnimations, id: \.self) { file in
-                            Button(file) { callbacks.onPlayVRMAAnimation(file) }
-                        }
-                    }
-                    .controlSize(.small)
+                    NekoFormDivider()
                 }
 
-                Spacer()
-                NekoSubtleButton(title: "进化特效", systemImage: "sparkles", action: callbacks.onTriggerEvolutionFX)
-                NekoSubtleButton(title: "重置", isDisabled: viewModel.snapshot.growth.xp == 0, action: callbacks.onResetGrowthXP)
-                NekoSubtleButton(title: "目录…", action: callbacks.onOpenVRMFolder)
+                NekoFormRow(title: "本地 3D 资源目录", subtitle: "存放内置 3D 模型与动作文件，方便备份或排查") {
+                    NekoSubtleButton(title: "打开目录…", action: callbacks.onOpenVRMFolder)
+                }
             }
         }
 
-        SettingsAdvancedGroup(tab: .appearance, hint: "打光与镜头、Q 版大头", viewModel: viewModel) {
+        if isDesktop3D {
             VRMStudioSettingsCard(viewModel: viewModel, callbacks: callbacks)
-
-            SettingsSectionCard(title: "实验") {
-                NekoFormRow(title: "Q 版头骨放大实验") {
-                    Toggle("", isOn: Binding(
-                        get: { viewModel.config.vrmChibiHeadScaleEnabled },
-                        set: { _ in callbacks.onToggleVRMChibiHead() }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
-            }
         }
     }
 
     private var character: PetCharacter { .current(in: viewModel.config) }
+    private var effectiveVRM: Bool { viewModel.config.renderMode == .vrm && !viewModel.isVRMFailedFallback }
+    private var isDesktop3D: Bool { viewModel.config.displayMode == .desktopFloat && effectiveVRM }
 
     private func isAvailable(_ mode: RenderMode) -> Bool {
         guard character.supports(mode) else { return false }
@@ -107,15 +74,6 @@ struct AppearanceSettingsTab: View {
         }
         .disabled(!available)
         .opacity(available ? 1 : 0.4)
-    }
-
-    private func growthShortLabel(_ sel: PetGrowthSelection) -> String {
-        switch sel {
-        case .auto: return "自动"
-        case .kitten: return "Q 版"
-        case .maiden: return "元气"
-        case .mature: return "星辰"
-        }
     }
 
     private func qualityShortLabel(_ q: VRMQualityMode) -> String {
@@ -182,10 +140,11 @@ struct AppearanceDisplayControlsCard: View {
     let callbacks: SettingsCallbacks
 
     var body: some View {
+        let isCozyRoom = viewModel.config.displayMode == .cozyRoom && viewModel.config.renderMode == .vrm && !viewModel.isVRMFailedFallback
         SettingsSectionCard(title: "窗口尺寸、防遮挡与穿透锁定") {
-            if viewModel.config.displayMode == .cozyRoom && viewModel.config.renderMode == .vrm {
+            if isCozyRoom {
                 NekoFormRow(
-                    title: "客厅画幅档位",
+                    title: "房间画幅档位",
                     subtitle: "迷你角窗（260×170 看小说不挡字）/ 标准（400×250）/ 赏景大窗（540×338）"
                 ) {
                     Picker("", selection: Binding(
@@ -214,43 +173,39 @@ struct AppearanceDisplayControlsCard: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                 }
-
-                NekoFormDivider()
-            }
-
-            NekoFormRow(
-                title: "模型自由缩放（透明模式）",
-                subtitle: viewModel.config.displayMode == .cozyRoom
-                    ? "仅经典透明桌宠模式生效；小房间模式请使用上方三档画幅"
-                    : "70%～135%，联动坐姿与气泡，松手保存"
-            ) {
-                HStack(spacing: 8) {
-                    Slider(
-                        value: Binding(
-                            get: { viewModel.draftPetScale },
-                            set: { newValue in
-                                viewModel.draftPetScale = newValue
-                                callbacks.onPreviewPetScale(newValue)
+            } else {
+                NekoFormRow(
+                    title: "桌宠自由缩放",
+                    subtitle: "70%～135%，联动坐姿与气泡，松手保存"
+                ) {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(
+                                get: { viewModel.draftPetScale },
+                                set: { newValue in
+                                    viewModel.draftPetScale = newValue
+                                    callbacks.onPreviewPetScale(newValue)
+                                }
+                            ),
+                            in: PetPositionGeometry.minScale...PetPositionGeometry.maxScale,
+                            onEditingChanged: { editing in
+                                if !editing {
+                                    callbacks.onCommitPetScale(viewModel.draftPetScale)
+                                }
                             }
-                        ),
-                        in: PetPositionGeometry.minScale...PetPositionGeometry.maxScale,
-                        onEditingChanged: { editing in
-                            if !editing {
-                                callbacks.onCommitPetScale(viewModel.draftPetScale)
-                            }
+                        )
+                        .frame(width: 118)
+                        Text("\(Int((viewModel.draftPetScale * 100).rounded()))%")
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 38, alignment: .trailing)
+                        NekoSubtleButton(
+                            title: "100%",
+                            isDisabled: abs(viewModel.draftPetScale - 1.0) < 0.005
+                        ) {
+                            viewModel.draftPetScale = 1.0
+                            callbacks.onCommitPetScale(1.0)
                         }
-                    )
-                    .frame(width: 118)
-                    Text("\(Int((viewModel.draftPetScale * 100).rounded()))%")
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 38, alignment: .trailing)
-                    NekoSubtleButton(
-                        title: "100%",
-                        isDisabled: abs(viewModel.draftPetScale - 1.0) < 0.005
-                    ) {
-                        viewModel.draftPetScale = 1.0
-                        callbacks.onCommitPetScale(1.0)
                     }
                 }
             }

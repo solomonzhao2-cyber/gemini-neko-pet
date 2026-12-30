@@ -25,8 +25,13 @@ struct ConnectKitInstallerTests {
         #expect(getxattr(placed.path, "com.apple.quarantine", nil, 0, 0, 0) == -1)
 
         try Data("v2".utf8).write(to: script)
+        let staleSessionStart = target.appendingPathComponent("plugin/hooks/session_start.sh")
+        try Data("legacy".utf8).write(to: staleSessionStart)
+        #expect(fm.fileExists(atPath: staleSessionStart.path))
+
         ConnectKitInstaller.install(from: source, to: target)
         #expect(try String(contentsOf: placed, encoding: .utf8) == "v2")
         #expect(fm.isExecutableFile(atPath: placed.path))
+        #expect(!fm.fileExists(atPath: staleSessionStart.path))
     }
 }

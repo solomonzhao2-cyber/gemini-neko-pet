@@ -43,18 +43,29 @@ public struct VRMModelCatalog: Sendable {
         try? fm.createDirectory(at: animationsDirectoryURL, withIntermediateDirectories: true)
 
         let readmeURL = rootURL.appendingPathComponent("README.txt")
+        let header = "双子猫娘 - 本地 3D VRM 模型与动作目录说明"
+        let shouldWriteReadme: Bool
         if !fm.fileExists(atPath: readmeURL.path) {
+            shouldWriteReadme = true
+        } else if let existing = try? String(contentsOf: readmeURL, encoding: .utf8),
+                  existing.hasPrefix(header) {
+            shouldWriteReadme = true
+        } else {
+            shouldWriteReadme = false
+        }
+        if shouldWriteReadme {
             let guide = """
-            双子猫娘 - 本地 3D VRM 模型与动作目录说明
+            \(header)
             ==================================================
             1. models/ 目录：
-               - 直接把 VRoid Studio / VRoid Hub 导出的任意 .vrm（支持 VRM 0.x 与 VRM 1.0）文件放入 models/ 目录即可。
+               - 存放内置 3D 角色模型（gemini_tripo.vrm、claude_lady.vrm、gpt_bailong.vrm 等）。
             2. animations/ 目录：
-               - 存放标准 .vrma（VRM Animation）动捕动作文件，如 idle_loop.vrma / Walk_Loop.vrma / Stretch_Yawn.vrma 等。
-               - 也可拖入任意自定义 .vrma 动作，在菜单栏一键试播。
-            3. 放好后打开「偏好设置 -> 外观与模型 -> 3D VRM」选择模型或重开应用即可生效。
+               - 存放内置 .vrma 动作文件（idle_loop.vrma、Walk_Loop.vrma、Sitting_Idle_Loop.vrma 等）。
+            3. 切换角色与外观模式请在应用内打开「偏好设置 -> 外观与模型」。
             """
-            try? Data(guide.utf8).write(to: readmeURL, options: .atomic)
+            if (try? String(contentsOf: readmeURL, encoding: .utf8)) != guide {
+                try? Data(guide.utf8).write(to: readmeURL, options: .atomic)
+            }
         }
     }
 
@@ -144,6 +155,8 @@ public struct VRMModelCatalog: Sendable {
 
     /// 默认角色 Gemini 娘的模型
     public static let defaultModelFilename = "gemini_tripo.vrm"
+    /// Gemini 娘的和服皮肤，口吻和日常一样
+    public static let kimonoModelFilename = "gemini_kimono.vrm"
 
     // WHY-NOT: 最早试做的粉头发猫娘（尾巴翅膀是拼上去的），用户嫌诡异，不许再出现；文件不删，只是不认。
     private static let retiredFilenames: Set<String> = [

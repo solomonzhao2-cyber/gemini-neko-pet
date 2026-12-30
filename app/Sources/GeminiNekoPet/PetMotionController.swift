@@ -9,10 +9,8 @@ final class PetMotionController {
     private unowned let petPanel: NonActivatingPanel
     private let viewModel: PetViewModel
     private let live2DHostView: Live2DHostView
-    private let spriteAnimator: SpriteAnimator
     private let onRepositionBubble: () -> Void
     var onWindowSittingChanged: ((Bool, String?) -> Void)?
-    var onAerialSeatChanged: ((PetAerialSeatKind) -> Void)?
     var onDragStateChanged: ((Bool) -> Void)?
     var onCheckCozyRoomEdgeDock: (() -> Bool)?
     var isToyActiveProvider: (() -> Bool)?
@@ -26,7 +24,7 @@ final class PetMotionController {
     private var activeWindowJumpPlan: WindowJumpPlan?
     private var airborneVelocity: CGVector = .zero
     private var airbornePreferredWindow: UInt32?
-    /// 仅手动拖拽抛掷/显式跳窗下落才允许落到第三方窗口顶边；收起坐具或逗猫棒结束下落禁止误吸窗口
+    /// 仅手动拖拽抛掷/显式跳窗下落才允许落到第三方窗口顶边；其它下落禁止误吸窗口
     private var allowWindowLandingOnDrop: Bool = false
     private var wanderTimer: Timer?
     private var isPaused = false
@@ -36,16 +34,15 @@ final class PetMotionController {
     private(set) var isEdgePeeking = false
     private var edgePeekSide: CGFloat = 0 // -1 左边缘, +1 右边缘
     private var fallStartHeightAboveFloor: CGFloat = 0.0
-    private var chaseJumpCooldown: TimeInterval = 0.0
-    private var isStarFloatChasing: Bool = false
-    private var starTakeoffHopRemain: TimeInterval = 0.0
-    private var chaseVelocity: CGVector = .zero
-    private var chaseReactionRemaining: TimeInterval = 0.0
-    private var lastChaseAnchorTarget: NSPoint?
-    private var isActivelyChasingLaser: Bool = false
-    private(set) var activeAerialSeat: PetAerialSeatKind = .none
-    private var aerialFlightTarget: NSPoint?
-    private var aerialPendingSeat: PetAerialSeatKind = .none
+    private var hopChase = ChibiHopChase()
+    /// 有专用图的角色用这一套；没有的还用上面的蹦跳
+    private var playfulChase: any ToyChase = PetPlayfulChase()
+    private var chasePersona: PersonaVoice = .neko
+    private var usesPlayfulChase: Bool { !viewModel.chaseFrames.isEmpty }
+    /// 羽毛在她手里
+    var isHoldingFeather: Bool { usesPlayfulChase && playfulChase.isHolding }
+    /// 这一帧她碰到羽毛的力道
+    var featherPush: CGVector? { usesPlayfulChase ? playfulChase.featherPush : nil }
 
     var isSittingOnWindow: Bool {
         windowSittingTracker.isAttached
@@ -76,14 +73,12 @@ final class PetMotionController {
         petPanel: NonActivatingPanel,
         viewModel: PetViewModel,
         live2DHostView: Live2DHostView,
-        spriteAnimator: SpriteAnimator,
         config: AppConfig,
         onRepositionBubble: @escaping () -> Void
     ) {
         self.petPanel = petPanel
         self.viewModel = viewModel
         self.live2DHostView = live2DHostView
-        self.spriteAnimator = spriteAnimator
         self.config = config
         self.locomotion = PetLocomotionMachine(feel: config.locomotionFeel)
         self.onRepositionBubble = onRepositionBubble
@@ -116,25 +111,23 @@ final class PetMotionController {
             windowSittingTracker.detach()
             onWindowSittingChanged?(false, nil)
         }
-        if newConfig.renderMode != .vrm && (activeAerialSeat != .none || aerialFlightTarget != nil) {
-            dismissAerialSeat(dropToFloor: true)
-        }
     }
 
     func startWanderTimer() {
-        guard !isPaused else { return }
+        guard !isPaused, config.renderMode != .lite, !viewModel.isVRMFailedFallback, !isCozyRoomActive else { return }
         wanderTimer?.invalidate()
-        wanderTimer = Timer.scheduledTimer(withTimeInterval: Self.wanderTickSeconds, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: Self.wanderTickSeconds, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.stepWander()
             }
         }
+        timer.tolerance = 0.01
+        wanderTimer = timer
     }
 
-    /// 隐藏态暂停或恢复漫游定时器与位移状态，避免后台空转改坐标
-    /// 简洁模式不溜达、不下落，一直按暂停算
-    func setPaused(_ requested: Bool) {
-        let paused = requested || config.renderMode == .lite
+    /// 隐藏态、小房间、简洁模式或 VRM 回退 2D 时彻底暂停 20Hz 漫游定时器，避免后台无意义空唤醒
+    func setPaused(_ requested: Bool, dropIfAirborne: Bool = true) {
+        let paused = requested || config.renderMode == .lite || viewModel.isVRMFailedFallback || isCozyRoomActive
         guard isPaused != paused else { return }
         isPaused = paused
         if paused {
@@ -146,9 +139,6 @@ final class PetMotionController {
             airborneVelocity = .zero
             airbornePreferredWindow = nil
             isDraggingPet = false
-            chaseJumpCooldown = 0
-            resetLaserChaseKinematics()
-            dismissAerialSeat(dropToFloor: false)
             locomotion.setDragged(false)
             locomotion.exitLoungeOrStretchImmediately()
             locomotion.stopGroundMove()
@@ -156,8 +146,8 @@ final class PetMotionController {
         } else {
             autonomyDirector.resetCooldown(seconds: 3.0)
             startWanderTimer()
-            // 隐藏/全屏恢复时若之前因收起空中坐具停在半空，自动平滑落回地面，杜绝滞空踩空
-            if !isCozyRoomActive && !windowSittingTracker.isAttached && activeAerialSeat == .none && aerialFlightTarget == nil {
+            // 隐藏/全屏恢复时若停在半空，自动平滑落回地面；切出小房间时由缩窗流程控制，不触发惊慌下落
+            if dropIfAirborne && !isCozyRoomActive && !windowSittingTracker.isAttached {
                 if let visible = (petPanel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
                     let floorY = visible.minY + CGFloat(config.screenEdgeMargin)
                     if petPanel.frame.minY > floorY + 26.0 {
@@ -183,40 +173,13 @@ final class PetMotionController {
         autonomyDirector.resetCooldown(seconds: max(2.0, seconds))
     }
 
-    /// 手动触发：原地伸个大懒腰
-    func triggerStretch() {
-        guard !isPaused, !isDraggingPet, !isFalling else { return }
-        if isEdgePeeking { exitEdgePeekIfNeeded() }
-        if activeAerialSeat != .none || aerialFlightTarget != nil {
-            dismissAerialSeat(dropToFloor: true)
-            return
-        }
-        if windowSittingTracker.isAttached {
-            detachFromWindowAndDrop()
-            return
-        }
-        activeStrollTargetX = nil
-        activeWindowJumpPlan = nil
-        if locomotion.state.isLoungeState {
-            locomotion.exitLoungeOrStretchImmediately()
-        }
-        if locomotion.beginStretch() {
-            autonomyDirector.resetCooldown(seconds: 9.0)
-            syncLocomotionToView()
-        }
-    }
-
     /// 手动触发：在原地召唤 3D 口袋星月小沙发坐下
     func triggerLoungeSit() {
         guard !isPaused, !isDraggingPet, !isFalling else { return }
         if isEdgePeeking { exitEdgePeekIfNeeded() }
-        if activeAerialSeat != .none || aerialFlightTarget != nil {
-            dismissAerialSeat(dropToFloor: true)
-            return
-        }
         if windowSittingTracker.isAttached {
-            windowSittingTracker.detach()
-            onWindowSittingChanged?(false, nil)
+            detachFromWindowAndDrop()
+            return
         }
         activeStrollTargetX = nil
         activeWindowJumpPlan = nil
@@ -230,13 +193,9 @@ final class PetMotionController {
     func triggerLoungeNap() {
         guard !isPaused, !isDraggingPet, !isFalling else { return }
         if isEdgePeeking { exitEdgePeekIfNeeded() }
-        if activeAerialSeat != .none || aerialFlightTarget != nil {
-            dismissAerialSeat(dropToFloor: true)
-            return
-        }
         if windowSittingTracker.isAttached {
-            windowSittingTracker.detach()
-            onWindowSittingChanged?(false, nil)
+            detachFromWindowAndDrop()
+            return
         }
         activeStrollTargetX = nil
         activeWindowJumpPlan = nil
@@ -297,18 +256,12 @@ final class PetMotionController {
     }
 
     private var isCozyRoomActive: Bool {
-        config.displayMode == .cozyRoom && config.renderMode == .vrm
+        config.displayMode == .cozyRoom && config.renderMode == .vrm && !viewModel.isVRMFailedFallback
     }
 
     /// 30Hz 统一物理与运动状态机推进（由 PetTrackingCoordinator 驱动）
     func stepPhysics(dt: TimeInterval) {
         guard !isPaused, !isCozyRoomActive else { return }
-
-        // 0. 优先推进空中幻化坐具的御风飞升到位序列
-        if let targetOrigin = aerialFlightTarget {
-            stepAerialSeatFlight(to: targetOrigin, dt: dt)
-            return
-        }
 
         // 1. 优先推进跳上窗沿序列（小跑至窗下 → 蓄力前摇 → 抛物线跃上 → 命中窗沿落座）
         if let plan = activeWindowJumpPlan {
@@ -436,9 +389,6 @@ final class PetMotionController {
         airbornePreferredWindow = nil
         activeStrollTargetX = nil
         activeWindowJumpPlan = nil
-        chaseJumpCooldown = 0
-        resetLaserChaseKinematics()
-        dismissAerialSeat(dropToFloor: false)
         if windowSittingTracker.isAttached {
             windowSittingTracker.detach()
             onWindowSittingChanged?(false, nil)
@@ -451,9 +401,6 @@ final class PetMotionController {
         onRepositionBubble()
         if viewModel.isLive2DActive {
             live2DHostView.setGrabState(isGrabbed: true, tiltRad: tilt)
-        } else {
-            spriteAnimator.setFalling(false)
-            spriteAnimator.setDragState(isDragged: true, tiltRad: tilt)
         }
     }
 
@@ -474,12 +421,10 @@ final class PetMotionController {
 
         if viewModel.isLive2DActive {
             live2DHostView.setGrabState(isGrabbed: false, tiltRad: 0)
-        } else {
-            spriteAnimator.setDragState(isDragged: false, tiltRad: 0)
         }
 
-        // 简洁模式：放哪儿就待在哪儿
-        if config.renderMode == .lite {
+        // 简洁模式 / VRM 回退 2D：放哪儿就待在哪儿
+        if config.renderMode == .lite || viewModel.isVRMFailedFallback {
             snapToNearestScreenEdgeIfClose()
             saveCurrentPositionIfStable()
             return
@@ -520,153 +465,9 @@ final class PetMotionController {
         }
     }
 
-    enum AerialSeatToggleResult: Equatable {
-        case activated(PetAerialSeatKind)
-        case flyingTo(PetAerialSeatKind)
-        case dismissed
-        case unavailableInCozyRoom
-        case requiresVRM
-        case busy
-    }
-
-    /// 切换空中幻化坐具（悬浮发光弦月 / 星芒锚点短秋千）：
-    /// - 点击当前已坐或正在飞向的坐具 → 立即取消/收起并平滑落回桌面；
-    /// - 点击另一种坐具 → 若已在半空则原地无缝切换，若在地面则御风轻盈飞至上方安全区后幻化落座。
-    @discardableResult
-    func toggleAerialSeat(_ kind: PetAerialSeatKind) -> AerialSeatToggleResult {
-        // 已坐或正在飞向同一坐具（或显式传入 .none）时优先放行收起，防止切模式后菜单项打勾却关不掉
-        if kind == .none || activeAerialSeat == kind || aerialPendingSeat == kind {
-            dismissAerialSeat(dropToFloor: !isCozyRoomActive)
-            return .dismissed
-        }
-        if isCozyRoomActive { return .unavailableInCozyRoom }
-        guard config.renderMode == .vrm && viewModel.isLive2DActive else { return .requiresVRM }
-        guard !isPaused, !isDraggingPet else { return .busy }
-
-        isFalling = false
-        isEdgePeeking = false
-        activeStrollTargetX = nil
-        activeWindowJumpPlan = nil
-        resetLaserChaseKinematics()
-        if windowSittingTracker.isAttached {
-            windowSittingTracker.detach()
-            onWindowSittingChanged?(false, nil)
-        }
-        locomotion.exitLoungeOrStretchImmediately()
-        autonomyDirector.resetCooldown(seconds: 24.0)
-
-        let screen = petPanel.screen ?? NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let margin = CGFloat(config.screenEdgeMargin)
-        let floorY = visible.minY + margin
-
-        // 若已在半空（例如刚坐着另一种坐具或悬空），直接原地幻化切换
-        if activeAerialSeat != .none || petPanel.frame.minY >= floorY + visible.height * 0.36 {
-            aerialFlightTarget = nil
-            aerialPendingSeat = .none
-            activateAerialSeatInPlace(kind)
-            return .activated(kind)
-        }
-
-        // 在地面时：先夹上界再夹下界，保证小屏/大缩放下绝不冲出可见区顶边
-        let minX = visible.minX + margin + 12.0
-        let maxX = max(minX, visible.maxX - petPanel.frame.width - margin - 12.0)
-        let preferRight = petPanel.frame.midX >= visible.midX
-        let targetX = preferRight ? max(minX, maxX - 24.0) : min(maxX, minX + 24.0)
-        let upperY = max(floorY + 24.0, visible.maxY - petPanel.frame.height - 48.0)
-        let desiredY = visible.minY + visible.height * 0.60
-        let targetY = min(upperY, max(floorY + 80.0, desiredY))
-
-        aerialPendingSeat = kind
-        aerialFlightTarget = NSPoint(x: targetX, y: targetY)
-        chaseVelocity = .zero
-        return .flyingTo(kind)
-    }
-
-    func dismissAerialSeat(dropToFloor: Bool) {
-        let hadSeat = (activeAerialSeat != .none) || (aerialFlightTarget != nil)
-        aerialFlightTarget = nil
-        aerialPendingSeat = .none
-        if activeAerialSeat != .none {
-            activeAerialSeat = .none
-            live2DHostView.setAerialSeat(.none)
-            onAerialSeatChanged?(.none)
-        }
-        live2DHostView.setFlightVelocity(vx: 0, vy: 0)
-        if hadSeat && dropToFloor && !isDraggingPet && !isPaused {
-            // 直接退出坐姿态并进入自由落体（不叠加 beginSitExit 双重驱动），且下落禁止误吸第三方窗口
-            _ = locomotion.exitSittingImmediately()
-            beginGravityDropOrSnap(initialVelocity: CGVector(dx: 0, dy: -35), allowWindowLanding: false)
-        } else if hadSeat && locomotion.exitSittingImmediately() {
-            // 被动收起（开玩具、重置位置、切小房间、拖拽）必须同步退出 .sitIdle 回 .idle，杜绝后续动作早退卡死
-            syncLocomotionToView()
-        }
-    }
-
-    private func activateAerialSeatInPlace(_ kind: PetAerialSeatKind) {
-        activeAerialSeat = kind
-        live2DHostView.setFlightVelocity(vx: 0, vy: 0)
-        live2DHostView.setAerialSeat(kind)
-        locomotion.beginSitTransition()
-        syncLocomotionToView()
-        onAerialSeatChanged?(kind)
-    }
-
-    private func stepAerialSeatFlight(to targetOrigin: NSPoint, dt: TimeInterval) {
-        let clampedDt = CGFloat(max(0.001, min(0.08, dt)))
-        let dx = targetOrigin.x - petPanel.frame.minX
-        let dy = targetOrigin.y - petPanel.frame.minY
-        let dist = hypot(dx, dy)
-        if dist <= 10.0 {
-            petPanel.setFrameOrigin(targetOrigin)
-            onRepositionBubble()
-            let seatToOpen = aerialPendingSeat != .none ? aerialPendingSeat : .crescentMoon
-            aerialFlightTarget = nil
-            aerialPendingSeat = .none
-            chaseVelocity = .zero
-            activateAerialSeatInPlace(seatToOpen)
-            return
-        }
-
-        let maxSpeed: CGFloat = 240.0
-        let desiredSpeed = max(55.0, maxSpeed * min(1.0, dist / 110.0))
-        let desiredVx = (dx / dist) * desiredSpeed
-        let desiredVy = (dy / dist) * desiredSpeed
-        let maxDv: CGFloat = 520.0 * clampedDt
-        let dvx = desiredVx - chaseVelocity.dx
-        let dvy = desiredVy - chaseVelocity.dy
-        let dvLen = hypot(dvx, dvy)
-        if dvLen > maxDv && dvLen > 0.001 {
-            chaseVelocity.dx += (dvx / dvLen) * maxDv
-            chaseVelocity.dy += (dvy / dvLen) * maxDv
-        } else {
-            chaseVelocity.dx = desiredVx
-            chaseVelocity.dy = desiredVy
-        }
-
-        let nextOrigin = NSPoint(
-            x: petPanel.frame.minX + chaseVelocity.dx * clampedDt,
-            y: petPanel.frame.minY + chaseVelocity.dy * clampedDt
-        )
-        petPanel.setFrameOrigin(nextOrigin)
-        onRepositionBubble()
-
-        let facingLeft = chaseVelocity.dx < -8.0 ? true : (chaseVelocity.dx > 8.0 ? false : viewModel.facingLeft)
-        if viewModel.facingLeft != facingLeft {
-            viewModel.facingLeft = facingLeft
-            if viewModel.isLive2DActive { live2DHostView.setFacingLeft(facingLeft) }
-        }
-        if viewModel.isWalking { viewModel.isWalking = false }
-        live2DHostView.setFlightVelocity(vx: Double(chaseVelocity.dx / maxSpeed), vy: Double(chaseVelocity.dy / maxSpeed))
-        live2DHostView.setLocomotion(chaseVelocity.dy < -10.0 ? .jumpFall : .jumpAscend, speedRatio: 0.0)
-    }
-
     /// 触发「坐到当前最靠前的可见窗口顶边」：优先选上方留有净空的可见窗口，若全为贴顶最大化窗口则依然真坐其顶边安全区（绝不偷换成坐沙发）
     @discardableResult
     func sitOnFrontmostWindow() -> String? {
-        if activeAerialSeat != .none || aerialFlightTarget != nil {
-            dismissAerialSeat(dropToFloor: false)
-        }
         let platforms = windowSittingTracker.visibleWindowPlatforms(
             petHeight: petPanel.frame.height,
             petWidth: petPanel.frame.width,
@@ -751,281 +552,88 @@ final class PetMotionController {
         snapToNearestScreenEdgeIfClose()
     }
 
-    /// 追逐玩具模式下的地面猫式潜行扑击与毛线球追拍步进（杜绝高悬目标原地垂直起飞）
-    func stepChaseTarget(_ target: NSPoint, isYarnBall: Bool = false, dt: TimeInterval) {
-        guard !isDraggingPet else { return }
-        if isEdgePeeking {
-            exitEdgePeekIfNeeded()
+    /// 正在追玩具时该画成什么样；没在玩就是 nil
+    var toyChaseState: SpriteRenderState? {
+        guard isToyActiveProvider?() == true else { return nil }
+        if usesPlayfulChase {
+            let side: CGFloat = playfulChase.facingLeft ? -1 : 1
+            return SpriteRenderState(
+                pose: playfulChase.isAirborne ? .leap : .ready,
+                scaleX: 1 / sqrt(playfulChase.stretch),
+                scaleY: playfulChase.stretch,
+                rotationDeg: playfulChase.lean * Double(side),
+                facingScaleX: side,
+                chaseFrame: playfulChase.frameName
+            )
         }
-        if activeAerialSeat != .none || aerialFlightTarget != nil {
-            dismissAerialSeat(dropToFloor: false)
-        }
-        if windowSittingTracker.isAttached {
-            windowSittingTracker.detach()
-            onWindowSittingChanged?(false, nil)
-        }
-        if locomotion.state.isLoungeState || locomotion.state == .stretch {
-            locomotion.exitLoungeOrStretchImmediately()
-            syncLocomotionToView()
-        }
-        activeWindowJumpPlan = nil
-        activeStrollTargetX = nil
+        let facing: CGFloat = hopChase.facingLeft ? -1 : 1
+        return SpriteRenderState(
+            pose: hopChase.pose == .leap ? .leap : .ready,
+            scaleX: 2 - hopChase.stretch,
+            scaleY: hopChase.stretch,
+            rotationDeg: hopChase.tilt * Double(facing),
+            facingScaleX: facing
+        )
+    }
 
-        let hostScreen = NSScreen.screens.first(where: { $0.frame.intersects(petPanel.frame) }) ?? NSScreen.main ?? NSScreen.screens.first
+    /// 2D 模式追玩具：一跳一跳地扑过去。逗猫棒追鼠标，毛线球回到桌面底边去够
+    func stepToyChase(_ target: NSPoint, isYarnBall: Bool, dt: TimeInterval) {
+        guard !isDraggingPet else {
+            hopChase = ChibiHopChase()
+            playfulChase = chasePersona.makeToyChase()
+            return
+        }
+        // 玩到一半换了角色，动作也要跟着换
+        if chasePersona != config.personaVoice {
+            chasePersona = config.personaVoice
+            playfulChase = chasePersona.makeToyChase()
+        }
+        // 有事要告诉你、刚抓到在高兴时先不追；已经跳起来的把这一跳落完
+        let isBusy = ![.ready, .leap, .idle, .blink, .coding1, .thinking, .sleepy].contains(viewModel.renderState.pose)
+        let hostScreen = petPanel.screen ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = hostScreen?.visibleFrame else { return }
-
-        let clampedDt = CGFloat(max(0.001, min(0.08, dt)))
-        let margin = CGFloat(config.screenEdgeMargin)
-        let floorY = visible.minY + margin
-        chaseJumpCooldown = max(0.0, chaseJumpCooldown - Double(clampedDt))
-
-        // 起跳前摇、滞空或落地缓冲期间，交由 30Hz stepPhysics 完整走完三段跳闭环（无重力星光飞行模式不受此阻断）
-        if !isStarFloatChasing && !locomotion.state.allowsGroundMoveOverride {
-            return
-        }
-
-        if isYarnBall {
-            // 毛线球模式：沿地面自然追跑靠近球旁，停步准备伸爪拍飞（绝不对高空抛出的球做鬼畜垂直起飞）
-            let minX = visible.minX + margin
-            let maxX = max(minX, visible.maxX - petPanel.frame.width - margin)
-            let dx = target.x - petPanel.frame.midX
-            let absDx = abs(dx)
-            let facingLeft = dx < 0
-
-            if absDx > 52.0 {
-                let dir: CGFloat = dx >= 0 ? 1.0 : -1.0
-                let useJog = absDx > 130.0
-                let gait: PetGroundGait = useJog ? .jog : .walk
-                let speed = CGFloat(useJog ? config.locomotionFeel.jogSpeed : config.locomotionFeel.walkSpeed)
-                let stepX = dir * min(absDx - 44.0, speed * clampedDt)
-                let nextX = max(minX, min(maxX, petPanel.frame.minX + stepX))
-                let actualSpeed = abs(nextX - petPanel.frame.minX) / max(0.001, clampedDt)
-                if abs(nextX - petPanel.frame.minX) > 0.2 || abs(petPanel.frame.minY - floorY) > 0.5 {
-                    petPanel.setFrameOrigin(NSPoint(x: nextX, y: floorY))
-                    onRepositionBubble()
-                }
-                locomotion.setGroundMove(gait: gait, facingLeft: facingLeft, actualSpeed: Double(actualSpeed))
-                syncLocomotionToView()
-            } else {
-                // 已跑至球旁，若球还在上方下落则伏低等待，落到地面后由 evaluateCatch 伸爪拍飞
-                if target.y > petPanel.frame.minY + 110.0 {
-                    locomotion.setCrouching(facingLeft: facingLeft)
-                } else {
-                    locomotion.stopGroundMove(facingLeft: facingLeft)
-                }
-                syncLocomotionToView()
-            }
-            return
-        }
-
-        // 星光逗猫棒模式：真实「看一眼反应 0.28s → 平滑加速起步 → 温和限速追随 → 靠近减速停下」
-        // 告别无延迟磁铁瞬吸与 220pt/s 僵硬狂奔；走路与漂浮严格分离
-        let minX = visible.minX + margin
-        let maxX = max(minX, visible.maxX - petPanel.frame.width - margin)
-        let maxY = max(floorY, visible.maxY - petPanel.frame.height - margin)
-        let dx = target.x - petPanel.frame.midX
-        let facingLeft = dx < 0
-        let desiredOriginX = max(minX, min(maxX, target.x - petPanel.frame.width * 0.5))
-        let desiredOriginY = max(floorY, min(maxY, target.y - petPanel.frame.height * 0.58))
-        let distToDesired = hypot(desiredOriginX - petPanel.frame.minX, desiredOriginY - petPanel.frame.minY)
-
-        // 反应时间机制：静止停步时，逗猫棒拉开到 > 68pt 才触发 0.28s 观察反应，期间只转头盯住不瞬间吸过去
-        if !isActivelyChasingLaser && !isStarFloatChasing {
-            if distToDesired <= 68.0 {
-                lastChaseAnchorTarget = nil
-                chaseReactionRemaining = 0.0
-                chaseVelocity = .zero
-                locomotion.stopGroundMove(facingLeft: facingLeft)
-                syncLocomotionToView()
-                return
-            }
-            if lastChaseAnchorTarget == nil {
-                lastChaseAnchorTarget = target
-                chaseReactionRemaining = 0.28
-            }
-            if chaseReactionRemaining > 0.0 {
-                chaseReactionRemaining = max(0.0, chaseReactionRemaining - Double(clampedDt))
-                // 反应期先转头看逗猫棒，不急着动身
-                locomotion.stopGroundMove(facingLeft: facingLeft)
-                syncLocomotionToView()
-                return
-            }
-            isActivelyChasingLaser = true
-        } else if distToDesired <= 46.0 && desiredOriginY <= floorY + 12.0 && petPanel.frame.minY <= floorY + 6.0 {
-            // 已平稳走到逗猫棒旁：停步进入待机观察，下次鼠标大幅移走再触发反应时间
-            isActivelyChasingLaser = false
-            isStarFloatChasing = false
-            starTakeoffHopRemain = 0.0
-            lastChaseAnchorTarget = nil
-            chaseVelocity = .zero
-            locomotion.stopGroundMove(facingLeft: facingLeft)
-            syncLocomotionToView()
-            return
-        }
-
-        // 迟滞阈值：进入漂浮需离地 > 48pt；已在漂浮则等降回 <= 14pt 且脚底接近地面再落地切走路
-        let wantsFloat: Bool = isStarFloatChasing
-            ? (desiredOriginY > floorY + 14.0 || petPanel.frame.minY > floorY + 6.0)
-            : (desiredOriginY > floorY + 48.0)
-
-        if wantsFloat {
-            if !isStarFloatChasing {
-                isStarFloatChasing = true
-                starTakeoffHopRemain = (petPanel.frame.minY <= floorY + 8.0) ? 0.14 : 0.0
-            }
-            if starTakeoffHopRemain > 0 {
-                starTakeoffHopRemain = max(0.0, starTakeoffHopRemain - Double(clampedDt))
-            }
-            // 真实惯性限速漂浮：最高 185 pt/s，柔和加速度 420 pt/s²；
-            // 当目标已降回地面附近（<= floorY + 14）时强制降落到 floorY 且不套用 12pt 死区，彻底杜绝离地 11pt 悬空死锁
-            let landingRequested = desiredOriginY <= floorY + 14.0
-            let effectiveTargetY = landingRequested ? floorY : desiredOriginY
-            let deltaX = desiredOriginX - petPanel.frame.minX
-            let deltaY = effectiveTargetY - petPanel.frame.minY
-            let dist = hypot(deltaX, deltaY)
-            let maxFloatSpeed: CGFloat = 185.0
-            let arriveSlowRadius: CGFloat = 95.0
-            let desiredSpeed: CGFloat
-            if !landingRequested && dist < 12.0 {
-                desiredSpeed = 0.0
-            } else {
-                desiredSpeed = max(landingRequested ? 65.0 : 0.0, maxFloatSpeed * min(1.0, dist / arriveSlowRadius))
-            }
-            let desiredVx: CGFloat = dist > 0.1 ? (deltaX / dist) * desiredSpeed : 0.0
-            let desiredVy: CGFloat = dist > 0.1 ? (deltaY / dist) * desiredSpeed : 0.0
-            let maxDeltaV: CGFloat = 420.0 * clampedDt
-            let dvx = desiredVx - chaseVelocity.dx
-            let dvy = desiredVy - chaseVelocity.dy
-            let dvLen = hypot(dvx, dvy)
-            if dvLen > maxDeltaV && dvLen > 0.001 {
-                chaseVelocity.dx += (dvx / dvLen) * maxDeltaV
-                chaseVelocity.dy += (dvy / dvLen) * maxDeltaV
-            } else {
-                chaseVelocity.dx = desiredVx
-                chaseVelocity.dy = desiredVy
-            }
-
-            let takeoffBoost: CGFloat = starTakeoffHopRemain > 0 ? (CGFloat(starTakeoffHopRemain / 0.14) * 2.2) : 0.0
-            let nextX = max(minX, min(maxX, petPanel.frame.minX + chaseVelocity.dx * clampedDt))
-            let nextY = max(floorY, min(maxY, petPanel.frame.minY + chaseVelocity.dy * clampedDt + takeoffBoost))
-            let dyStep = nextY - petPanel.frame.minY
-
-            if abs(nextX - petPanel.frame.minX) > 0.15 || abs(nextY - petPanel.frame.minY) > 0.15 {
-                petPanel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
+        let bounds = visible.insetBy(dx: CGFloat(config.screenEdgeMargin), dy: CGFloat(config.screenEdgeMargin))
+        let frame = petPanel.frame
+        if usesPlayfulChase {
+            guard !isBusy || playfulChase.isAirborne else { return }
+            let ground = CGPoint(x: frame.minX, y: frame.minY - playfulChase.lift)
+            // 素材 540×620，显示时占窗口九成
+            let scale = min(frame.width * 0.9 / 540, frame.height * 0.9 / 620)
+            let next = playfulChase.step(ground: ground, toy: target, size: frame.size, bounds: bounds, scale: scale, canJump: !isYarnBall, dt: dt)
+            let origin = CGPoint(x: next.x, y: next.y + playfulChase.lift)
+            if origin != frame.origin {
+                petPanel.setFrameOrigin(origin)
                 onRepositionBubble()
             }
-
-            if landingRequested && nextY <= floorY + 6.0 {
-                petPanel.setFrameOrigin(NSPoint(x: nextX, y: floorY))
-                onRepositionBubble()
-                isStarFloatChasing = false
-                starTakeoffHopRemain = 0.0
-                chaseVelocity.dy = 0.0
-                live2DHostView.setFlightVelocity(vx: 0, vy: 0)
-                locomotion.stopGroundMove(facingLeft: facingLeft)
-                syncLocomotionToView()
-            } else {
-                let floatState: PetLocomotionState = starTakeoffHopRemain > 0.07
-                    ? .jumpAnticipation
-                    : (dyStep < -1.5 ? .jumpFall : .jumpAscend)
-                if viewModel.facingLeft != facingLeft {
-                    viewModel.facingLeft = facingLeft
-                    if viewModel.isLive2DActive {
-                        live2DHostView.setFacingLeft(facingLeft)
-                    }
-                }
-                if viewModel.isWalking {
-                    viewModel.isWalking = false
-                }
-                live2DHostView.setFlightVelocity(vx: Double(chaseVelocity.dx / maxFloatSpeed), vy: Double(chaseVelocity.dy / maxFloatSpeed))
-                live2DHostView.setLocomotion(floatState, speedRatio: 0.0)
-            }
+            if !isBusy, let state = toyChaseState, state != viewModel.renderState { viewModel.renderState = state }
             return
         }
-
-        isStarFloatChasing = false
-        starTakeoffHopRemain = 0.0
-        chaseVelocity.dy = 0.0
-        live2DHostView.setFlightVelocity(vx: 0, vy: 0)
-        // 地面温和走路跟进：使用 clamp 后的目标 X 防止贴屏边原地踏步，且只要有前进意图即平滑起步（消除 30Hz 首帧 10.67 <= 12.0 死锁）
-        let clampedDx = desiredOriginX - petPanel.frame.minX
-        let absClampedDx = abs(clampedDx)
-        let dir: CGFloat = clampedDx >= 0 ? 1.0 : -1.0
-        let maxWalkChaseSpeed = CGFloat(min(115.0, max(82.0, config.locomotionFeel.walkSpeed * 1.15)))
-        let desiredVx: CGFloat
-        if absClampedDx <= 40.0 {
-            desiredVx = 0.0
-        } else {
-            let slowFactor = min(1.0, (absClampedDx - 36.0) / 68.0)
-            desiredVx = dir * max(42.0, maxWalkChaseSpeed * slowFactor)
+        let ground = CGPoint(x: frame.minX, y: frame.minY - hopChase.lift)
+        let desired = isYarnBall
+            ? CGPoint(x: target.x - frame.width * 0.5, y: bounds.minY)
+            : CGPoint(x: target.x - frame.width * 0.5, y: target.y - frame.height * PetLaserPlayEngine.catchPointHeightRatio)
+        let next = hopChase.step(origin: ground, desired: isBusy ? ground : desired, size: frame.size, bounds: bounds, dt: dt)
+        let origin = CGPoint(x: next.x, y: next.y + hopChase.lift)
+        if origin != frame.origin {
+            petPanel.setFrameOrigin(origin)
+            onRepositionBubble()
         }
-        let maxAccelX: CGFloat = 420.0 * clampedDt
-        let dvx = desiredVx - chaseVelocity.dx
-        if abs(dvx) > maxAccelX {
-            chaseVelocity.dx += (dvx >= 0 ? 1.0 : -1.0) * maxAccelX
-        } else {
-            chaseVelocity.dx = desiredVx
-        }
-
-        if abs(desiredVx) > 1.0 || abs(chaseVelocity.dx) > 6.0 {
-            let nextX = max(minX, min(maxX, petPanel.frame.minX + chaseVelocity.dx * clampedDt))
-            let movedX = abs(nextX - petPanel.frame.minX)
-            let actualSpeed = movedX / max(0.001, clampedDt)
-            if movedX > 0.15 || abs(petPanel.frame.minY - floorY) > 0.5 {
-                petPanel.setFrameOrigin(NSPoint(x: nextX, y: floorY))
-                onRepositionBubble()
-                locomotion.setGroundMove(gait: .walk, facingLeft: chaseVelocity.dx < 0, actualSpeed: Double(max(actualSpeed, 45.0)))
-                syncLocomotionToView()
-            } else {
-                // 已贴到屏幕左右边界无法再前进，清零虚假惯性并自然停步
-                chaseVelocity.dx = 0.0
-                locomotion.stopGroundMove(facingLeft: facingLeft)
-                syncLocomotionToView()
-            }
-        } else {
-            chaseVelocity.dx = 0.0
-            isActivelyChasingLaser = false
-            lastChaseAnchorTarget = nil
-            locomotion.stopGroundMove(facingLeft: facingLeft)
-            syncLocomotionToView()
-        }
+        if !isBusy, let state = toyChaseState, state != viewModel.renderState { viewModel.renderState = state }
     }
 
-    private func resetLaserChaseKinematics() {
-        isStarFloatChasing = false
-        starTakeoffHopRemain = 0.0
-        chaseVelocity = .zero
-        chaseReactionRemaining = 0.0
-        lastChaseAnchorTarget = nil
-        isActivelyChasingLaser = false
-        live2DHostView.setFlightVelocity(vx: 0, vy: 0)
+    func restToyChase() {
+        playfulChase.rest()
     }
 
-    /// 猫娘跑近毛线球后伸爪拍飞动作联动（3D 播放 CC0 Punch_Jab.vrma）
-    func triggerToyPawSwat(facingLeft: Bool) {
-        locomotion.stopGroundMove(facingLeft: facingLeft)
-        syncLocomotionToView()
-        if viewModel.isLive2DActive && config.renderMode == .vrm {
-            live2DHostView.playVRMAAnimation(filename: "Punch_Jab.vrma")
+    /// 玩具收起：落回地上停住，记住位置
+    func finishToyChase() {
+        let lift = usesPlayfulChase ? playfulChase.lift : hopChase.lift
+        if lift > 0 {
+            petPanel.setFrameOrigin(CGPoint(x: petPanel.frame.minX, y: petPanel.frame.minY - lift))
         }
-    }
-
-    /// 玩具收起时重置追逐状态；若猫娘恰好停在半空则自然平滑落回桌面
-    func finishChasingAndLandIfNeeded() {
-        chaseJumpCooldown = 0
-        resetLaserChaseKinematics()
-        if locomotion.state.allowsGroundMoveOverride {
-            locomotion.stopGroundMove()
-            syncLocomotionToView()
-        }
-        guard !isDraggingPet, !windowSittingTracker.isAttached, !isPaused else { return }
-        let hostScreen = NSScreen.screens.first(where: { $0.frame.intersects(petPanel.frame) }) ?? NSScreen.main ?? NSScreen.screens.first
-        if let visible = hostScreen?.visibleFrame {
-            let floorY = visible.minY + CGFloat(config.screenEdgeMargin)
-            if petPanel.frame.minY > floorY + 3.0 {
-                beginGravityDropOrSnap(graceful: true)
-            }
-        }
+        playfulChase = chasePersona.makeToyChase()
+        hopChase = ChibiHopChase()
+        saveCurrentPositionIfStable()
     }
 
     private func attachAndSit(on candidate: WindowSittingTracker.WindowCandidate, targetOriginY: CGFloat) {
@@ -1103,9 +711,9 @@ final class PetMotionController {
         resetPositionToBottomRight(dt: dt, persist: false)
     }
 
-    /// 仅在桌面着陆稳定后（非拖拽、非下落、非坐窗、非空中坐具/飞升、非探头）持久化位置至 UserDefaults
+    /// 仅在桌面着陆稳定后（非拖拽、非下落、非坐窗、非探头）持久化位置至 UserDefaults
     func saveCurrentPositionIfStable() {
-        guard !isDraggingPet, !isFalling, !windowSittingTracker.isAttached, activeAerialSeat == .none, aerialFlightTarget == nil, !isEdgePeeking else {
+        guard !isDraggingPet, !isFalling, !windowSittingTracker.isAttached, !isEdgePeeking else {
             return
         }
         positionStore.save(petFrame: petPanel.frame, edgeMargin: CGFloat(config.screenEdgeMargin))
@@ -1121,7 +729,6 @@ final class PetMotionController {
     }
 
     func resetPositionToBottomRight(dt: TimeInterval, persist: Bool = true) {
-        dismissAerialSeat(dropToFloor: false)
         if windowSittingTracker.isAttached {
             windowSittingTracker.detach()
             onWindowSittingChanged?(false, nil)
@@ -1148,8 +755,11 @@ final class PetMotionController {
         }
     }
 
-    static func panelSize(for config: AppConfig, stage: PetGrowthStage, animatesChibi: Bool) -> NSSize {
-        if config.displayMode == .cozyRoom && config.renderMode == .vrm {
+    /// 透明桌面 3D 统一基准画幅（受 petScale 自由缩放）
+    static let defaultDesktop3DSize = NSSize(width: 256, height: 314)
+
+    static func panelSize(for config: AppConfig, animatesChibi: Bool, isVRMFailedFallback: Bool = false) -> NSSize {
+        if config.displayMode == .cozyRoom && config.renderMode == .vrm && !isVRMFailedFallback {
             // 治愈客厅模式：使用独立三档画幅（compact 260×170 / standard 400×250 / large 540×338），彻底与透明桌宠 petScale 解耦
             return NSSize(
                 width: config.roomWindowSizePreset.width.rounded(),
@@ -1160,7 +770,7 @@ final class PetMotionController {
         let baseSize: NSSize
         switch config.renderMode {
         case .vrm, .sprite:
-            baseSize = NSSize(width: stage.windowWidth, height: stage.windowHeight)
+            baseSize = Self.defaultDesktop3DSize
         case .lite:
             baseSize = animatesChibi ? NSSize(width: 240, height: 276) : NSSize(width: 176, height: 202)
         }
@@ -1170,10 +780,13 @@ final class PetMotionController {
         )
     }
 
-    /// 脚底中点锚定平滑缩放：形态从 Q 版 → 元气 → 星辰 成长时脚底稳稳踩住原位往上长高
-    func resizePanelForCurrentMode(stageOverride: PetGrowthStage? = nil, animated: Bool) {
-        let targetStage = stageOverride ?? viewModel.currentStage
-        let targetSize = Self.panelSize(for: config, stage: targetStage, animatesChibi: viewModel.animatesChibi)
+    /// 脚底中点锚定平滑缩放并自动夹紧屏幕可见边界
+    func resizePanelForCurrentMode(animated: Bool) {
+        let targetSize = Self.panelSize(
+            for: config,
+            animatesChibi: viewModel.animatesChibi,
+            isVRMFailedFallback: viewModel.isVRMFailedFallback
+        )
         let currentFrame = petPanel.frame
         guard abs(currentFrame.width - targetSize.width) > 1.0 || abs(currentFrame.height - targetSize.height) > 1.0 else {
             return
@@ -1240,9 +853,7 @@ final class PetMotionController {
             fallStartHeightAboveFloor = max(heightAboveFloor, 60.0)
             locomotion.beginAirborneFall(initialVelocity: airborneVelocity)
             syncLocomotionToView()
-            if !viewModel.isLive2DActive {
-                spriteAnimator.setFalling(true)
-            } else if !graceful {
+            if viewModel.isLive2DActive && !graceful {
                 live2DHostView.beginVRMFreeFall()
             }
         } else {
@@ -1254,9 +865,6 @@ final class PetMotionController {
             syncLocomotionToView()
             if viewModel.isLive2DActive {
                 live2DHostView.triggerVRMLandingImpact(0.32)
-            } else {
-                spriteAnimator.setFalling(false)
-                spriteAnimator.triggerLandingImpact(impactRatio: 0.32)
             }
             snapToNearestScreenEdgeIfClose()
         }
@@ -1270,7 +878,6 @@ final class PetMotionController {
             activeWindowJumpPlan = nil
             locomotion.stopGroundMove()
             syncLocomotionToView()
-            spriteAnimator.setFalling(false)
             return
         }
         let margin = CGFloat(config.screenEdgeMargin)
@@ -1319,9 +926,6 @@ final class PetMotionController {
             let impact = max(0.25, min(0.8, Double(impactSpeedY) / 1100.0))
             if viewModel.isLive2DActive {
                 live2DHostView.triggerVRMLandingImpact(impact)
-            } else {
-                spriteAnimator.setFalling(false)
-                spriteAnimator.triggerLandingImpact(impactRatio: impact)
             }
             onWindowSittingChanged?(true, platform.ownerName)
 
@@ -1337,16 +941,13 @@ final class PetMotionController {
             let impact = max(0.32, min(1.0, Double(max(impactSpeedY / 1000.0, fallStartHeightAboveFloor / 260.0))))
             if viewModel.isLive2DActive {
                 live2DHostView.triggerVRMLandingImpact(impact)
-            } else {
-                spriteAnimator.setFalling(false)
-                spriteAnimator.triggerLandingImpact(impactRatio: impact)
             }
             snapToNearestScreenEdgeIfClose()
         }
     }
 
     private func stepWander() {
-        guard !isCozyRoomActive, !isDraggingPet, !isFalling, !isEdgePeeking, activeAerialSeat == .none, aerialFlightTarget == nil else {
+        guard !isCozyRoomActive, !isDraggingPet, !isFalling, !isEdgePeeking else {
             return
         }
         guard let visible = (petPanel.screen ?? NSScreen.main)?.visibleFrame else { return }

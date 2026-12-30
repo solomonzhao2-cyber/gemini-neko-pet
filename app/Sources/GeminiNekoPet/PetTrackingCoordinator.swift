@@ -1,4 +1,5 @@
 import AppKit
+import NekoAssets
 import NekoCore
 
 /// 追踪与节能协调器：
@@ -14,7 +15,6 @@ final class PetTrackingCoordinator {
     private unowned let petPanel: NonActivatingPanel
     private let viewModel: PetViewModel
     private let live2DHostView: Live2DHostView
-    private let spriteAnimator: SpriteAnimator
     private let motionController: PetMotionController
     private let voiceMouthProvider: () -> Double
 
@@ -40,7 +40,6 @@ final class PetTrackingCoordinator {
     private var liteLastMouse: NSPoint = .zero
     private var liteMouseMovedAt: Date = .distantPast
     private var tickCounter: Int = 0
-    private var nativeIdleTickCounter: Int = 0
     private var lastSentLookX: Double = .nan
     private var lastSentLookY: Double = .nan
     private var lookAtCenteredWhenFar = false
@@ -62,14 +61,12 @@ final class PetTrackingCoordinator {
         petPanel: NonActivatingPanel,
         viewModel: PetViewModel,
         live2DHostView: Live2DHostView,
-        spriteAnimator: SpriteAnimator,
         motionController: PetMotionController,
         voiceMouthProvider: @escaping () -> Double
     ) {
         self.petPanel = petPanel
         self.viewModel = viewModel
         self.live2DHostView = live2DHostView
-        self.spriteAnimator = spriteAnimator
         self.motionController = motionController
         self.voiceMouthProvider = voiceMouthProvider
     }
@@ -82,11 +79,13 @@ final class PetTrackingCoordinator {
             stepLite()
             return
         }
-        trackingTimer = Timer.scheduledTimer(withTimeInterval: Self.trackingTickSeconds, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: Self.trackingTickSeconds, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.stepTracking()
             }
         }
+        timer.tolerance = 0.005
+        trackingTimer = timer
     }
 
     func stop() {
@@ -157,11 +156,6 @@ final class PetTrackingCoordinator {
         }
         guard changed else { return }
         syncEffectiveSuspension()
-    }
-
-    /// 兼容旧入口：转发至 `.userOrFullscreenHidden`
-    func setExternallySuspended(_ suspended: Bool) {
-        setSuspendReason(.userOrFullscreenHidden, active: suspended)
     }
 
     /// 同步用户透明度滑块变化：非阅读避让态立即应用到主窗，避让态仅更新基准值等离开后恢复
@@ -251,18 +245,27 @@ final class PetTrackingCoordinator {
         let now = date.timeIntervalSinceReferenceDate
         let patted = viewModel.lastHeadpatDate.map { date.timeIntervalSince($0) < 1.35 } ?? false
         if !patted, viewModel.lastHeadpatDate != nil { viewModel.lastHeadpatDate = nil }
-        if viewModel.activeSpecialAction != nil {
-            viewModel.activeSpecialAction = nil
-            viewModel.specialActionStartedAt = nil
-        }
-        director.playsSignature = viewModel.animatesChibi
+        let seat = viewModel.activeSeat
+        director.playsSignature = viewModel.animatesChibi && seat == .none && motionController.toyChaseState == nil
         let pose = director.step(
             LiteInputs(snapshot: viewModel.snapshot, isDragged: motionController.isDraggingPet, isHeadpatted: patted),
             now: now,
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         )
         liteDirector = director
-        let next = SpriteRenderState(lite: pose)
+        var next = SpriteRenderState(lite: pose)
+        // 坐着、玩着时：平常和干活照旧坐着玩；完成、出错、等确认、被拎起来才换姿势
+        let isRelaxed = [LitePose.idle, .blink, .sleepy, .working, .thinking].contains(pose.pose)
+        if viewModel.isHuggingToy, isRelaxed || pose.pose == .celebrating || pose.pose == .headpat {
+            next = SpriteRenderState(pose: .hug)
+        } else if motionController.isHoldingFeather, isRelaxed || pose.pose == .headpat, let chase = motionController.toyChaseState {
+            // 抓到时的开心反应会带出摸头图，别让它盖住她手里的羽毛
+            next = chase
+        } else if isRelaxed, seat != .none {
+            next = SpriteRenderState(pose: seat == .crescentMoon ? .moon : .swing)
+        } else if isRelaxed, let chase = motionController.toyChaseState {
+            next = chase
+        }
         let signatureBegan = LitePose.signatures.contains(pose.pose) && next.pose != viewModel.renderState.pose
         if next != viewModel.renderState { viewModel.renderState = next }
         if signatureBegan { onSignatureMove?(pose.pose) }
@@ -354,8 +357,6 @@ final class PetTrackingCoordinator {
         // 2. WebGL 视线与口型同步（按距离 + 15Hz 节流，降低跨进程 evaluateJavaScript 功耗）
         if viewModel.isLive2DActive {
             stepWebGLSync(mouse: mouse, frame: frame)
-        } else {
-            stepNativeSpriteMode()
         }
     }
 
@@ -425,71 +426,6 @@ final class PetTrackingCoordinator {
             lastSentLookX = clampedX
             lastSentLookY = clampedY
             live2DHostView.lookAt(nx: clampedX, ny: clampedY)
-        }
-    }
-
-    private func stepNativeSpriteMode() {
-        let mouth = voiceMouthProvider()
-        spriteAnimator.setMouthAmplitude(mouth < 0.01 ? 0.0 : mouth)
-        spriteAnimator.updateInputs(
-            mood: viewModel.snapshot.mood,
-            activity: viewModel.snapshot.effectivePose.visualActivity,
-            isWalking: viewModel.isWalking,
-            facingLeft: viewModel.facingLeft,
-            hasUnreadOrBubble: viewModel.snapshot.hasUnreadAlert || viewModel.snapshot.bubble != nil
-        )
-
-        // WHY-NOT: 必须在 1.35s 窗口后清除 lastHeadpatDate，否则摸头一次后 needsHighFPS 永久为真导致 2D 模式常驻满 30fps。
-        let headpatActive: Bool
-        if let lastHeadpat = viewModel.lastHeadpatDate {
-            let elapsed = Date().timeIntervalSince(lastHeadpat)
-            if elapsed >= 0 && elapsed < 1.35 {
-                headpatActive = true
-            } else {
-                viewModel.lastHeadpatDate = nil
-                headpatActive = false
-            }
-        } else {
-            headpatActive = false
-        }
-
-        let specialActionActive: Bool
-        if let action = viewModel.activeSpecialAction,
-           let started = viewModel.specialActionStartedAt {
-            let elapsed = Date().timeIntervalSince(started)
-            if elapsed >= 0 && elapsed < action.durationSeconds + 0.08 {
-                specialActionActive = true
-            } else {
-                viewModel.activeSpecialAction = nil
-                viewModel.specialActionStartedAt = nil
-                specialActionActive = false
-            }
-        } else {
-            specialActionActive = false
-        }
-
-        let needsHighFPS = spriteAnimator.prefersHighFrameRate
-            || motionController.isFalling
-            || viewModel.snapshot.hasUnreadAlert
-            || headpatActive
-            || specialActionActive
-
-        if !needsHighFPS {
-            nativeIdleTickCounter += 1
-            if nativeIdleTickCounter % 3 != 0 {
-                return
-            }
-        } else {
-            nativeIdleTickCounter = 0
-        }
-
-        let now = Date().timeIntervalSinceReferenceDate
-        let nextState = spriteAnimator.step(now: now)
-        if nextState != viewModel.renderState {
-            viewModel.renderState = nextState
-        }
-        if needsHighFPS || nextState.isSleepy || viewModel.snapshot.mood == .coding {
-            viewModel.fxClock = now
         }
     }
 

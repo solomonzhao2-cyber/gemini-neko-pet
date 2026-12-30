@@ -20,10 +20,10 @@ struct SettingsRootView: View {
                         cornerRadius: 10
                     )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("双子猫娘")
+                        Text(PetCharacter.current(in: viewModel.config).title)
                             .font(.system(size: 13.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.primary)
-                        Text("\(viewModel.snapshot.care.selectedTitle) · Lv.\(viewModel.snapshot.care.intimacyLevel)")
+                        Text(viewModel.snapshot.mood.displayName)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -68,55 +68,6 @@ struct SettingsRootView: View {
                 }
 
                 Spacer()
-
-                // 底部轻养成状态与真实亲密度进度条
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("✦ \(viewModel.snapshot.care.stardustCoins) 星尘币")
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(NekoTheme.starlightGold(for: colorScheme))
-                            .monospacedDigit()
-                        Spacer()
-                        Text(viewModel.snapshot.growth.effectiveStage.shortLabel)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09))
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            NekoTheme.accent(for: colorScheme),
-                                            Color(red: 0.78, green: 0.52, blue: 0.98),
-                                            NekoTheme.starlightGold(for: colorScheme)
-                                        ],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                                .frame(width: max(6, geo.size.width * NekoTheme.intimacyLevelProgress(for: viewModel.snapshot.care)))
-                        }
-                    }
-                    .frame(height: 5)
-
-                    Text(NekoTheme.intimacyProgressText(for: viewModel.snapshot.care))
-                        .font(.system(size: 9.8))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                        .fill(NekoTheme.cardFill(for: colorScheme))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                        .stroke(NekoTheme.goldChipBorder(for: colorScheme), lineWidth: 0.9)
-                )
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 14)
@@ -181,8 +132,8 @@ struct SettingsRootView: View {
                             AudioSettingsTab(viewModel: viewModel, callbacks: callbacks)
                         case .companion:
                             CompanionSettingsTab(viewModel: viewModel, callbacks: callbacks)
-                        case .diagnostics:
-                            DiagnosticsSettingsTab(viewModel: viewModel, callbacks: callbacks)
+                        case .about:
+                            AboutSettingsTab(viewModel: viewModel, callbacks: callbacks)
                         }
                     }
                     .padding(.horizontal, 22)

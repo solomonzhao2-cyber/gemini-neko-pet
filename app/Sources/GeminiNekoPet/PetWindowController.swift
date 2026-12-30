@@ -1,4 +1,5 @@
 import AppKit
+import NekoAssets
 import NekoCore
 import SwiftUI
 
@@ -9,7 +10,6 @@ final class PetWindowController {
     private var config: AppConfig
     private let viewModel: PetViewModel
     private let assetLoader: PetAssetLoader
-    private let live2DCatalog: Live2DModelCatalog
     private let vrmCatalog: VRMModelCatalog
     private let onTapPet: (Double, Double, Bool) -> Void
     private let onRightClickPet: () -> Void
@@ -26,7 +26,6 @@ final class PetWindowController {
     private let petPanel: NonActivatingPanel
     private let bubblePanel: NonActivatingPanel
     private let live2DHostView: Live2DHostView
-    private let spriteAnimator = SpriteAnimator()
     private let motionController: PetMotionController
     private let trackingCoordinator: PetTrackingCoordinator
     private let toyController = PetToyController()
@@ -36,13 +35,13 @@ final class PetWindowController {
     private weak var roomHudHostingView: NSHostingView<RoomHudOverlayView>?
     private var bubbleExpireTimer: Timer?
     private var lastSyncedActivity: PetActivity = .none
+    private var lastSyncedPreviewSleepy: Bool = false
     private var lastWasActivelyWorking: Bool = false
     private var lastUnreadCount: Int = 0
     private var isRoomEdgeDocked: Bool = false
     private var screenParamObserver: NSObjectProtocol?
 
     private var activeVRMRelativePath: String?
-    private var pendingVRMEvolutionBurst = false
     private weak var interactiveOverlay: PetInteractiveOverlayView?
     private var isSystemDarkAppearance: Bool = true
     private var scrollZoomCommitWorkItem: DispatchWorkItem?
@@ -64,23 +63,17 @@ final class PetWindowController {
     var onRoomBedroomMirrorClicked: (() -> Void)?
     var onRoomBedNapClicked: (() -> Void)?
 
-    var isCozyRoomActive: Bool { config.displayMode == .cozyRoom && config.renderMode == .vrm }
+    var isCozyRoomActive: Bool { config.displayMode == .cozyRoom && config.renderMode == .vrm && !viewModel.isVRMFailedFallback }
+    var isVRMFailedFallback: Bool { viewModel.isVRMFailedFallback }
     private var isPetPanelShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && !isRoomEdgeDocked }
     private var isEdgeDockShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && isCozyRoomActive && isRoomEdgeDocked }
-
-    var isStudioObserveMode: Bool = false {
-        didSet {
-            interactiveOverlay?.isStudioObserveMode = isStudioObserveMode
-        }
-    }
 
     private static let bubblePanelSize = NSSize(width: 288, height: 148)
 
     var currentPetFrame: NSRect { petPanel.frame }
     var activeToyMode: PetToyMode { toyController.mode }
-    var onAerialSeatChanged: ((PetAerialSeatKind) -> Void)?
     var isSittingOnWindow: Bool { motionController.isSittingOnWindow }
-    var activeAerialSeat: PetAerialSeatKind { motionController.activeAerialSeat }
+    var activeAerialSeat: PetAerialSeatKind { viewModel.activeSeat }
     /// 房间里坐没坐下由房间导演说了算，桌面上才看移动状态机
     var isLoungingOnSofa: Bool {
         isCozyRoomActive ? [.sofaSit, .sofaNap].contains(roomDirector.currentActivity) : motionController.isLoungingOnSofa
@@ -96,7 +89,6 @@ final class PetWindowController {
         config savedConfig: AppConfig,
         viewModel: PetViewModel,
         assetLoader: PetAssetLoader,
-        live2DCatalog: Live2DModelCatalog,
         vrmCatalog: VRMModelCatalog,
         voiceMouthProvider: @escaping () -> Double,
         onTapPet: @escaping (Double, Double, Bool) -> Void,
@@ -117,7 +109,6 @@ final class PetWindowController {
         self.config = config
         self.viewModel = viewModel
         self.assetLoader = assetLoader
-        self.live2DCatalog = live2DCatalog
         self.vrmCatalog = vrmCatalog
         self.onTapPet = onTapPet
         self.onRightClickPet = onRightClickPet
@@ -131,19 +122,17 @@ final class PetWindowController {
         self.onBubbleExpired = onBubbleExpired
         self.onRenderStatusChanged = onRenderStatusChanged
 
-        let initialSize = PetMotionController.panelSize(for: config, stage: viewModel.currentStage, animatesChibi: viewModel.animatesChibi)
+        let initialSize = PetMotionController.panelSize(for: config, animatesChibi: viewModel.animatesChibi)
         self.roomDirector = PetRoomDirector(
             weather: config.roomWeatherMode,
             cameraPreset: config.roomCameraPreset,
             lampOn: config.roomLampOn,
-            roomScene: config.roomScene,
-            bedroomUnlocked: false
+            roomScene: config.roomScene
         )
         self.petPanel = NonActivatingPanel(contentRect: NSRect(origin: .zero, size: initialSize))
         self.bubblePanel = NonActivatingPanel(contentRect: NSRect(origin: .zero, size: Self.bubblePanelSize))
         self.live2DHostView = Live2DHostView(
             frame: NSRect(origin: .zero, size: initialSize),
-            localLive2DRoot: live2DCatalog.rootURL,
             localVRMRoot: vrmCatalog.rootURL
         )
 
@@ -152,7 +141,6 @@ final class PetWindowController {
             petPanel: petPanel,
             viewModel: viewModel,
             live2DHostView: live2DHostView,
-            spriteAnimator: spriteAnimator,
             config: config,
             onRepositionBubble: { repositionHook?() }
         )
@@ -160,7 +148,6 @@ final class PetWindowController {
             petPanel: petPanel,
             viewModel: viewModel,
             live2DHostView: live2DHostView,
-            spriteAnimator: spriteAnimator,
             motionController: motionController,
             voiceMouthProvider: voiceMouthProvider
         )
@@ -173,9 +160,6 @@ final class PetWindowController {
         }
         motionController.onWindowSittingChanged = { [weak self] sitting, owner in
             self?.onWindowSittingChanged(sitting, owner)
-        }
-        motionController.onAerialSeatChanged = { [weak self] seat in
-            self?.onAerialSeatChanged?(seat)
         }
         motionController.onDragStateChanged = { [weak self] dragged in
             if dragged {
@@ -204,19 +188,30 @@ final class PetWindowController {
         }
         toyController.onStepChaseTarget = { [weak self] target, isYarnBall, dt in
             guard let self else { return }
-            self.motionController.stepChaseTarget(target, isYarnBall: isYarnBall, dt: dt)
-            self.toyController.evaluateCatch(petFrame: self.petPanel.frame)
-        }
-        toyController.onPawSwat = { [weak self] facingLeft in
-            self?.motionController.triggerToyPawSwat(facingLeft: facingLeft)
+            self.motionController.stepToyChase(target, isYarnBall: isYarnBall, dt: dt)
+            if !isYarnBall, !self.viewModel.chaseFrames.isEmpty {
+                self.toyController.setFeatherHeld(self.motionController.isHoldingFeather)
+                if let push = self.motionController.featherPush { self.toyController.pushFeather(push) }
+            } else {
+                self.toyController.evaluateCatch(petFrame: self.petPanel.frame)
+            }
         }
         toyController.onToyCaught = { [weak self] toyName in
             self?.onToyCaught(toyName)
         }
+        toyController.onHugChanged = { [weak self] hugging in
+            self?.viewModel.isHuggingToy = hugging
+            if hugging { self?.motionController.restToyChase() }
+            self?.trackingCoordinator.kickLite()
+        }
         toyController.onModeChanged = { [weak self] mode in
             if mode == .none {
-                self?.motionController.finishChasingAndLandIfNeeded()
+                self?.motionController.finishToyChase()
+                self?.viewModel.chaseFrames = [:]
+            } else if let self {
+                self.viewModel.chaseFrames = PetAssetLoader.chaseFrames(for: self.config.personaVoice)
             }
+            self?.trackingCoordinator.kickLite()
             self?.onToyModeChanged(mode)
         }
 
@@ -240,7 +235,7 @@ final class PetWindowController {
         motionController.restoreSavedPositionOrReset(dt: PetTrackingCoordinator.trackingTickSeconds)
         motionController.startWanderTimer()
         trackingCoordinator.start()
-        applyRenderMode(forceReload: false, playEvolutionBurst: false)
+        applyRenderMode(forceReload: false)
     }
 
     func updateConfig(_ savedConfig: AppConfig, reloadRenderer: Bool = false) {
@@ -255,8 +250,6 @@ final class PetWindowController {
             || newConfig.roomScene != config.roomScene
         let roomSizePresetChanged = newConfig.roomWindowSizePreset != config.roomWindowSizePreset
         let readingDodgeChanged = newConfig.roomReadingDodgeEnabled != config.roomReadingDodgeEnabled
-        let selectionChanged = newConfig.growthSelection != config.growthSelection
-        let chibiChanged = newConfig.vrmChibiHeadScaleEnabled != config.vrmChibiHeadScaleEnabled
         let qualityChanged = newConfig.vrmQualityMode != config.vrmQualityMode
         let studioChanged = newConfig.vrmStudio != config.vrmStudio
         let autoHideFullscreenChanged = newConfig.autoHideInFullscreen != config.autoHideInFullscreen
@@ -264,6 +257,7 @@ final class PetWindowController {
         let opacityChanged = abs(newConfig.petOpacity - config.petOpacity) > 0.001
         self.config = newConfig
         viewModel.renderMode = newConfig.renderMode
+        if newConfig.renderMode != .lite { stopPlay() }
         viewModel.animatesChibi = savedConfig.animatesChibi
         syncLiteMode()
         viewModel.displayMode = newConfig.displayMode
@@ -295,8 +289,10 @@ final class PetWindowController {
         }
 
         if modeChanged || reloadRenderer {
+            // 重载或切模式前先清掉旧回退标记，确保若新模型可用能正确进入 3D/小房间流程；缺失时 fallbackToSprite 会立刻重新置位并同步
+            viewModel.isVRMFailedFallback = false
             applyDisplayModeState(resizePanel: true)
-            applyRenderMode(forceReload: reloadRenderer, playEvolutionBurst: false)
+            applyRenderMode(forceReload: reloadRenderer)
             return
         }
 
@@ -314,94 +310,39 @@ final class PetWindowController {
             motionController.saveCurrentPositionIfStable()
         }
 
-        if chibiChanged && config.renderMode == .vrm {
-            live2DHostView.setVRMChibiHeadScale(newConfig.vrmChibiHeadScaleEnabled)
-        }
         if qualityChanged && config.renderMode == .vrm {
             live2DHostView.setVRMQualityMode(newConfig.vrmQualityMode)
         }
         if studioChanged {
             live2DHostView.setVRMStudioParamsJSON(newConfig.vrmStudio.toBridgeJSONString(isSystemDark: isSystemDarkAppearance))
         }
-        if selectionChanged {
-            let targetStage = newConfig.growthSelection.resolvedStage(
-                forXP: newConfig.growthXP,
-                maidenThreshold: newConfig.maidenGrowthXPThreshold,
-                matureThreshold: newConfig.matureGrowthXPThreshold
-            )
-            viewModel.spritePack = assetLoader.spritePack(for: targetStage)
-            motionController.resizePanelForCurrentMode(stageOverride: targetStage, animated: true)
-            if config.renderMode == .vrm {
-                switchVRMForStageIfNeeded(targetStage, playBurst: true)
-            } else if config.renderMode == .sprite {
-                onRenderStatusChanged("Q 版图片 · \(targetStage.shortLabel)")
-            }
-        }
-    }
-
-    func triggerEvolutionSparkle() {
-        if motionController.isFalling {
-            motionController.stepGravityDrop(dt: PetTrackingCoordinator.trackingTickSeconds)
-        }
-        if viewModel.isLive2DActive {
-            live2DHostView.triggerEvolutionEffect()
-        } else {
-            spriteAnimator.triggerPoke(region: "head")
-            viewModel.lastPokeRegion = "head"
-            viewModel.lastHeadpatDate = Date()
-        }
     }
 
     func triggerNativePoke(region: String) {
         viewModel.lastPokeRegion = region
-        spriteAnimator.triggerPoke(region: region)
+        trackingCoordinator.kickLite()
     }
 
     func previewSleepy() {
         motionController.pauseWanderingBriefly(seconds: 12.0)
         if viewModel.isLive2DActive {
+            lastSyncedPreviewSleepy = true
             live2DHostView.setSleepy(true)
         } else {
-            spriteAnimator.triggerManualSleepy()
-            let now = Date().timeIntervalSinceReferenceDate
-            viewModel.renderState = spriteAnimator.step(now: now)
-            viewModel.fxClock = now
+            trackingCoordinator.kickLite()
         }
     }
 
-    func playVRMAAnimation(filename: String) {
-        motionController.pauseWanderingBriefly(seconds: 6.0)
-        live2DHostView.playVRMAAnimation(filename: filename)
-    }
-
-    /// 演绎亲密度里程碑解锁的三引擎专属动作（3D VRM / Live2D / 2D 精灵 + SwiftUI 光效）
-    func performSpecialAction(_ action: IntimacySpecialAction) {
-        guard !visibilityState.isEffectivelyHidden else { return }
-        motionController.pauseWanderingBriefly(seconds: action.durationSeconds + 0.8)
-        let startedAt = Date()
-        viewModel.activeSpecialAction = action
-        viewModel.specialActionStartedAt = startedAt
-        if viewModel.isLive2DActive {
-            live2DHostView.playSpecialAction(action)
-        } else {
-            spriteAnimator.triggerSpecialAction(action)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + action.durationSeconds + 0.12) { [weak self] in
-            guard let self else { return }
-            if self.viewModel.specialActionStartedAt == startedAt {
-                self.viewModel.activeSpecialAction = nil
-                self.viewModel.specialActionStartedAt = nil
-            }
-        }
-    }
+    /// 玩具和坐具只在 2D 模式里玩；3D 当摆件
+    private var canPlay: Bool { config.renderMode == .lite && !visibilityState.isEffectivelyHidden }
 
     func toggleToy(_ mode: PetToyMode) {
         if toyController.mode == mode || mode == .none {
             toyController.stop()
-        } else {
-            guard !visibilityState.isEffectivelyHidden, !isCozyRoomActive else { return }
-            motionController.exitEdgePeekIfNeeded()
+        } else if canPlay {
+            viewModel.activeSeat = .none
             toyController.start(mode: mode, near: petPanel.frame)
+            trackingCoordinator.kickLite()
         }
     }
 
@@ -409,16 +350,20 @@ final class PetWindowController {
         toyController.stop()
     }
 
-    @discardableResult
-    func toggleAerialSeat(_ kind: PetAerialSeatKind) -> PetMotionController.AerialSeatToggleResult {
-        guard !visibilityState.isEffectivelyHidden else { return .busy }
-        if kind == .none || motionController.activeAerialSeat == kind {
-            return motionController.toggleAerialSeat(kind)
+    /// 坐上月亮或秋千；再点一次下来
+    func toggleSeat(_ kind: PetAerialSeatKind) {
+        if viewModel.activeSeat == kind || kind == .none {
+            viewModel.activeSeat = .none
+        } else if canPlay {
+            toyController.stop()
+            viewModel.activeSeat = kind
         }
-        if isCozyRoomActive { return .unavailableInCozyRoom }
-        guard config.renderMode == .vrm && viewModel.isLive2DActive else { return .requiresVRM }
+        trackingCoordinator.kickLite()
+    }
+
+    private func stopPlay() {
         toyController.stop()
-        return motionController.toggleAerialSeat(kind)
+        viewModel.activeSeat = .none
     }
 
     @discardableResult
@@ -430,16 +375,6 @@ final class PetWindowController {
 
     func detachFromWindow() {
         motionController.detachFromWindowAndDrop()
-    }
-
-    func triggerStretch() {
-        guard !visibilityState.isEffectivelyHidden else { return }
-        if isCozyRoomActive {
-            if roomDirector.commandStretch() { pushRoomSnapshot() }
-            return
-        }
-        toyController.stop()
-        motionController.triggerStretch()
     }
 
     func triggerLoungeSit() {
@@ -503,11 +438,6 @@ final class PetWindowController {
         if roomDirector.commandGoToDesk() { pushRoomSnapshot() }
     }
 
-    func triggerRoomLookWindow() {
-        guard isCozyRoomActive else { return }
-        if roomDirector.commandLookWindow() { pushRoomSnapshot() }
-    }
-
     /// 「看脸」开关：房间里推近镜头，桌面上切换影棚焦距
     var isCloseUp: Bool {
         isCozyRoomActive ? viewModel.isRoomCloseUp : config.vrmStudio.isCloseUp
@@ -548,17 +478,6 @@ final class PetWindowController {
         if roomDirector.toggleLamp() {
             pushRoomSnapshot()
             onRoomPreferencesChanged?(roomDirector.weather, roomDirector.cameraPreset, roomDirector.lampOn)
-        }
-    }
-
-    func syncBedroomUnlock(intimacy: Int) {
-        let unlocked = PetRoomDirector.isBedroomUnlocked(intimacy: intimacy)
-        var changed = roomDirector.setBedroomUnlocked(unlocked)
-        if unlocked && config.roomScene == .bedroom && roomDirector.roomScene != .bedroom {
-            changed = roomDirector.setRoomScene(.bedroom) || changed
-        }
-        if changed && isCozyRoomActive {
-            pushRoomSnapshot()
         }
     }
 
@@ -681,11 +600,13 @@ final class PetWindowController {
         roomTimer?.invalidate()
         roomTimer = nil
         guard isCozyRoomActive, isPetPanelShouldBeVisible else { return }
-        roomTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.stepRoomDirector()
             }
         }
+        timer.tolerance = 0.2
+        roomTimer = timer
     }
 
     private func stepRoomDirector() {
@@ -711,7 +632,6 @@ final class PetWindowController {
         roomHudHostingView?.isHidden = !cozy
         if cozy {
             toyController.stop()
-            motionController.dismissAerialSeat(dropToFloor: false)
             if motionController.isSittingOnWindow {
                 motionController.detachFromWindowAndDrop()
             }
@@ -732,7 +652,7 @@ final class PetWindowController {
             petPanel.contentView?.layer?.masksToBounds = false
             live2DHostView.setDisplayMode(.desktopFloat)
         }
-        syncPanelAndDockVisibility(notifyVisibilityChanged: false)
+        syncPanelAndDockVisibility(notifyVisibilityChanged: false, dropIfAirborne: false)
         if resizePanel {
             motionController.resizePanelForCurrentMode(animated: true)
         }
@@ -744,15 +664,6 @@ final class PetWindowController {
         _ = wakeFromLoungeNapIfNeeded()
         motionController.pauseWanderingBriefly(seconds: duration)
         live2DHostView.playChatEmotion(emotion, duration: duration)
-    }
-
-    func triggerTypingPulse() {
-        guard isPetPanelShouldBeVisible else { return }
-        if viewModel.isLive2DActive {
-            live2DHostView.triggerTypingPulse()
-        } else {
-            spriteAnimator.triggerTypingPulse()
-        }
     }
 
     func show() {
@@ -803,13 +714,13 @@ final class PetWindowController {
     }
 
     /// 统一显隐与 WebGL 挂起收口：严禁绕过此方法单独 orderFront/setSuspendReason，彻底杜绝全屏/老板键/耳签双窗重叠
-    private func syncPanelAndDockVisibility(notifyVisibilityChanged: Bool) {
+    private func syncPanelAndDockVisibility(notifyVisibilityChanged: Bool, dropIfAirborne: Bool = true) {
         trackingCoordinator.setSuspendReason(.userOrFullscreenHidden, active: visibilityState.isEffectivelyHidden)
         trackingCoordinator.setSuspendReason(.edgeDocked, active: isRoomEdgeDocked)
 
         if isPetPanelShouldBeVisible {
             petPanel.orderFrontRegardless()
-            motionController.setPaused(false)
+            motionController.setPaused(false, dropIfAirborne: dropIfAirborne)
             startRoomTimerIfNeeded()
             if isCozyRoomActive {
                 pushRoomSnapshot()
@@ -837,12 +748,9 @@ final class PetWindowController {
     func update(
         snapshot: PetSnapshot,
         soundMode: SoundMode,
-        headpatTriggered: Bool = false,
-        evolved: Bool = false
+        headpatTriggered: Bool = false
     ) {
         let prevMood = viewModel.snapshot.mood
-        let prevStage = viewModel.snapshot.growth.effectiveStage
-        let newStage = snapshot.growth.effectiveStage
 
         viewModel.snapshot = snapshot
         viewModel.soundMode = soundMode
@@ -879,8 +787,7 @@ final class PetWindowController {
         if isCozyRoomActive {
             let roomDirty = roomDirector.syncWorkSignal(
                 isActivelyWorking: isActivelyWorking,
-                workMood: snapshot.mood,
-                isPomodoroFocusing: snapshot.pomodoro.phase == .focusing
+                workMood: snapshot.mood
             )
             if roomDirty {
                 pushRoomSnapshot()
@@ -897,18 +804,6 @@ final class PetWindowController {
             }
         }
 
-        if prevStage != newStage {
-            viewModel.spritePack = assetLoader.spritePack(for: newStage)
-            motionController.resizePanelForCurrentMode(stageOverride: newStage, animated: true)
-            if config.renderMode == .vrm {
-                switchVRMForStageIfNeeded(newStage, playBurst: evolved)
-            } else if config.renderMode == .sprite {
-                onRenderStatusChanged("Q 版图片 · \(newStage.shortLabel)")
-            }
-        } else if evolved && viewModel.isLive2DActive {
-            live2DHostView.triggerEvolutionEffect()
-        }
-
         if prevMood != snapshot.mood && viewModel.isLive2DActive {
             live2DHostView.setMood(snapshot.mood)
         }
@@ -918,6 +813,11 @@ final class PetWindowController {
             if viewModel.isLive2DActive {
                 live2DHostView.setActivity(targetVisualActivity)
             }
+        }
+        // 单一真相源同步试播打盹状态：不门控 isLive2DActive，确保切模式或 12s 过期/被点戳后必定清理 Live2DHostView.lastSleepy
+        if snapshot.previewSleepy != lastSyncedPreviewSleepy {
+            lastSyncedPreviewSleepy = snapshot.previewSleepy
+            live2DHostView.setSleepy(snapshot.previewSleepy)
         }
         if snapshot.hasUnreadAlert && motionController.isEdgePeeking {
             motionController.exitEdgePeekIfNeeded()
@@ -993,49 +893,39 @@ final class PetWindowController {
             guard let self else { return }
             self.activeVRMRelativePath = model.relativePath
             self.viewModel.isRoomCloseUp = false
+            let wasFallback = self.viewModel.isVRMFailedFallback
             self.viewModel.isVRMFailedFallback = false
             self.viewModel.isLive2DActive = true
+            self.syncLiteMode()
+            if wasFallback || self.trackingCoordinator.isCozyRoomMode != self.isCozyRoomActive {
+                self.applyDisplayModeState(resizePanel: true)
+            } else {
+                self.syncPanelAndDockVisibility(notifyVisibilityChanged: false, dropIfAirborne: false)
+            }
             self.interactiveOverlay?.isOrbitInteractionAvailable = true
             self.live2DHostView.isHidden = false
             self.live2DHostView.setActivity(self.viewModel.snapshot.effectivePose.visualActivity)
+            self.assetLoader.releaseCache()
+            self.viewModel.spritePack = PetAssetLoader.emptyPack
             let kTris = String(format: "%.1fk", Double(tris) / 1000.0)
             self.onRenderStatusChanged("3D VRM: \(model.displayName) (v\(ver) · \(kTris)面)")
             self.onActiveVRMModelChanged?(model.relativePath)
-            if self.pendingVRMEvolutionBurst {
-                self.pendingVRMEvolutionBurst = false
-                self.live2DHostView.triggerEvolutionEffect()
-            }
         }
         live2DHostView.onVRMFailed = { [weak self] reason in
             guard let self else { return }
-            fputs("[PetWindowController] 3D VRM 加载回退 2D 精灵: \(reason)\n", stderr)
+            fputs("[PetWindowController] 3D VRM 加载回退 Q 版精灵: \(reason)\n", stderr)
             self.activeVRMRelativePath = nil
-            self.pendingVRMEvolutionBurst = false
             self.viewModel.isVRMFailedFallback = true
             self.viewModel.isLive2DActive = false
             self.interactiveOverlay?.isOrbitInteractionAvailable = false
             self.trackingCoordinator.isOrbitingCamera = false
             self.live2DHostView.isHidden = true
             self.trackingCoordinator.webAlphaMask = nil
-            self.motionController.dismissAerialSeat(dropToFloor: true)
+            self.viewModel.spritePack = self.assetLoader.spritePack()
+            self.syncLiteMode()
+            self.applyDisplayModeState(resizePanel: true)
+            self.trackingCoordinator.kickLite()
             self.onRenderStatusChanged("Q 版图片（VRM 回退）")
-        }
-        live2DHostView.onModelReady = { [weak self] model in
-            guard let self else { return }
-            self.viewModel.isLive2DActive = true
-            self.interactiveOverlay?.isOrbitInteractionAvailable = false
-            self.trackingCoordinator.isOrbitingCamera = false
-            self.live2DHostView.isHidden = false
-            self.live2DHostView.setActivity(self.viewModel.snapshot.effectivePose.visualActivity)
-            self.onRenderStatusChanged("Live2D: \(model.displayName)")
-        }
-        live2DHostView.onModelFailed = { [weak self] reason in
-            guard let self else { return }
-            fputs("[PetWindowController] Live2D 加载回退 2D 精灵: \(reason)\n", stderr)
-            self.viewModel.isLive2DActive = false
-            self.live2DHostView.isHidden = true
-            self.trackingCoordinator.webAlphaMask = nil
-            self.onRenderStatusChanged("Q 版图片（Live2D 回退）")
         }
         live2DHostView.onAlphaMaskUpdated = { [weak self] mask in
             self?.trackingCoordinator.webAlphaMask = mask
@@ -1079,29 +969,7 @@ final class PetWindowController {
         }
     }
 
-    private func switchVRMForStageIfNeeded(_ stage: PetGrowthStage, playBurst: Bool) {
-        guard config.renderMode == .vrm else { return }
-        guard let nextVRM = vrmCatalog.resolveActiveModel(preferredRelativePath: config.selectedVRMModel) else {
-            return
-        }
-        if nextVRM.relativePath == activeVRMRelativePath {
-            if playBurst && viewModel.isLive2DActive {
-                live2DHostView.triggerEvolutionEffect()
-            }
-            return
-        }
-        activeVRMRelativePath = nextVRM.relativePath
-        pendingVRMEvolutionBurst = playBurst
-        live2DHostView.isHidden = false
-        live2DHostView.loadVRM(
-            model: nextVRM,
-            facingLeft: viewModel.facingLeft,
-            chibiHead: config.vrmChibiHeadScaleEnabled,
-            qualityMode: config.vrmQualityMode
-        )
-    }
-
-    private func applyRenderMode(forceReload: Bool, playEvolutionBurst: Bool) {
+    private func applyRenderMode(forceReload: Bool) {
         vrmCatalog.ensureDirectoriesExist()
 
         switch config.renderMode {
@@ -1111,43 +979,41 @@ final class PetWindowController {
                 return
             }
             activeVRMRelativePath = activeVRM.relativePath
-            pendingVRMEvolutionBurst = playEvolutionBurst
             viewModel.isVRMFailedFallback = false
             live2DHostView.isHidden = false
             if forceReload {
                 live2DHostView.reloadPageAndVRM(
                     model: activeVRM,
                     facingLeft: viewModel.facingLeft,
-                    chibiHead: config.vrmChibiHeadScaleEnabled,
                     qualityMode: config.vrmQualityMode
                 )
             } else {
                 live2DHostView.loadVRM(
                     model: activeVRM,
                     facingLeft: viewModel.facingLeft,
-                    chibiHead: config.vrmChibiHeadScaleEnabled,
                     qualityMode: config.vrmQualityMode
                 )
             }
 
         case .sprite:
-            fallbackToSprite(status: "Q 版图片 · \(viewModel.currentStage.shortLabel)")
+            fallbackToSprite(status: "Q 版图片")
 
         case .lite:
             fallbackToSprite(status: viewModel.animatesChibi ? "Q 版动画" : "简洁模式")
         }
     }
 
-    /// 换图和换计时方式都要赶在重新渲染之前
+    /// 换图和换计时方式都要赶在重新渲染之前（3D 加载失败临时回退 2D 时同样改由事件驱动的 LitePetDirector 接管）
     private func syncLiteMode() {
-        // 3D 加载失败临时换成图片时，也得是同一个人
         assetLoader.litePersona = config.personaVoice
-        trackingCoordinator.setLiteMode(config.renderMode == .lite)
+        if !viewModel.chaseFrames.isEmpty || toyController.mode != .none {
+            viewModel.chaseFrames = toyController.mode == .none ? [:] : PetAssetLoader.chaseFrames(for: config.personaVoice)
+        }
+        trackingCoordinator.setLiteMode(config.renderMode == .lite || viewModel.isVRMFailedFallback)
     }
 
     private func fallbackToSprite(status: String) {
         activeVRMRelativePath = nil
-        pendingVRMEvolutionBurst = false
         viewModel.isVRMFailedFallback = (config.renderMode == .vrm)
         viewModel.isLive2DActive = false
         interactiveOverlay?.isOrbitInteractionAvailable = false
@@ -1155,8 +1021,14 @@ final class PetWindowController {
         live2DHostView.isHidden = true
         live2DHostView.unload()
         trackingCoordinator.webAlphaMask = nil
-        motionController.dismissAerialSeat(dropToFloor: true)
-        viewModel.spritePack = assetLoader.spritePack(for: viewModel.currentStage)
+        viewModel.spritePack = assetLoader.spritePack()
+        syncLiteMode()
+        if trackingCoordinator.isCozyRoomMode != isCozyRoomActive {
+            applyDisplayModeState(resizePanel: true)
+        } else {
+            syncPanelAndDockVisibility(notifyVisibilityChanged: false, dropIfAirborne: false)
+        }
+        trackingCoordinator.kickLite()
         onRenderStatusChanged(status)
     }
 
@@ -1194,7 +1066,6 @@ final class PetWindowController {
         overlay.onRightClick = { [weak self] in
             self?.onRightClickPet()
         }
-        overlay.isStudioObserveMode = isStudioObserveMode
         overlay.isOrbitInteractionAvailable = (config.renderMode == .vrm && viewModel.isLive2DActive)
         overlay.onOrbitDragBegan = { [weak self] in
             guard let self else { return }

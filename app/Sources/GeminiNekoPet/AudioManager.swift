@@ -3,16 +3,27 @@ import Foundation
 import NekoCore
 
 /// 必响音频引擎
-/// 约束：绕开 macOS 通知中心，强引用 AVAudioPlayer 直出音频，并在音频前拼接 250ms 静音头防止蓝牙吞音。
+/// 约束：绕开 macOS 通知中心，强引用 AVAudioPlayer 直出音频；
+/// 内置提示音（done.wav / error.wav）与角色语音文件本身已前后垫静音防蓝牙吞字，
+/// 外部自定义提示音仍由解码层前后补静音。
 @MainActor
 final class AudioManager: NSObject, AVAudioPlayerDelegate {
     private var config: AppConfig
     private var cachedWAVByCue: [SoundCue: Data] = [:]
-    private var cachedWAVByFilePath: [String: Data] = [:]
-    /// 强引用正在播放的提示音播放器，避免局部释放导致静音或截断
+    private var cachedWAVByVoiceKey: [String: Data] = [:]
+    /// 强引用正在播放的独立提示音播放器，避免局部释放导致截断
     private var activePlayers: [AVAudioPlayer] = []
-    /// 当前正在播报的语音播放器（新语音到来时替换旧语音，避免多句叠加吵杂）
+    /// 等待接力播放人声的前置提示音播放器
+    private var activeCuePlayer: AVAudioPlayer?
+    /// 当前正在播报的角色语音播放器（同一时间只保留一个人声，新的打断旧的）
     private var activeVoicePlayer: AVAudioPlayer?
+    /// 提示音播完后待接力的人声请求（带 generation 令牌防竞态）
+    private var pendingVoiceAfterCue: (url: URL, volumeScale: Float, generation: UInt64)?
+    private var voiceGeneration: UInt64 = 0
+
+    /// 提示音接力人声时跳过人声文件开头部分前置静音，保留约 70ms 自然停顿
+    private static let chainedVoiceTrimLeadMs = 180
+    private static let externalTailSilenceMs = 200
 
     init(config: AppConfig) {
         self.config = config
@@ -27,18 +38,15 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             || newConfig.headpatSoundPath != config.headpatSoundPath
         self.config = newConfig
         if shouldRebuild {
-            cachedWAVByFilePath.removeAll()
+            cachedWAVByVoiceKey.removeAll()
             preloadAudioBuffers()
         }
     }
 
+    /// 仅播放提示音（.headpat 未配置自定义音效时静默返回）
     func play(cue: SoundCue) {
         guard config.shouldPlaySound(for: cue) else { return }
-
-        guard let wavData = cachedWAVByCue[cue] else {
-            fputs("[AudioManager] 缺少预加载音频缓冲: \(cue.rawValue)\n", stderr)
-            return
-        }
+        guard let wavData = cachedWAVByCue[cue] else { return }
 
         do {
             let player = try AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue)
@@ -56,19 +64,62 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    /// 播放本地语音文件（同样拼接 250ms 蓝牙防吞静音头，避免蓝牙耳机吞掉第一个字）
+    /// 先响提示音、紧接着播放预录角色语音；无提示音的场合（如摸头）直接播人声。
+    /// 同一时间只允许一个人声，新请求立即打断旧人声和待接力的旧任务。
     @discardableResult
-    func playVoiceFileWithLeadSilence(url: URL, volumeScale: Float = 1.0) -> Bool {
+    func playCueThenVoice(cue: SoundCue, voiceURL: URL, volumeScale: Float = 1.0) -> Bool {
+        guard config.shouldPlaySound(for: cue) else { return false }
+        guard FileManager.default.fileExists(atPath: voiceURL.path) else {
+            play(cue: cue)
+            return false
+        }
+
+        // 打断任何正在说或等待接力的旧人声
+        stopCurrentVoice()
+        let generation = voiceGeneration
+
+        // 有提示音（做完 / 等你确认 / 出错 / 久坐，或用户自定义摸头音）：先响提示音，播完立即接人声
+        if let cueData = cachedWAVByCue[cue] {
+            do {
+                let cuePlayer = try AVAudioPlayer(data: cueData, fileTypeHint: AVFileType.wav.rawValue)
+                cuePlayer.delegate = self
+                let cueVolumeScale: Float = (cue == .headpat) ? 0.65 : 1.0
+                cuePlayer.volume = max(0.0, min(1.0, config.soundVolume * cueVolumeScale))
+                cuePlayer.prepareToPlay()
+                activeCuePlayer = cuePlayer
+                pendingVoiceAfterCue = (url: voiceURL, volumeScale: volumeScale, generation: generation)
+                if cuePlayer.play() {
+                    return true
+                }
+                activeCuePlayer = nil
+                pendingVoiceAfterCue = nil
+            } catch {
+                fputs("[AudioManager] 播放前置提示音失败: \(error.localizedDescription)\n", stderr)
+                activeCuePlayer = nil
+                pendingVoiceAfterCue = nil
+            }
+        }
+
+        // 无提示音（如摸头）或前置提示音意外失败：保留完整前置蓝牙静音头直接播人声
+        return playVoiceFile(url: voiceURL, trimLeadMs: 0, volumeScale: volumeScale)
+    }
+
+    /// 播放本地预录语音文件（文件已前后垫 250ms 静音；接力播放时可适度裁去开头静音让衔接更自然）
+    @discardableResult
+    func playVoiceFile(url: URL, trimLeadMs: Int = 0, volumeScale: Float = 1.0) -> Bool {
         guard FileManager.default.fileExists(atPath: url.path) else { return false }
 
+        let cacheKey = "\(url.path)#trim=\(trimLeadMs)"
         let wavData: Data
-        if let cached = cachedWAVByFilePath[url.path] {
+        if let cached = cachedWAVByVoiceKey[cacheKey] {
             wavData = cached
-        } else if let decoded = decodeSystemAudioWithLeadSilence(
+        } else if let decoded = decodeAudioToWAV(
             path: url.path,
-            leadSilenceMs: max(0, config.bluetoothLeadSilenceMs)
+            leadSilenceMs: 0,
+            tailSilenceMs: 0,
+            trimLeadMs: trimLeadMs
         ) {
-            cachedWAVByFilePath[url.path] = decoded
+            cachedWAVByVoiceKey[cacheKey] = decoded
             wavData = decoded
         } else {
             return false
@@ -94,7 +145,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    /// 实时读取当前语音播放音量并归一化为 0.0~1.0（用于 Live2D 说话对口型）
+    /// 实时读取当前语音播放音量并归一化为 0.0~1.0（提示音阶段返回 0，仅在角色开口说话时对口型）
     func currentVoiceAmplitude() -> Double {
         guard let player = activeVoicePlayer, player.isPlaying else {
             return 0.0
@@ -106,6 +157,10 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     }
 
     func stopCurrentVoice() {
+        voiceGeneration &+= 1
+        pendingVoiceAfterCue = nil
+        activeCuePlayer?.stop()
+        activeCuePlayer = nil
         activeVoicePlayer?.stop()
         activeVoicePlayer = nil
     }
@@ -113,51 +168,103 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let playerID = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            self?.activePlayers.removeAll { ObjectIdentifier($0) == playerID }
-            if let voice = self?.activeVoicePlayer, ObjectIdentifier(voice) == playerID {
-                self?.activeVoicePlayer = nil
+            guard let self else { return }
+            self.activePlayers.removeAll { ObjectIdentifier($0) == playerID }
+            if let voice = self.activeVoicePlayer, ObjectIdentifier(voice) == playerID {
+                self.activeVoicePlayer = nil
+            }
+            if let cuePlayer = self.activeCuePlayer, ObjectIdentifier(cuePlayer) == playerID {
+                self.activeCuePlayer = nil
+                if let pending = self.pendingVoiceAfterCue, pending.generation == self.voiceGeneration {
+                    self.pendingVoiceAfterCue = nil
+                    _ = self.playVoiceFile(
+                        url: pending.url,
+                        trimLeadMs: Self.chainedVoiceTrimLeadMs,
+                        volumeScale: pending.volumeScale
+                    )
+                }
             }
         }
     }
 
     private func preloadAudioBuffers() {
+        cachedWAVByCue.removeAll()
         let silenceMs = max(0, config.bluetoothLeadSilenceMs)
-        cachedWAVByCue[.completion] = loadOrSynthesizeWAV(
-            path: config.completionSoundPath,
+
+        // 三人共用两枚内置提示音：done.wav（做完 / 等你确认 / 久坐）与 error.wav（出错了）
+        let bundledDone = loadBundledCueWAV(filename: "done.wav")
+        let bundledError = loadBundledCueWAV(filename: "error.wav")
+
+        cachedWAVByCue[.completion] = loadCueBuffer(
+            customPath: config.customSoundPath(for: .completion),
+            bundledData: bundledDone,
             leadSilenceMs: silenceMs,
             fallbackFrequencies: [880.0, 1174.66]
         )
-        cachedWAVByCue[.attention] = loadOrSynthesizeWAV(
-            path: config.alertSoundPath,
+        cachedWAVByCue[.attention] = loadCueBuffer(
+            customPath: config.customSoundPath(for: .attention),
+            bundledData: bundledDone,
             leadSilenceMs: silenceMs,
-            fallbackFrequencies: [783.99, 1046.50]
+            fallbackFrequencies: [880.0, 1174.66]
         )
-        cachedWAVByCue[.apology] = loadOrSynthesizeWAV(
-            path: config.alertSoundPath,
+        cachedWAVByCue[.apology] = loadCueBuffer(
+            customPath: config.customSoundPath(for: .apology),
+            bundledData: bundledError,
             leadSilenceMs: silenceMs,
             fallbackFrequencies: [659.25, 523.25]
         )
-        cachedWAVByCue[.headpat] = loadOrSynthesizeWAV(
-            path: config.headpatSoundPath,
-            leadSilenceMs: min(120, silenceMs),
-            fallbackFrequencies: [1046.50, 1318.51]
-        )
+        // 摸头默认不要提示音效；只有用户明确自定义过 headpatSoundPath 才加载
+        if let customHeadpat = config.customSoundPath(for: .headpat),
+           let decoded = decodeAudioToWAV(
+               path: customHeadpat,
+               leadSilenceMs: min(120, silenceMs),
+               tailSilenceMs: Self.externalTailSilenceMs,
+               trimLeadMs: 0
+           ) {
+            cachedWAVByCue[.headpat] = decoded
+        }
     }
 
-    /// 读取系统音频文件并转换为带前置静音头的标准 16-bit 44.1kHz 立体声 WAV；失败时回退至合成提示音
-    private func loadOrSynthesizeWAV(
-        path: String,
+    private func loadCueBuffer(
+        customPath: String?,
+        bundledData: Data?,
         leadSilenceMs: Int,
         fallbackFrequencies: [Double]
     ) -> Data {
-        if let decoded = decodeSystemAudioWithLeadSilence(path: path, leadSilenceMs: leadSilenceMs) {
+        if let customPath,
+           let decoded = decodeAudioToWAV(
+               path: customPath,
+               leadSilenceMs: leadSilenceMs,
+               tailSilenceMs: Self.externalTailSilenceMs,
+               trimLeadMs: 0
+           ) {
             return decoded
         }
-        fputs("[AudioManager] 无法读取系统音频 \(path)，已降级为内存合成提示音（仍含 \(leadSilenceMs)ms 蓝牙静音头）\n", stderr)
+        if let bundledData {
+            return bundledData
+        }
+        fputs("[AudioManager] 未找到内置提示音，已降级为内存合成提示音\n", stderr)
         return synthesizeFallbackWAV(leadSilenceMs: leadSilenceMs, frequencies: fallbackFrequencies)
     }
 
-    private func decodeSystemAudioWithLeadSilence(path: String, leadSilenceMs: Int) -> Data? {
+    private func loadBundledCueWAV(filename: String) -> Data? {
+        for dir in VoiceAssetLocator.candidateVoiceDirs() {
+            let fileURL = dir.appendingPathComponent("cues", isDirectory: true).appendingPathComponent(filename)
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let data = try? Data(contentsOf: fileURL),
+               !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    private func decodeAudioToWAV(
+        path: String,
+        leadSilenceMs: Int,
+        tailSilenceMs: Int,
+        trimLeadMs: Int
+    ) -> Data? {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: path) else { return nil }
 
@@ -187,7 +294,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             }
 
             let ratio = sampleRate / sourceFormat.sampleRate
-            let estimatedFrames = AVAudioFrameCount(ceil(Double(inputBuffer.frameLength) * ratio)) + 4096
+            let estimatedFrames = AVAudioFrameCount(ceil(Double(inputBuffer.frameLength) * ratio)) + 8192
             guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: estimatedFrames) else {
                 return nil
             }
@@ -209,15 +316,23 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
                 return nil
             }
 
-            let bytesPerFrame = Int(channels) * MemoryLayout<Int16>.size
-            let leadSilenceFrames = Int(sampleRate * Double(leadSilenceMs) / 1000.0)
-            let silenceByteCount = leadSilenceFrames * bytesPerFrame
-            let audioByteCount = Int(outputBuffer.frameLength) * bytesPerFrame
+            let totalDecodedFrames = Int(outputBuffer.frameLength)
+            let trimFrames = min(max(0, Int(sampleRate * Double(trimLeadMs) / 1000.0)), max(0, totalDecodedFrames - 1))
+            let keptFrames = totalDecodedFrames - trimFrames
+            guard keptFrames > 0 else { return nil }
 
-            var pcmPayload = Data(count: silenceByteCount)
-            pcmPayload.append(UnsafeBufferPointer(start: int16Data[0], count: Int(outputBuffer.frameLength) * Int(channels)))
-            if pcmPayload.count != silenceByteCount + audioByteCount {
-                return nil
+            let bytesPerFrame = Int(channels) * MemoryLayout<Int16>.size
+            let leadSilenceFrames = Int(sampleRate * Double(max(0, leadSilenceMs)) / 1000.0)
+            let tailSilenceFrames = Int(sampleRate * Double(max(0, tailSilenceMs)) / 1000.0)
+            let leadByteCount = leadSilenceFrames * bytesPerFrame
+            let tailByteCount = tailSilenceFrames * bytesPerFrame
+
+            var pcmPayload = Data(count: leadByteCount)
+            let startSampleOffset = trimFrames * Int(channels)
+            let keptSampleCount = keptFrames * Int(channels)
+            pcmPayload.append(UnsafeBufferPointer(start: int16Data[0].advanced(by: startSampleOffset), count: keptSampleCount))
+            if tailByteCount > 0 {
+                pcmPayload.append(Data(count: tailByteCount))
             }
             return wrapPCMAsWAV(pcmData: pcmPayload, sampleRate: UInt32(sampleRate), channels: UInt16(channels), bitsPerSample: 16)
         } catch {
@@ -229,8 +344,9 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         let sampleRate = 44_100
         let channels = 2
         let leadFrames = sampleRate * leadSilenceMs / 1000
+        let tailFrames = sampleRate * Self.externalTailSilenceMs / 1000
         let noteFrames = sampleRate * 140 / 1000
-        let totalFrames = leadFrames + noteFrames * frequencies.count
+        let totalFrames = leadFrames + noteFrames * frequencies.count + tailFrames
 
         var samples = [Int16](repeating: 0, count: totalFrames * channels)
         for (noteIndex, freq) in frequencies.enumerated() {
@@ -273,6 +389,27 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         wav.append(littleEndian: dataSize)
         wav.append(pcmData)
         return wav
+    }
+}
+
+/// 定位内置语音与提示音目录（.app Bundle Resources/voice 优先，其次开发态 assets/voice）
+enum VoiceAssetLocator {
+    static func candidateVoiceDirs() -> [URL] {
+        var dirs: [URL] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            dirs.append(resourceURL.appendingPathComponent("voice", isDirectory: true))
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        dirs.append(cwd.appendingPathComponent("assets/voice", isDirectory: true))
+        dirs.append(cwd.deletingLastPathComponent().appendingPathComponent("assets/voice", isDirectory: true))
+        if let execURL = Bundle.main.executableURL {
+            var cursor = execURL.deletingLastPathComponent()
+            for _ in 0..<6 {
+                dirs.append(cursor.appendingPathComponent("assets/voice", isDirectory: true))
+                cursor = cursor.deletingLastPathComponent()
+            }
+        }
+        return dirs
     }
 }
 

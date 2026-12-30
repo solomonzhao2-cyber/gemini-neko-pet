@@ -77,13 +77,14 @@ final class ChatMemoryModel {
 }
 
 struct ChatMemoryCard: View {
+    let characterTitle: String
     let isEnabled: Bool
     let isRemote: Bool
     @Bindable var model: ChatMemoryModel
     let onToggle: () -> Void
 
     var body: some View {
-        SettingsSectionCard(title: "猫娘的记忆") {
+        SettingsSectionCard(title: "\(characterTitle) 的记忆") {
             NekoFormRow(
                 title: "记住聊天里的要点",
                 subtitle: isRemote
@@ -125,7 +126,7 @@ struct ChatMemoryCard: View {
                 Spacer()
                 NekoSubtleButton(title: "全部忘掉…", isDisabled: model.memory.items.isEmpty) { model.confirmingClear = true }
             }
-            .confirmationDialog("让猫娘忘掉全部 \(model.memory.items.count) 条记忆？", isPresented: $model.confirmingClear) {
+            .confirmationDialog("让 \(characterTitle) 忘掉全部 \(model.memory.items.count) 条记忆？", isPresented: $model.confirmingClear) {
                 Button("全部忘掉", role: .destructive) { model.update { $0.removeAll() } }
                 Button("取消", role: .cancel) {}
             } message: {

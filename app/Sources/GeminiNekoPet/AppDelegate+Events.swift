@@ -9,11 +9,13 @@ extension AppDelegate {
     func startPeriodicTimer() {
         periodicCheckTimer?.invalidate()
         let interval = max(0.5, config.approvalCheckIntervalSeconds)
-        periodicCheckTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.runPeriodicChecks()
             }
         }
+        timer.tolerance = 0.2
+        periodicCheckTimer = timer
     }
 
     func runPeriodicChecks() {
@@ -27,12 +29,6 @@ extension AppDelegate {
         let afterActivitySnap = stateStore.expireTransientActivityIfNeeded()
         if afterActivitySnap.activity != beforeActivity {
             refreshUI(with: afterActivitySnap)
-        }
-        if let pomoEffect = stateStore.evaluatePomodoroTick() {
-            appendPeriodicAuditLog(source: "pomodoro", effect: pomoEffect)
-            applyEffect(pomoEffect)
-        } else if afterActivitySnap.pomodoro.isRunning {
-            refreshUI(with: stateStore.snapshot())
         }
         for stop in stateStore.takeDueDeferredStops() {
             handleIncomingEvent(stop)
@@ -73,13 +69,6 @@ extension AppDelegate {
             appendPeriodicAuditLog(source: "sedentary", effect: sedentaryEffect)
             applyEffect(sedentaryEffect)
         }
-        if let growthEffect = stateStore.evaluateCompanionGrowth() {
-            if growthEffect.soundCue != nil || growthEffect.bubble != nil {
-                appendPeriodicAuditLog(source: "companion_growth", effect: growthEffect)
-            }
-            applyEffect(growthEffect)
-        }
-        evaluateTodoReminders()
     }
 
     @discardableResult
@@ -270,7 +259,7 @@ extension AppDelegate {
         let reasonStr = event.terminationReason ?? "-"
         let toolStr = event.toolName ?? "-"
         let cueStr = effect.soundCue?.rawValue ?? "none"
-        let line = "\(Self.auditDateFormatter.string(from: Date())) kind=\(event.kind.rawValue) conv=\(convPrefix) subagent=\(event.isSubagent) fullyIdle=\(idleStr) reason=\(reasonStr) tool=\(toolStr) debounced=\(effect.debounced) cue=\(cueStr) gate=\(gate) unread=\(effect.snapshot.unreadCount)\n"
+        let line = "\(Self.auditDateFormatter.string(from: Date())) kind=\(event.isApprovalRequest ? "permission_request" : event.kind.rawValue) type=\(event.notificationType ?? "-") bg=\(event.hasBackgroundCommand) conv=\(convPrefix) subagent=\(event.isSubagent) fullyIdle=\(idleStr) reason=\(reasonStr) tool=\(toolStr) debounced=\(effect.debounced) cue=\(cueStr) gate=\(gate) unread=\(effect.snapshot.unreadCount)\n"
         appendAuditLine(line)
     }
 
@@ -289,6 +278,10 @@ extension AppDelegate {
         let logURL = configStore.fileURL.deletingLastPathComponent().appendingPathComponent("events.log")
         if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
            let size = attrs[.size] as? UInt64, size > 200_000 {
+            // 留一份旧的，出了漏报误报才有得查
+            let oldURL = logURL.appendingPathExtension("old")
+            try? FileManager.default.removeItem(at: oldURL)
+            try? FileManager.default.moveItem(at: logURL, to: oldURL)
             try? Data(line.utf8).write(to: logURL, options: .atomic)
             return
         }
@@ -304,17 +297,9 @@ extension AppDelegate {
     }
 
     func applyEffect(_ effect: EventEffect, headpatTriggered: Bool = false, suppressAudio: Bool = false) {
-        if let newXP = effect.updatedGrowthXP, newXP != config.growthXP {
-            config.growthXP = newXP
-            configStore.save(config)
-        }
-        if let updatedCare = effect.updatedCareState {
-            careStateStore.save(updatedCare)
-        }
         refreshUI(
             with: effect.snapshot,
-            headpatTriggered: headpatTriggered,
-            evolved: effect.evolvedToStage != nil
+            headpatTriggered: headpatTriggered
         )
         if !suppressAudio, let cue = effect.soundCue {
             voiceEngine.playEffect(
@@ -345,7 +330,11 @@ extension AppDelegate {
 
     func triggerPoke(region: String) {
         let effect = stateStore.handlePoke(region: region)
-        guard !effect.debounced else { return }
+        guard !effect.debounced else {
+            // 即使在点戳冷却内，也要同步清掉可能激活中的 previewSleepy 状态
+            refreshUI(with: effect.snapshot)
+            return
+        }
         windowController?.triggerNativePoke(region: region)
         applyEffect(effect, headpatTriggered: true)
     }
@@ -409,7 +398,9 @@ extension AppDelegate {
     /// 切回来源软件；它支持的话直接打开那个对话
     private func switchToConversation(_ id: String?, agent: AgentKind?, sourceApp: String) {
         let url = id.flatMap { agent?.conversationURL(id: $0) ?? readConversationRecords()[$0]?.openURL }
-        IDEFocusSwitcher.switchToApplication(sourceApp: sourceApp, conversationURL: url)
+        IDEFocusSwitcher.switchToApplication(sourceApp: sourceApp, conversationURL: url) { [weak self] result in
+            self?.appendAuditLine("\(Self.auditDateFormatter.string(from: Date())) kind=switch_app link=\(url != nil) result=\(result)\n")
+        }
     }
 
     /// 点了对话列表里的一行：切回那个软件，并只把这一个标为看过
@@ -434,14 +425,8 @@ extension AppDelegate {
     }
 
 
-    func dismissBubble() {
-        let snapshot = stateStore.dismissBubble()
-        refreshUI(with: snapshot)
-    }
-
     func expireBubbleIfNeeded() {
         let snapshot = stateStore.expireBubbleIfNeeded()
         refreshUI(with: snapshot)
     }
-
 }

@@ -8,27 +8,27 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case gameplay
     case audio
     case companion
-    case diagnostics
+    case about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .appearance: return "外观与模型"
-        case .gameplay: return "互动与养成"
+        case .gameplay: return "桌面与互动"
         case .audio: return "声音与语音"
         case .companion: return "伴侣与 AI"
-        case .diagnostics: return "诊断与路径"
+        case .about: return "关于"
         }
     }
 
     var systemImage: String {
         switch self {
         case .appearance: return "sparkles"
-        case .gameplay: return "heart.circle.fill"
+        case .gameplay: return "hand.tap.fill"
         case .audio: return "speaker.wave.2.fill"
         case .companion: return "cpu.fill"
-        case .diagnostics: return "wrench.and.screwdriver.fill"
+        case .about: return "info.circle.fill"
         }
     }
 }
@@ -42,15 +42,13 @@ final class SettingsViewModel {
     var snapshot: PetSnapshot
     var config: AppConfig
     var renderStatus: String = "Q 版动画"
-    var activeToyMode: PetToyMode = .none
+    var isVRMFailedFallback: Bool = false
     var isSittingOnWindow: Bool = false
     var isHiddenByUser: Bool = false
     var isHiddenByFullscreen: Bool = false
     var hotKeyStatus: HotKeyRegistrationStatus = .disabled
     var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
     var availableVRMModels: [VRMModelDescriptor] = []
-    var availableVRMAnimations: [String] = []
-    var accessibilityTrusted: Bool = false
     var quickChatBaseURL: String
     var quickChatModel: String
     var quickChatAPIKey: String
@@ -62,7 +60,6 @@ final class SettingsViewModel {
     var draftPetScale: Double
     var draftPetOpacity: Double
     var draftVRMStudio: VRMStudioConfig
-    var studioObserveMode: Bool = false
     var avatarImage: NSImage?
 
     init(snapshot: PetSnapshot, config: AppConfig, chatMemory: ChatMemoryModel, avatarImage: NSImage? = nil) {
@@ -84,13 +81,8 @@ final class SettingsViewModel {
 
 struct SettingsCallbacks {
     let onSelectRenderMode: (RenderMode) -> Void
-    let onSelectGrowthSelection: (PetGrowthSelection) -> Void
-    let onTriggerEvolutionFX: () -> Void
-    let onResetGrowthXP: () -> Void
     let onSelectVRMModel: (String?) -> Void
-    let onPlayVRMAAnimation: (String) -> Void
     let onSelectVRMQualityMode: (VRMQualityMode) -> Void
-    let onToggleVRMChibiHead: () -> Void
     let onOpenVRMFolder: () -> Void
     let onPreviewPetScale: (Double) -> Void
     let onCommitPetScale: (Double) -> Void
@@ -99,14 +91,8 @@ struct SettingsCallbacks {
     let onToggleInteractionLocked: () -> Void
     let onSelectRoomWindowSizePreset: (RoomWindowSizePreset) -> Void
     let onToggleRoomReadingDodge: () -> Void
-    let onPreviewVRMStudio: (VRMStudioConfig) -> Void
     let onCommitVRMStudio: (VRMStudioConfig) -> Void
-    let onToggleStudioObserveMode: (Bool) -> Void
 
-    let onFeedSnack: (PetSnack) -> Void
-    let onSelectCareTitle: (String) -> Void
-    let onPerformIntimacyAction: (IntimacySpecialAction) -> Void
-    let onToggleToy: (PetToyMode) -> Void
     let onSitOnFrontWindow: () -> Void
     let onDetachFromWindow: () -> Void
     let onToggleWander: () -> Void
@@ -132,23 +118,15 @@ struct SettingsCallbacks {
     let onPreviewSleepy: () -> Void
     let onTestSedentary: () -> Void
 
-    let onStartPomodoro: (Int) -> Void
-    let onTogglePausePomodoro: () -> Void
-    let onStopPomodoro: () -> Void
-    let onUpdatePomodoroConfig: (Int, Int) -> Void
     let onToggleApprovalReminder: () -> Void
     let onToggleReplyDigest: () -> Void
     let onToggleSedentary: () -> Void
-    let onTogglePersona: () -> Void
-    let onToggleBongoCatTyping: () -> Void
-    let onOpenAccessibilitySettings: () -> Void
     let onSaveQuickChatSettings: (String, String, String) -> String
     let onToggleQuickChatLocalContext: () -> Void
     let onToggleQuickChatMemory: () -> Void
     let onOpenQuickChat: () -> Void
 
     let onAcknowledge: () -> Void
-    let onCopySocketPath: () -> Void
     let onOpenAppSupportFolder: () -> Void
 }
 
@@ -188,15 +166,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     /// 仅在窗口打开、点击重载或切换模型目录时扫描磁盘，彻底避免 1Hz 定时刷新在主线程递归扫盘
-    func refreshCatalogs(
-        availableVRMModels: [VRMModelDescriptor],
-        availableVRMAnimations: [String]
-    ) {
+    func refreshCatalogs(availableVRMModels: [VRMModelDescriptor]) {
         if viewModel.availableVRMModels != availableVRMModels {
             viewModel.availableVRMModels = availableVRMModels
-        }
-        if viewModel.availableVRMAnimations != availableVRMAnimations {
-            viewModel.availableVRMAnimations = availableVRMAnimations
         }
     }
 
@@ -204,40 +176,31 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         snapshot: PetSnapshot,
         config: AppConfig,
         renderStatus: String,
-        activeToyMode: PetToyMode,
+        isVRMFailedFallback: Bool = false,
         isSittingOnWindow: Bool,
         isHiddenByUser: Bool,
         isHiddenByFullscreen: Bool,
         hotKeyStatus: HotKeyRegistrationStatus,
         launchAtLoginStatus: LaunchAtLoginStatus,
-        avatarProvider: ((PetGrowthStage) -> NSImage?)? = nil
+        avatarProvider: (() -> NSImage?)? = nil
     ) {
         if viewModel.snapshot != snapshot { viewModel.snapshot = snapshot }
         if viewModel.config != config { viewModel.config = config }
         if viewModel.renderStatus != renderStatus { viewModel.renderStatus = renderStatus }
-        if viewModel.activeToyMode != activeToyMode { viewModel.activeToyMode = activeToyMode }
+        if viewModel.isVRMFailedFallback != isVRMFailedFallback { viewModel.isVRMFailedFallback = isVRMFailedFallback }
         if viewModel.isSittingOnWindow != isSittingOnWindow { viewModel.isSittingOnWindow = isSittingOnWindow }
         if viewModel.isHiddenByUser != isHiddenByUser { viewModel.isHiddenByUser = isHiddenByUser }
         if viewModel.isHiddenByFullscreen != isHiddenByFullscreen { viewModel.isHiddenByFullscreen = isHiddenByFullscreen }
         if viewModel.hotKeyStatus != hotKeyStatus { viewModel.hotKeyStatus = hotKeyStatus }
         if viewModel.launchAtLoginStatus != launchAtLoginStatus { viewModel.launchAtLoginStatus = launchAtLoginStatus }
 
-        // 仅在窗口可见时刷新辅助功能权限状态，避免后台 1Hz 无意义 TCC 查询
-        if window?.isVisible == true {
-            let trusted = TypingPulseMonitor.isAccessibilityTrusted
-            if viewModel.accessibilityTrusted != trusted {
-                viewModel.accessibilityTrusted = trusted
-            }
-        }
-
         if let avatarProvider {
-            // 切简洁模式、换角色都会换图；图有缓存，这里只比对是不是同一张
-            let image = avatarProvider(snapshot.growth.effectiveStage)
+            let image = avatarProvider()
             if viewModel.avatarImage !== image { viewModel.avatarImage = image }
         }
 
         // WHY-NOT: 仅当持久化的 config 本身相对上次同步发生变化时才更新草稿框，
-        // 避免番茄钟运行期间 1Hz refreshUI() 把用户正在输入的 Base URL / 模型名强行覆盖还原。
+        // 避免定时 refreshUI() 把用户正在输入的 Base URL / 模型名强行覆盖还原。
         if config.quickChatBaseURL != lastSyncedBaseURL {
             viewModel.quickChatBaseURL = config.quickChatBaseURL
             viewModel.quickChatProvider = QuickChatProvider.detect(baseURL: config.quickChatBaseURL)
@@ -265,7 +228,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let tab {
             viewModel.selectedTab = tab
         }
-        viewModel.accessibilityTrusted = TypingPulseMonitor.isAccessibilityTrusted
         viewModel.launchAtLoginStatus = LaunchAtLoginManager.currentStatus()
         viewModel.agentConnect.refresh()
         // 正在换另一家、还没保存时，别把填到一半的内容冲掉

@@ -305,8 +305,17 @@ function sampleSkin(info) {
     if (!n) throw new Error('取不到肤色');
     const flat = src.clone();
     flat.ignoreVertexColor = true;
-    flat.color = src.color.clone().multiply(new THREE.Color(sum[0] / n, sum[1] / n, sum[2] / n));
-    if (src.shadeColorFactor) flat.shadeColorFactor = src.shadeColorFactor.clone().multiply(new THREE.Color(sum[0] / n, sum[1] / n, sum[2] / n));
+    const avg = new THREE.Color(sum[0] / n, sum[1] / n, sum[2] / n);
+    // 读取未受亮光压暗前的原始基色，避免白天建睡衣时二次压暗导致夜晚发黑或手腕断层
+    const origCol = (src.userData && src.userData.__nekoOrigColor) ? src.userData.__nekoOrigColor : src.color;
+    const origShade = (src.userData && src.userData.__nekoOrigShade) ? src.userData.__nekoOrigShade : src.shadeColorFactor;
+    flat.color = origCol.clone().multiply(avg);
+    if (origShade) flat.shadeColorFactor = origShade.clone().multiply(avg);
+    flat.userData = {
+      ...(flat.userData || {}),
+      __nekoOrigColor: flat.color.clone(),
+      __nekoOrigShade: flat.shadeColorFactor ? flat.shadeColorFactor.clone() : null
+    };
     flat.name = 'NekoPajama_SkinFill';
     flat.needsUpdate = true;
     return flat;
@@ -314,7 +323,8 @@ function sampleSkin(info) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = 512;
   const g = cv.getContext('2d', { willReadFrequently: true });
-  g.drawImage(src.map.image, 0, 0, 512, 512);
+  const skinSrcImg = (src.map.userData && src.map.userData.pajamaThumb) || src.map.image;
+  g.drawImage(skinSrcImg, 0, 0, 512, 512);
   const px = g.getImageData(0, 0, 512, 512).data;
   const uv = m.mesh.geometry.attributes.uv;
   // 有的模型手画在手套上，身体贴图里没有手，就改取上臂皮肤
@@ -678,6 +688,12 @@ function build(vrm) {
   // 龙尾和翅膀盖不进被子，躺下时收起
   const dragon = [];
   vrm.scene.traverse((o) => { if (o.isMesh && [].concat(o.material)[0].name === 'Dragon') dragon.push(o); });
+  // 若该模型启用顶点色受光曝光保护（如白龙娘），把睡衣皮肤补件纳入同一动态压光队列，消除手腕明暗接缝
+  if (skinMesh && skinMesh.material && skinMesh.material.userData && skinMesh.material.userData.__nekoOrigColor
+      && vrm.userData && Array.isArray(vrm.userData.__nekoVCExposedMats)) {
+    vrm.userData.__nekoVCExposedMats.push(skinMesh.material);
+    vrm.userData.__nekoLastExposure = -1;
+  }
   return { vrm, mesh, skinMesh, shoeMesh, floorShoes, swaps, dragon, worn: false };
 }
 

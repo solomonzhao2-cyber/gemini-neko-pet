@@ -27,7 +27,6 @@ if [[ -d "$ROOT_DIR/plugin/hooks" ]]; then
   done
 fi
 if command -v node >/dev/null 2>&1; then
-  node --check "$ROOT_DIR/assets/live2d_web/viewer.js"
   for vrm_js in "$ROOT_DIR"/assets/vrm_web/*.js; do
     node --check "$vrm_js"
   done
@@ -77,58 +76,48 @@ if [[ "$LSUI_VAL" != "true" && "$LSUI_VAL" != "1" ]]; then
   echo "[check] 失败：Info.plist 的 LSUIElement 必须为 true，当前为: $LSUI_VAL" >&2
   exit 1
 fi
-for sprite in idle thinking coding celebrating apologizing; do
-  if [[ ! -f "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko/${sprite}.png" ]]; then
-    echo "[check] 失败：.app Bundle 缺少透明立绘资源 ${sprite}.png" >&2
+for cue in done error; do
+  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/voice/cues/${cue}.wav" ]]; then
+    echo "[check] 失败：.app Bundle 缺少内置提示音 voice/cues/${cue}.wav" >&2
     exit 1
   fi
 done
-for clip in stop_ok stop_error approval_wait headpat_1 headpat_2 sedentary; do
-  # 公开仓库不带预合成语音（不能再分发），运行时自动改用系统语音
-  [[ -d "$ROOT_DIR/tts/cache" ]] || break
-  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/tts/cache/${clip}.mp3" ]]; then
-    echo "[check] 失败：.app Bundle 缺少预缓存语音 ${clip}.mp3" >&2
-    exit 1
-  fi
+for who in gemini claude gpt; do
+  for clip in done_1 done_2 done_3 ask_1 ask_2 error_1 error_2 pat_1 pat_2 sedentary_1; do
+    if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/voice/${who}/${clip}.mp3" ]]; then
+      echo "[check] 失败：.app Bundle 缺少角色语音 voice/${who}/${clip}.mp3" >&2
+      exit 1
+    fi
+  done
 done
+if find "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/tts" -name '*.mp3' 2>/dev/null | grep -q .; then
+  echo "[check] 失败：禁止将旧 edge-tts 语音打进 .app Bundle" >&2
+  exit 1
+fi
 for connect_file in scripts/install_claude_hook.sh scripts/install_codex_hook.sh plugin/hooks.json plugin/hooks/dispatch.sh; do
   if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/connect/${connect_file}" ]]; then
     echo "[check] 失败：.app Bundle 缺少 AI 工具接入文件 ${connect_file}" >&2
     exit 1
   fi
 done
-for web_file in index.html viewer.js vendor/pixi.min.js vendor/pixi-live2d-display.min.js vendor/pixi-live2d-display-cubism4.min.js; do
-  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/live2d_web/${web_file}" ]]; then
-    echo "[check] 失败：.app Bundle 缺少离线 Live2D 前端资源 ${web_file}" >&2
-    exit 1
-  fi
-done
-for vrm_file in index.html vrm_viewer.js vrm_renderer.js vrm_vrma.js vrm_pose.js vrm_arm_ik.js vrm_idle_acts.js vrm_chat_emotion.js vrm_spring_life.js vrm_skirt.js vrm_skirt_hands.js vrm_kimono.js vrm_leg_space.js vrm_drop.js vrm_fx.js vrm_furniture.js vrm_living.js vrm_living_furniture.js vrm_living_textures.js vrm_bedroom.js vrm_bedroom_kit.js vrm_bedroom_textures.js vrm_bedroom_bed.js vrm_bedroom_gaming.js vrm_bedroom_sleep.js vrm_pajama.js vrm_scene_wipe.js vrm_room.js vrm_emote_fx.js furniture/manifest.json vendor/three.module.min.js vendor/three-vrm.module.min.js vendor/three-vrm-animation.module.min.js vendor/loaders/GLTFLoader.js vendor/utils/BufferGeometryUtils.js; do
+for vrm_file in index.html vrm_viewer.js vrm_renderer.js vrm_vrma.js vrm_pose.js vrm_arm_ik.js vrm_game_react.js vrm_idle_acts.js vrm_chat_emotion.js vrm_spring_life.js vrm_skirt.js vrm_skirt_hands.js vrm_kimono.js vrm_leg_space.js vrm_drop.js vrm_fx.js vrm_furniture.js vrm_living.js vrm_living_furniture.js vrm_living_textures.js vrm_bedroom.js vrm_bedroom_kit.js vrm_bedroom_textures.js vrm_bedroom_bed.js vrm_bedroom_gaming.js vrm_bedroom_sleep.js vrm_pajama.js vrm_scene_wipe.js vrm_room.js vrm_emote_fx.js vendor/three.module.min.js vendor/three-vrm.module.min.js vendor/three-vrm-animation.module.min.js vendor/loaders/GLTFLoader.js vendor/utils/BufferGeometryUtils.js; do
   if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/vrm_web/${vrm_file}" ]]; then
     echo "[check] 失败：.app Bundle 缺少离线 VRM 前端资源 ${vrm_file}" >&2
     exit 1
   fi
 done
-for stage in kitten maiden mature; do
-  for state in idle blink blink_half talk talk_small headpat thinking working coding_2 celebrating apologizing walk_1 walk_2 dragged sleepy; do
-    if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${stage}/${state}.png" ]]; then
-      echo "[check] 失败：.app Bundle 缺少三阶成长素材 neko_v2/${stage}/${state}.png" >&2
+
+for who in gemini claude gpt; do
+  for state in idle blink working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3 moon swing ready leap catch; do
+    if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/${state}.webp" ]]; then
+      echo "[check] 失败：.app Bundle 缺少简洁模式素材 neko_v2/${who}/${state}.webp" >&2
       exit 1
     fi
   done
 done
 
 for who in gemini claude gpt; do
-  for state in idle blink working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3; do
-    if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/${state}.png" ]]; then
-      echo "[check] 失败：.app Bundle 缺少简洁模式素材 neko_v2/${who}/${state}.png" >&2
-      exit 1
-    fi
-  done
-done
-
-for who in gemini claude gpt; do
-  for state in idle working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3; do
+  for state in idle working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3 moon swing catch; do
     if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/anim/${state}.mov" ]]; then
       echo "[check] 失败：.app Bundle 缺少 Q 版动画 neko_v2/${who}/anim/${state}.mov" >&2
       exit 1
@@ -136,13 +125,25 @@ for who in gemini claude gpt; do
   done
 done
 
+for skin in gemini_daily claude_daily gpt_daily; do
+  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/skins/${skin}.png" ]]; then
+    echo "[check] 失败：.app Bundle 缺少选皮肤用的图 neko_v2/skins/${skin}.png" >&2
+    exit 1
+  fi
+done
+for file in toy_feather gemini/chase/run00 gemini/chase/run19 gemini/chase/stand gemini/chase/leap gemini/chase/grab gemini/chase/proud claude/chase/walk00 claude/chase/walk25 claude/chase/side claude/chase/touch claude/chase/take claude/chase/bookmark gpt/chase/glide00 gpt/chase/glide19 gpt/chase/side gpt/chase/reach gpt/chase/settle3 gpt/chase/hold; do
+  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${file}.webp" ]]; then
+    echo "[check] 失败：.app Bundle 缺少追玩具素材 neko_v2/${file}.webp" >&2
+    exit 1
+  fi
+done
 if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/coming/silhouette.png" ]]; then
   echo "[check] 失败：.app Bundle 缺少选角色用的人影图 neko_v2/coming/silhouette.png" >&2
   exit 1
 fi
 
 if [[ "$RUN_RENDER_SMOKE" -eq 1 ]]; then
-  echo "[check] + 渲染层冒烟回归（3D VRM 防叠模/防拧头/休眠 + Live2D 防叠模/停帧）..."
+  echo "[check] + 渲染层冒烟回归（3D VRM 防叠模/防拧头/休眠/客厅卧室/灯光）..."
   swift "$ROOT_DIR/scripts/smoke_render.swift"
 fi
 

@@ -20,15 +20,17 @@ struct PersonaVoiceTests {
     @Test("选了 GPT 娘，3D 和简洁模式都用她的口吻和名字")
     func dragonFollowsModel() {
         #expect(dragonConfig.personaVoice == .dragon)
-        #expect(PersonaVoice.dragon.callName == "GPT 娘")
+        #expect(PersonaVoice.dragon.callName == "GPT")
+        #expect(PersonaVoice.dragon.inlineName == " GPT ")
+        #expect(PersonaVoice.neko.inlineName == "猫娘")
         var c = dragonConfig
         c.renderMode = .lite
         #expect(c.personaVoice == .dragon)
         c.renderMode = .sprite
         #expect(c.personaVoice == .dragon)
-        let prompt = QuickChatPromptBuilder.buildSystemPrompt(petTitle: "", persona: .dragon, localContext: nil)
-        #expect(prompt.contains("GPT 娘"))
-        #expect(!prompt.contains("Claude 娘"))
+        let prompt = QuickChatPromptBuilder.buildSystemPrompt(persona: .dragon, localContext: nil)
+        #expect(prompt.contains("「GPT」"))
+        #expect(!prompt.contains("「Claude」"))
     }
 
     @Test func oldLadyModelKeepsLadyVoice() {
@@ -37,6 +39,13 @@ struct PersonaVoiceTests {
         c.selectedVRMModel = PersonaVoice.oldLadyModelFilename
         #expect(c.personaVoice == .lady)
         c.selectedVRMModel = "gemini_tripo.vrm"
+        #expect(c.personaVoice == .neko)
+    }
+
+    @Test("和服只是皮肤，说话还是 Gemini 娘")
+    func kimonoKeepsGeminiVoice() {
+        var c = ladyConfig
+        c.selectedVRMModel = VRMModelCatalog.kimonoModelFilename
         #expect(c.personaVoice == .neko)
     }
 
@@ -111,7 +120,7 @@ struct PersonaVoiceTests {
         #expect(PersonaVoice.dragon.adapt("任务完成啦，主人快来看喵！", quotesAgent: true) == "任务完成啦，你快来看！")
     }
 
-    @Test("摸头、捏脸、投喂、跳舞的气泡都没有猫娘口吻", arguments: [PersonaVoice.lady, .dragon])
+    @Test("摸头、捏脸、顺毛、抓玩具的气泡都没有猫娘口吻", arguments: [PersonaVoice.lady, .dragon])
     func interactionLinesHaveNoCatTalk(persona: PersonaVoice) {
         let store = PetStateStore(config: persona == .lady ? ladyConfig : dragonConfig)
         var lines: [String] = []
@@ -122,8 +131,10 @@ struct PersonaVoiceTests {
             if let b = store.snapshot(now: now).bubble { lines += [b.title, b.body] }
         }
         #expect(lines.count == 16)
-        lines += PetSnack.allCases.map { persona.adapt($0.reactionLine) }
-        lines += PetGrowthStage.allCases.map { persona.adapt($0.evolutionBubbleBody) }
+        now += 60
+        if let petB = store.triggerContinuousPetting(now: now).snapshot.bubble { lines += [petB.title, petB.body] }
+        now += 60
+        if let toyB = store.rewardToyCatch(toyName: "逗猫棒", now: now).snapshot.bubble { lines += [toyB.title, toyB.body] }
         for line in lines {
             for word in ["喵", "猫", "主人", "人家", "呼噜", "哈基米"] { #expect(!line.contains(word), "\(line)") }
             // Claude 娘没有尾巴，GPT 娘有龙尾

@@ -95,6 +95,18 @@ struct LitePetDirectorTests {
         #expect(d.step(LiteInputs(), now: 189).pose == .special)
     }
 
+    @Test("设置页试播打盹时，简洁模式与动画版立即显示打盹姿势")
+    func previewsSleepyEvenWithUnread() {
+        var d = LitePetDirector(now: 0, blinkGap: 500)
+        let snap = PetStateStore(config: .default).preview(.sleepy, now: Date()).snapshot
+        #expect(snap.previewSleepy == true)
+        let inputs = LiteInputs(snapshot: snap, isDragged: false, isHeadpatted: false)
+        #expect(d.step(inputs, now: 1).pose == .sleepy)
+        // 即便存在未读提醒，主动试播打盹也能看到打盹姿势
+        let withUnread = LiteInputs(unreadMood: .celebrating, unreadCount: 1, previewSleepy: true)
+        #expect(d.step(withUnread, now: 2).pose == .sleepy)
+    }
+
     @Test("旧版程序读到新模式名字也不会读坏配置")
     func modeRoundTrips() throws {
         var c = AppConfig.default

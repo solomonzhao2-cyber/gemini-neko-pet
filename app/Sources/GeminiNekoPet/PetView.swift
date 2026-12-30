@@ -1,4 +1,5 @@
 import AppKit
+import NekoAssets
 import NekoCore
 import Observation
 import SwiftUI
@@ -26,8 +27,6 @@ final class PetViewModel {
     /// 所有动效时间戳与状态统一放在 @Observable ViewModel（由 CLT 原生 ObservationMacros 支持）驱动。
     var lastHeadpatDate: Date?
     var lastPokeRegion: String = "head"
-    var activeSpecialAction: IntimacySpecialAction?
-    var specialActionStartedAt: Date?
     var facingLeft: Bool = false
     var isWalking: Bool = false
     /// 当 WebGL 引擎（3D VRM / 2D 微动 / 外部 Live2D）激活时隐藏原生 2D 精灵，仅叠加不可静音未读角标、摸头爱心与状态胶囊
@@ -35,6 +34,12 @@ final class PetViewModel {
     /// 仅当 3D VRM 确实缺失或多次重试彻底失败时才允许回退 2D 精灵，加载等待期绝不闪现 2D 纸片造成“模型乱切”错觉
     var isVRMFailedFallback: Bool = false
     var spritePack: StageSpritePack
+    /// 2D 模式里正坐着的月亮或秋千
+    var activeSeat: PetAerialSeatKind = .none
+    /// 正抱着毛线球
+    var isHuggingToy: Bool = false
+    /// 追玩具的专用图，只在玩的时候放进内存；空的表示这个角色还没有
+    var chaseFrames: [String: NSImage] = [:]
     var renderState: SpriteRenderState = SpriteRenderState()
     var fxClock: Double = 0.0
 
@@ -50,19 +55,20 @@ final class PetViewModel {
         self.spritePack = spritePack
     }
 
-    var currentStage: PetGrowthStage {
-        renderMode == .lite ? .kitten : snapshot.growth.effectiveStage
+    var currentSprite: NSImage? {
+        if let name = renderState.chaseFrame, let image = chaseFrames[name] { return image }
+        return spritePack.image(for: renderState.pose)
     }
 
-    var currentSprite: NSImage? {
-        spritePack.image(for: renderState.pose)
+    var isCozyRoomActive: Bool {
+        displayMode == .cozyRoom && renderMode == .vrm && !isVRMFailedFallback
     }
 
     /// 未读角标相对窗口中心的位置（y 向下为正），画角标和判断点没点中共用
     func unreadBadgeOffset(width w: CGFloat, height h: CGFloat) -> CGPoint {
-        displayMode == .cozyRoom && renderMode == .vrm
+        isCozyRoomActive
             ? NekoTheme.roomBadgeOffset(width: w, height: h)
-            : NekoTheme.unreadBadgeOffset(renderMode: renderMode, stage: currentStage, width: w, height: h)
+            : NekoTheme.unreadBadgeOffset(renderMode: isVRMFailedFallback ? .lite : renderMode, width: w, height: h)
     }
 
     func isOnUnreadBadge(nx: Double, nyTopDown: Double, size: CGSize) -> Bool {
@@ -117,11 +123,6 @@ struct PetRendererView: View {
         if let last = viewModel.lastHeadpatDate, now.timeIntervalSince(last) <= 1.25 {
             return true
         }
-        if let action = viewModel.activeSpecialAction,
-           let started = viewModel.specialActionStartedAt,
-           now.timeIntervalSince(started) <= action.durationSeconds + 0.15 {
-            return true
-        }
         return false
     }
 
@@ -139,6 +140,32 @@ struct PetRendererView: View {
                 // WebGL 激活且无未读脉动/摸头粒子时亦关闭 SwiftUI TimelineView，避免待机空转消耗主进程 CPU。
                 overlayContent(at: Date(timeIntervalSinceReferenceDate: viewModel.fxClock), width: w, height: h)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func spriteContent(width w: CGFloat, height h: CGFloat, anchor: UnitPoint) -> some View {
+        if rs.chaseFrame == nil, viewModel.animatesChibi, !reduceMotion, let clip = viewModel.spritePack.clip(for: rs.pose) {
+            ChibiAnimationView(url: clip, still: viewModel.currentSprite)
+                .frame(width: w * 0.90, height: h * 0.90)
+                .scaleEffect(x: rs.scaleX, y: rs.scaleY, anchor: anchor)
+                .offset(x: rs.offsetX, y: rs.offsetY - 2)
+        } else if let sprite = viewModel.currentSprite {
+            // 走路帧 walk_1/walk_2 源图朝右，因此向左走时水平镜像；常规立绘亦随 facingScaleX 平滑转身
+            let effectiveScaleX = rs.scaleX * rs.facingScaleX
+            Image(nsImage: sprite)
+                .resizable()
+                .interpolation(.high)
+                .antialiased(true)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: w * 0.90, height: h * 0.90)
+                .shadow(color: accentColor.opacity(mood == .idle ? 0.16 : 0.36), radius: 7, y: 2)
+                .scaleEffect(x: effectiveScaleX, y: rs.scaleY, anchor: anchor)
+                .rotationEffect(.degrees(rs.rotationDeg), anchor: anchor)
+                .offset(x: rs.offsetX, y: rs.offsetY - 2)
+        } else {
+            FallbackBadgeView(accentColor: accentColor, mood: mood)
+                .offset(y: rs.offsetY)
         }
     }
 
@@ -176,7 +203,7 @@ struct PetRendererView: View {
                 }
             } else if !viewModel.isLive2DActive {
                 // 柔和脚底接地阴影（悬空拎起时自然淡出，落地时紧贴脚底，增强 2D 立体接地感）
-                if !rs.anchorAtTop {
+                if !rs.anchorAtTop && ![.moon, .swing, .leap].contains(rs.pose) {
                     Ellipse()
                         .fill(
                             (mood == .idle && !viewModel.snapshot.hasUnreadAlert)
@@ -188,33 +215,7 @@ struct PetRendererView: View {
                         .offset(y: h * (viewModel.renderMode == .lite ? 0.41 : 0.425))
                 }
 
-                if viewModel.animatesChibi, !reduceMotion, let clip = viewModel.spritePack.clip(for: rs.pose) {
-                    ChibiAnimationView(url: clip)
-                        .frame(width: w * 0.90, height: h * 0.90)
-                        .scaleEffect(x: rs.scaleX, y: rs.scaleY, anchor: anchor)
-                        .offset(x: rs.offsetX, y: rs.offsetY - 2)
-                } else if let sprite = viewModel.currentSprite {
-                    // 走路帧 walk_1/walk_2 源图朝右，因此向左走时水平镜像；常规立绘亦随 facingScaleX 平滑转身
-                    let effectiveScaleX = rs.scaleX * rs.facingScaleX
-                    Image(nsImage: sprite)
-                        .resizable()
-                        .interpolation(.high)
-                        .antialiased(true)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: w * 0.90, height: h * 0.90)
-                        .shadow(color: accentColor.opacity(mood == .idle ? 0.16 : 0.36), radius: 7, y: 2)
-                        .scaleEffect(x: effectiveScaleX, y: rs.scaleY, anchor: anchor)
-                        .rotationEffect(.degrees(rs.rotationDeg), anchor: anchor)
-                        .offset(x: rs.offsetX, y: rs.offsetY - 2)
-                } else {
-                    FallbackBadgeView(accentColor: accentColor, mood: mood)
-                        .offset(y: rs.offsetY)
-                }
-
-                // 敲代码态轻量星芒微粒（在全息键盘周围缓缓浮升，遵循 Reduce Motion）
-                if mood == .coding && !reduceMotion && viewModel.renderMode != .lite {
-                    CodingSparklesOverlay(time: t, width: w, height: h)
-                }
+                spriteContent(width: w, height: h, anchor: anchor)
 
                 // 打盹态慢飘 Zzz 气泡彩蛋
                 if rs.isSleepy && !reduceMotion && !viewModel.animatesChibi {
@@ -230,23 +231,13 @@ struct PetRendererView: View {
                 )
             }
 
-            if let special = specialActionProgress(at: now), !reduceMotion {
-                SpecialActionOverlayView(
-                    action: special.action,
-                    progress: special.progress,
-                    width: w,
-                    height: h
-                )
-            }
-
             if let pillText = statusPillText {
-                let isCozy = viewModel.displayMode == .cozyRoom && viewModel.renderMode == .vrm
+                let isCozy = viewModel.isCozyRoomActive
                 let isCompactCozy = isCozy && w <= 300.0
                 let pillY = isCozy
                     ? (-h * 0.5 + (isCompactCozy ? 18.0 : 22.0))
                     : NekoTheme.statusPillOffsetY(
-                        renderMode: viewModel.renderMode,
-                        stage: viewModel.currentStage,
+                        renderMode: viewModel.isVRMFailedFallback ? .lite : viewModel.renderMode,
                         height: h
                     )
                 let pillOffsetX: CGFloat = (isCompactCozy && viewModel.snapshot.hasUnreadAlert) ? -24.0 : 0.0
@@ -287,7 +278,7 @@ struct PetRendererView: View {
 
             if viewModel.snapshot.hasUnreadAlert {
                 let badgePos = viewModel.unreadBadgeOffset(width: w, height: h)
-                let pulseActive = !reduceMotion && viewModel.renderMode != .lite
+                let pulseActive = !reduceMotion && viewModel.isLive2DActive
                     && (viewModel.lastAlertPulseAt.map { now.timeIntervalSince($0) <= 8.0 } ?? false)
                 UnreadBadgeView(
                     count: viewModel.snapshot.unreadCount,
@@ -298,7 +289,7 @@ struct PetRendererView: View {
                 .accessibilityLabel("有 \(viewModel.snapshot.unreadCount) 条未读提醒，点一下查看")
             }
 
-            if viewModel.displayMode == .cozyRoom && viewModel.renderMode == .vrm {
+            if viewModel.isCozyRoomActive {
                 // 小房间原生星辉描边（画在圆角最外沿，零 WebGL 额外开销）
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(
@@ -320,17 +311,15 @@ struct PetRendererView: View {
     }
 
     private var statusPillText: String? {
-        if viewModel.renderMode == .lite,
+        if (viewModel.renderMode == .lite || viewModel.isVRMFailedFallback),
            viewModel.snapshot.previewNeedsYou || viewModel.snapshot.conversations.contains(where: { $0.phase == .needsYou }) {
             return "等你确认"
-        }
-        if let pomo = viewModel.snapshot.pomodoro.badgeText {
-            return mood == .idle ? pomo : "\(pomo) · \(mood.displayName)"
         }
         if mood != .idle {
             return mood.displayName
         }
-        if viewModel.snapshot.activity == .chasing {
+        // 有专门画的动作时看得出在玩，牌子会挡住脚
+        if viewModel.snapshot.activity == .chasing, viewModel.renderState.chaseFrame == nil {
             return "追玩具中 ✦"
         }
         return nil
@@ -342,98 +331,6 @@ struct PetRendererView: View {
         let duration = 1.20
         guard elapsed >= 0, elapsed <= duration else { return nil }
         return elapsed / duration
-    }
-
-    private func specialActionProgress(at now: Date) -> (action: IntimacySpecialAction, progress: Double)? {
-        guard let action = viewModel.activeSpecialAction,
-              let started = viewModel.specialActionStartedAt else {
-            return nil
-        }
-        let elapsed = now.timeIntervalSince(started)
-        guard elapsed >= 0, elapsed <= action.durationSeconds else { return nil }
-        return (action, elapsed / max(0.1, action.durationSeconds))
-    }
-}
-
-/// 亲密解锁专属动作（spin_cheer / star_dance / aurora_halo）三引擎通用 SwiftUI 光效叠加层
-private struct SpecialActionOverlayView: View {
-    let action: IntimacySpecialAction
-    let progress: Double
-    let width: CGFloat
-    let height: CGFloat
-
-    var body: some View {
-        let fade = progress < 0.14
-            ? (progress / 0.14)
-            : (progress > 0.80 ? max(0.0, (1.0 - progress) / 0.20) : 1.0)
-
-        ZStack {
-            switch action {
-            case .spinCheer:
-                ForEach(0..<6, id: \.self) { idx in
-                    let angle = progress * .pi * 4.0 + Double(idx) * (.pi / 3.0)
-                    let radius = min(width, height) * (0.28 + 0.08 * sin(progress * .pi))
-                    let x = CGFloat(cos(angle)) * radius
-                    let y = CGFloat(sin(angle)) * radius * 0.55 - height * 0.06
-                    Text(idx % 2 == 0 ? "✦" : "★")
-                        .font(.system(size: idx % 2 == 0 ? 15 : 13, weight: .bold))
-                        .foregroundStyle(
-                            idx % 2 == 0
-                                ? Color(red: 1.0, green: 0.82, blue: 0.34)
-                                : Color(red: 0.56, green: 0.84, blue: 1.0)
-                        )
-                        .offset(x: x, y: y)
-                }
-
-            case .starDance:
-                ForEach(0..<5, id: \.self) { idx in
-                    let phase = (progress * 1.4 + Double(idx) * 0.18).truncatingRemainder(dividingBy: 1.0)
-                    let x = CGFloat(sin(phase * .pi * 2.0 + Double(idx))) * width * 0.30
-                    let y = height * 0.16 - CGFloat(phase) * height * 0.56
-                    Text(idx % 2 == 0 ? "♪" : "♥")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(
-                            idx % 2 == 0
-                                ? Color(red: 0.72, green: 0.62, blue: 1.0)
-                                : Color(red: 1.0, green: 0.46, blue: 0.74)
-                        )
-                        .opacity(sin(phase * .pi))
-                        .offset(x: x, y: y)
-                }
-
-            case .auroraHalo:
-                let haloRadius = min(width, height) * 0.39
-                Circle()
-                    .stroke(
-                        AngularGradient(
-                            colors: [
-                                Color(red: 0.38, green: 0.86, blue: 1.0).opacity(0.85),
-                                Color(red: 0.68, green: 0.48, blue: 1.0).opacity(0.92),
-                                Color(red: 1.0, green: 0.80, blue: 0.36).opacity(0.88),
-                                Color(red: 0.38, green: 0.86, blue: 1.0).opacity(0.85)
-                            ],
-                            center: .center,
-                            angle: .degrees(progress * 360.0)
-                        ),
-                        lineWidth: 2.6
-                    )
-                    .frame(width: haloRadius * 2.0, height: haloRadius * 2.0)
-                    .shadow(color: Color(red: 0.56, green: 0.48, blue: 1.0).opacity(0.70), radius: 8)
-                    .scaleEffect(0.88 + 0.16 * sin(progress * .pi))
-
-                ForEach(0..<8, id: \.self) { idx in
-                    let angle = progress * .pi * 2.5 + Double(idx) * (.pi / 4.0)
-                    let x = CGFloat(cos(angle)) * haloRadius
-                    let y = CGFloat(sin(angle)) * haloRadius
-                    Text(idx % 2 == 0 ? "✦" : "✧")
-                        .font(.system(size: idx % 2 == 0 ? 12 : 9, weight: .bold))
-                        .foregroundStyle(Color(red: 0.96, green: 0.92, blue: 1.0))
-                        .offset(x: x, y: y)
-                }
-            }
-        }
-        .opacity(fade)
-        .allowsHitTesting(false)
     }
 }
 
@@ -467,35 +364,6 @@ private struct PokeParticlesOverlay: View {
         }
         .opacity(opacity)
         .shadow(color: .white.opacity(0.65), radius: 3)
-    }
-}
-
-/// 敲全息键盘时的轻盈星芒微粒（3 颗交错缓慢上升）
-private struct CodingSparklesOverlay: View {
-    let time: Double
-    let width: CGFloat
-    let height: CGFloat
-
-    var body: some View {
-        ZStack {
-            ForEach(0..<3, id: \.self) { idx in
-                let phase = (time * 0.95 + Double(idx) * 0.33).truncatingRemainder(dividingBy: 1.0)
-                let alpha = sin(phase * .pi) * 0.88
-                let xOff = CGFloat([-28.0, 4.0, 30.0][idx]) + CGFloat(sin(phase * 4.5 + Double(idx)) * 5.0)
-                let yOff = height * 0.08 - CGFloat(phase * 38.0)
-                Text(idx == 1 ? "✦" : "✧")
-                    .font(.system(size: idx == 1 ? 13 : 11, weight: .bold))
-                    .foregroundStyle(
-                        idx == 1
-                            ? Color(red: 0.46, green: 0.92, blue: 1.0)
-                            : Color(red: 0.76, green: 0.64, blue: 1.0)
-                    )
-                    .opacity(alpha)
-                    .offset(x: xOff, y: yOff)
-                    .shadow(color: Color(red: 0.45, green: 0.88, blue: 1.0).opacity(0.7), radius: 3)
-            }
-        }
-        .allowsHitTesting(false)
     }
 }
 

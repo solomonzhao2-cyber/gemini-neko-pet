@@ -29,8 +29,8 @@ struct VRMStudioConfigTests {
         #expect(decoded.autoFollowSystemAppearance == false)
     }
 
-    @Test("老版本 config.json 缺少 vrmStudio 字段时完整保留 growthXP 等持久化数据")
-    func legacyAppConfigWithoutVRMStudioPreservesGrowthXP() throws {
+    @Test("老版本 config.json 缺少 vrmStudio 且含废弃 growthXP 时保留有效持久化数据")
+    func legacyAppConfigWithoutVRMStudioPreservesFields() throws {
         let legacyJSON = """
         {
           "growthXP": 288,
@@ -39,7 +39,7 @@ struct VRMStudioConfigTests {
         }
         """
         let cfg = try JSONDecoder().decode(AppConfig.self, from: Data(legacyJSON.utf8))
-        #expect(cfg.growthXP == 288)
+        #expect(abs(cfg.petScale - 1.15) < 0.001)
         #expect(cfg.renderMode == .vrm)
         #expect(cfg.vrmStudio == .default)
     }

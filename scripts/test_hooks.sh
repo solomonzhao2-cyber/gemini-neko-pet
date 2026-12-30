@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="$ROOT_DIR/plugin"
 DISPATCH="$PLUGIN_DIR/hooks/dispatch.sh"
 
-echo "[test_hooks] 1/4 校验 plugin.json 与 hooks.json 结构契约..."
+echo "[test_hooks] 1/3 校验 plugin.json 与 hooks.json 结构契约..."
 python3 - "$PLUGIN_DIR" <<'PY'
 import json, pathlib, sys
 
@@ -20,7 +20,7 @@ hooks = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
 assert "gemini-neko-pet" in hooks, "hooks.json 缺少顶层 gemini-neko-pet hook 组"
 group = hooks["gemini-neko-pet"]
 
-for flat_event in ("SessionStart", "PreInvocation", "Stop"):
+for flat_event in ("PreInvocation", "Stop"):
     entries = group.get(flat_event)
     assert isinstance(entries, list) and len(entries) >= 1, f"{flat_event} 必须为非空数组"
     assert "command" in entries[0], f"{flat_event} 必须为平铺 handler 结构"
@@ -33,7 +33,7 @@ for grouped_event in ("PreToolUse", "PostToolUse"):
 print("[test_hooks] plugin.json & hooks.json 结构契约通过")
 PY
 
-echo "[test_hooks] 2/4 测试在线 Socket 推送、Header 透传、HTTP 400 不误判离线与严格 {} 契约..."
+echo "[test_hooks] 2/3 测试在线 Socket 推送、Header 透传、HTTP 400 不误判离线与严格 {} 契约..."
 TMP_DIR="$(mktemp -d /tmp/neko-hook-test.XXXXXX)"
 trap 'chmod -R u+w "$TMP_DIR" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
 
@@ -173,7 +173,7 @@ if [[ -f "$AFPLAY_LOG" ]]; then
   exit 1
 fi
 
-echo "[test_hooks] 3/4 测试离线兜底默认静默 + 原生 plutil 过滤 + 边界放行与无尾换行兼容..."
+echo "[test_hooks] 3/3 测试离线兜底默认静默 + 原生 plutil 过滤 + 边界放行与无尾换行兼容..."
 # 3a) 默认关闭（标志文件不存在或为 0）时，离线 Stop 必须彻底静默不触发 afplay
 run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-muted","terminationReason":"NO_TOOL_CALL","fullyIdle":true}'
 printf '0\n' > "$OFFLINE_FLAG"
@@ -438,28 +438,4 @@ done
 [[ -s "$RO_AFPLAY_LOG" ]] || { echo "[test_hooks] 失败：只读目录离线 Stop 兜底未触发 afplay" >&2; exit 1; }
 chmod u+w "$RO_TMP_DIR"
 
-echo "[test_hooks] 4/4 验证 SessionStart 动态人设开关（关 -> {} / 开 -> 严格 injectSteps）..."
-SESSION_HOOK="$PLUGIN_DIR/hooks/session_start.sh"
-FLAG_FILE="$TMP_DIR/persona_enabled"
-
-OUT_MISSING="$(printf '{"hookEventName":"SessionStart","conversationId":"s-1"}' | NEKO_PERSONA_FLAG_PATH="$FLAG_FILE" "$SESSION_HOOK")"
-[[ "$OUT_MISSING" == "{}" ]] || { echo "[test_hooks] 失败：开关缺失时应输出 {}，实际: $OUT_MISSING" >&2; exit 1; }
-
-printf '0\n' > "$FLAG_FILE"
-OUT_OFF="$(printf '{"hookEventName":"SessionStart","conversationId":"s-1"}' | NEKO_PERSONA_FLAG_PATH="$FLAG_FILE" "$SESSION_HOOK")"
-[[ "$OUT_OFF" == "{}" ]] || { echo "[test_hooks] 失败：开关关闭时应输出 {}，实际: $OUT_OFF" >&2; exit 1; }
-
-printf '1\n' > "$FLAG_FILE"
-OUT_ON="$(printf '{"hookEventName":"SessionStart","conversationId":"s-1"}' | NEKO_PERSONA_FLAG_PATH="$FLAG_FILE" "$SESSION_HOOK")"
-python3 - "$OUT_ON" <<'PY'
-import json, sys
-obj = json.loads(sys.argv[1])
-assert set(obj.keys()) == {"injectSteps"}, f"非法顶层字段: {obj.keys()}"
-steps = obj["injectSteps"]
-assert isinstance(steps, list) and len(steps) == 1
-msg = steps[0]["systemMessage"]["systemMessage"]
-assert "严禁" in msg and "代码" in msg and "commit" in msg
-print("[test_hooks] SessionStart 动态人设开关正反校验通过")
-PY
-
-echo "[test_hooks] 全部 Hook 端到端、离线兜底与 SessionStart 人设开关测试通过！"
+echo "[test_hooks] 全部 Hook 端到端与离线兜底测试通过！"

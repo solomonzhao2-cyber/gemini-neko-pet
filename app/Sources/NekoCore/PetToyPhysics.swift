@@ -1,83 +1,102 @@
 import CoreGraphics
 import Foundation
 
-/// 逗猫棒地面猫式潜行扑击单步指令（彻底杜绝高悬目标诱发原地垂直火箭起飞）
-public enum PetLaserPlayAction: Sendable, Equatable {
-    /// 地面向目标移动（区分慢步/小跑/伏低潜行）
-    case moveGround(gait: PetGroundGait, targetOriginX: CGFloat, facingLeft: Bool, actualSpeed: Double)
-    /// 原地伏低蓄力紧盯高悬目标（猫系潜行态）
-    case crouchStalk(facingLeft: Bool)
-    /// 目标降入合理扑击高度内，请求带前摇的斜向前扑
-    case requestPounce(horizontalDelta: CGFloat, desiredRise: CGFloat)
-    /// 目标已贴身且位于低处，原地待命
-    case holdIdle(facingLeft: Bool)
+/// 逗猫棒判定用的常量
+public enum PetLaserPlayEngine {
+    /// 鼠标对准她身上这个高度算扑中
+    public static let catchPointHeightRatio: CGFloat = 0.42
 }
 
-/// 逗猫棒猫式潜行扑击纯逻辑决策器
-public enum PetLaserPlayEngine {
-    public static let catchPointHeightRatio: CGFloat = 0.42
-    public static let pounceMinHeightDelta: CGFloat = 44.0
-    public static let pounceMaxHorizontalReach: CGFloat = 210.0
+/// 2D 模式追玩具：蹲下蓄力 → 跃出去 → 落地缓一下，再来一次。只算数，不碰窗口
+public struct ChibiHopChase: Sendable {
+    public enum Pose: Sendable, Equatable {
+        /// 蹲着盯住玩具
+        case ready
+        /// 在空中
+        case leap
+    }
 
-    public static func evaluate(
-        petFrame: CGRect,
-        target: CGPoint,
-        visibleFrame: CGRect,
-        edgeMargin: CGFloat,
-        feel: PetLocomotionFeelConfig,
-        pounceCooldownRemaining: TimeInterval,
-        dt: TimeInterval
-    ) -> PetLaserPlayAction {
-        let clampedDt = CGFloat(max(0.001, min(0.08, dt)))
-        let minX = visibleFrame.minX + edgeMargin
-        let maxX = max(minX, visibleFrame.maxX - petFrame.width - edgeMargin)
+    /// 超过这个距离才动身，走到更近的距离才停，免得来回抖
+    public static let startDistance: CGFloat = 60
+    public static let stopDistance: CGFloat = 28
+    static let crouchTime: CGFloat = 0.20
+    static let airTime: CGFloat = 0.42
+    static let landTime: CGFloat = 0.12
+    static let maxLeap: CGFloat = 170
 
-        let dx = target.x - petFrame.midX
-        let catchY = petFrame.minY + petFrame.height * catchPointHeightRatio
-        let dy = target.y - catchY
-        let absDx = abs(dx)
-        let facingLeft = dx < 0
-        let maxPounceRise = CGFloat(feel.maxPounceHeight)
+    public private(set) var isMoving = false
+    public private(set) var facingLeft = false
+    private var clock: CGFloat = 0
+    /// 这一跳从哪儿到哪儿；nil 表示还没起跳
+    private var leapFrom: CGPoint?
+    private var leapTo: CGPoint = .zero
+    private var idleClock: CGFloat = 0
 
-        // 1. 仅当目标处于合理扑击高度区间（44pt...maxPounceHeight）且水平进入斜扑距离、冷却就绪时，申请带前摇前扑
-        if pounceCooldownRemaining <= 0.0,
-           dy > pounceMinHeightDelta,
-           dy <= maxPounceRise,
-           absDx >= 14.0,
-           absDx <= pounceMaxHorizontalReach {
-            return .requestPounce(horizontalDelta: dx * 0.88, desiredRise: dy + 18.0)
+    public init() {}
+
+    private var air: CGFloat? {
+        guard leapFrom != nil, clock >= Self.crouchTime, clock < Self.crouchTime + Self.airTime else { return nil }
+        return (clock - Self.crouchTime) / Self.airTime
+    }
+
+    public var pose: Pose { air == nil ? .ready : .leap }
+
+    /// 这一刻离地多高，跳得越远越高
+    public var lift: CGFloat {
+        guard let air, let from = leapFrom else { return 0 }
+        let reach = min(1, hypot(leapTo.x - from.x, leapTo.y - from.y) / Self.maxLeap)
+        return sin(air * .pi) * (14 + 26 * reach)
+    }
+
+    /// 蓄力和落地时压扁，起跳时拉长；x、y 反着变，看着体积不变
+    public var stretch: CGFloat {
+        if let air { return 1 + 0.07 * cos(air * .pi / 2) }
+        guard isMoving else { return 1 + 0.010 * sin(idleClock * 4) }
+        if leapFrom != nil, clock >= Self.crouchTime + Self.airTime {
+            let k = (clock - Self.crouchTime - Self.airTime) / Self.landTime
+            return 1 - 0.10 * sin(min(1, k) * .pi)
         }
+        return 1 - 0.08 * sin(min(1, clock / Self.crouchTime) * .pi * 0.75)
+    }
 
-        // 2. 目标高悬超出合理扑击高度：绝不起跳！地面潜行跟进并在下方伏低紧盯
-        if dy > maxPounceRise {
-            if absDx > 24.0 {
-                let dir: CGFloat = dx >= 0 ? 1.0 : -1.0
-                let gait: PetGroundGait = absDx > 160.0 ? .walk : .crouchWalk
-                let speed = CGFloat(gait == .walk ? feel.walkSpeed : feel.crouchWalkSpeed)
-                let stepX = dir * min(absDx - 16.0, speed * clampedDt)
-                let nextX = max(minX, min(maxX, petFrame.minX + stepX))
-                let actualSpeed = Double(abs(nextX - petFrame.minX) / max(0.001, clampedDt))
-                return .moveGround(gait: gait, targetOriginX: nextX, facingLeft: facingLeft, actualSpeed: actualSpeed)
-            }
-            return .crouchStalk(facingLeft: facingLeft)
-        }
+    /// 顺着弧线抬头、低头（度，朝前为正）；停着时偶尔扭两下
+    public var tilt: Double {
+        if let air { return Double(-9 + 17 * air) }
+        guard !isMoving else { return 0 }
+        return idleClock.truncatingRemainder(dividingBy: 2.4) < 0.6 ? 1.6 * sin(Double(idleClock) * 26) : 0
+    }
 
-        // 3. 目标处于中低高度：远距离小跑、近距离轻步逼近；若高度略高但在冷却中则伏低蓄力等待下一扑
-        if absDx > 20.0 {
-            let dir: CGFloat = dx >= 0 ? 1.0 : -1.0
-            let useJog = absDx > 105.0
-            let gait: PetGroundGait = useJog ? .jog : .walk
-            let speed = CGFloat(useJog ? feel.jogSpeed : feel.walkSpeed)
-            let stepX = dir * min(absDx - 12.0, speed * clampedDt)
-            let nextX = max(minX, min(maxX, petFrame.minX + stepX))
-            let actualSpeed = Double(abs(nextX - petFrame.minX) / max(0.001, clampedDt))
-            return .moveGround(gait: gait, targetOriginX: nextX, facingLeft: facingLeft, actualSpeed: actualSpeed)
-        }
+    /// - Returns: 桌宠脚下的新位置（不含跳起来的高度）
+    public mutating func step(origin: CGPoint, desired: CGPoint, size: CGSize, bounds: CGRect, dt: TimeInterval) -> CGPoint {
+        let dt = CGFloat(max(0.001, min(0.08, dt)))
+        let goal = CGPoint(
+            x: max(bounds.minX, min(max(bounds.minX, bounds.maxX - size.width), desired.x)),
+            y: max(bounds.minY, min(max(bounds.minY, bounds.maxY - size.height), desired.y))
+        )
+        let dx = goal.x - origin.x
+        let dy = goal.y - origin.y
+        let distance = hypot(dx, dy)
+        idleClock += dt
 
-        if dy > pounceMinHeightDelta {
-            return .crouchStalk(facingLeft: facingLeft)
+        if leapFrom == nil {
+            isMoving = distance > (isMoving ? Self.stopDistance : Self.startDistance)
+            if abs(desired.x - origin.x) > 10 { facingLeft = desired.x < origin.x }
+            guard isMoving else { clock = 0; return origin }
         }
-        return .holdIdle(facingLeft: facingLeft)
+        clock += dt
+        guard clock >= Self.crouchTime else { return origin }
+        if leapFrom == nil {
+            let reach = min(distance, Self.maxLeap)
+            leapFrom = origin
+            leapTo = distance > 0 ? CGPoint(x: origin.x + dx / distance * reach, y: origin.y + dy / distance * reach) : origin
+        }
+        guard let from = leapFrom else { return origin }
+        let k = min(1, (clock - Self.crouchTime) / Self.airTime)
+        if clock >= Self.crouchTime + Self.airTime + Self.landTime {
+            clock = 0
+            leapFrom = nil
+        }
+        return CGPoint(x: from.x + (leapTo.x - from.x) * k, y: from.y + (leapTo.y - from.y) * k)
     }
 }
 
@@ -120,6 +139,8 @@ public enum YarnBallPhysics {
     public static let airDragPer30Hz: CGFloat = 0.994
     public static let stopSpeedThreshold: CGFloat = 6.5
     public static let swatCooldownSeconds: TimeInterval = 1.35
+    /// 你刚拿起球时先让一让，不然她身边的球永远拿不走
+    public static let pickUpGraceSeconds: TimeInterval = 0.6
 
     /// 推进单帧真实物理（重力、墙地回弹、滚动摩擦直至完全静止）
     public static func step(
@@ -181,6 +202,17 @@ public enum YarnBallPhysics {
         }
 
         return next
+    }
+
+    /// 她现在能不能抱到球；球捏在你手里也算，举在她身前（脚到头顶）就能抢走
+    public static func canCatch(state: YarnBallState, petFrame: CGRect) -> Bool {
+        guard state.swatCooldownRemaining <= 0 else { return false }
+        let dx = abs(state.position.x - petFrame.midX)
+        if state.isGrabbedByUser {
+            return dx < max(60, petFrame.width * 0.5)
+                && state.position.y > petFrame.minY - radius && state.position.y < petFrame.maxY
+        }
+        return dx < 60 && abs(state.position.y - (petFrame.minY + 46)) < 88
     }
 
     /// 猫娘跑近球旁停步伸爪拍飞毛线球（带冷却防鬼畜连拍）

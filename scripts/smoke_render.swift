@@ -4,7 +4,6 @@
 // 1) 3D VRM 4 连切零叠模（avatarChildCount == 2：仅 1 个全息键盘 + 1 个 VRM）
 // 2) thinking 态持续 2.0s 头部四元数稳固不累乘（两刻夹角 < 20°）
 // 3) 3D 休眠停帧（setPowerSuspended(true) -> false）无异常恢复
-// 4) 外部 Live2D 连切零叠模（stageChildCount == 2：仅 1 个 fxLayer + 1 个模型）且休眠停帧 isStopped == true
 // 若本地缺失对应模型素材，显式输出 SKIP 而不误报失败。
 
 import AppKit
@@ -13,11 +12,9 @@ import WebKit
 
 let rootDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let vrmWebRoot = rootDir.appendingPathComponent("assets/vrm_web")
-let live2DWebRoot = rootDir.appendingPathComponent("assets/live2d_web")
 let appSupport = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/GeminiNekoPet")
 let localVRMRoot = appSupport.appendingPathComponent("vrm")
-let localLive2DRoot = appSupport.appendingPathComponent("live2d")
 
 final class SmokeSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
@@ -29,8 +26,6 @@ final class SmokeSchemeHandler: NSObject, WKURLSchemeHandler {
         switch host {
         case "vrmapp": base = vrmWebRoot
         case "vrmlocal": base = localVRMRoot
-        case "app": base = live2DWebRoot
-        case "local": base = localLive2DRoot
         default:
             finishStatus(task, url: url, status: 404)
             return
@@ -79,10 +74,8 @@ func quatAngleDeg(_ a: [Double], _ b: [Double]) -> Double {
 final class SmokeRunner: NSObject, WKScriptMessageHandler {
     var window: NSWindow!
     var webView: WKWebView!
-    var phase = "vrm"
     var vrmLoadedCount = 0
     var vrmPostLoadChecked = false
-    var live2DLoadedCount = 0
     var jsErrors: [String] = []
     var failed = false
 
@@ -121,8 +114,8 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
         window.contentView = webView
         window.orderFrontRegardless()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 28.0) { [weak self] in
-            self?.fail("渲染冒烟超时 (28s)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35.0) { [weak self] in
+            self?.fail("渲染冒烟超时 (35s)")
         }
 
         startVRMPhase()
@@ -138,47 +131,22 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
         let vrms = availableVRMFiles()
         if vrms.isEmpty {
             print("[smoke_render] SKIP 3D VRM（本地未放置 .vrm 模型）")
-            startLive2DPhase()
-            return
-        }
-        phase = "vrm"
-        webView.load(URLRequest(url: URL(string: "neko-live2d://vrmapp/index.html")!))
-    }
-
-    func startLive2DPhase() {
-        let corePath = localLive2DRoot.appendingPathComponent("runtime/live2dcubismcore.min.js").path
-        let modelsDir = localLive2DRoot.appendingPathComponent("models")
-        var modelPaths: [String] = []
-        if let enumerator = FileManager.default.enumerator(at: modelsDir, includingPropertiesForKeys: nil) {
-            for case let fileURL as URL in enumerator where fileURL.lastPathComponent.hasSuffix(".model3.json") {
-                let rel = fileURL.path.replacingOccurrences(of: modelsDir.path + "/", with: "")
-                modelPaths.append(rel)
-            }
-        }
-        modelPaths.sort()
-        if !FileManager.default.fileExists(atPath: corePath) || modelPaths.isEmpty {
-            print("[smoke_render] SKIP Live2D（本地缺少 Cubism4 Core 或 .model3.json 模型）")
-            if !jsErrors.isEmpty {
-                fail("JS 运行异常: \(jsErrors.joined(separator: "; "))")
-            }
-            print("[smoke_render] PASS 全部可用渲染冒烟校验通过！")
             finish()
             return
         }
-        phase = "live2d"
-        webView.load(URLRequest(url: URL(string: "neko-live2d://app/index.html")!))
+        webView.load(URLRequest(url: URL(string: "neko-live2d://vrmapp/index.html")!))
     }
 
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let dict = message.body as? [String: Any], let type = dict["type"] as? String else { return }
-        if type == "jsError" {
-            let msg = dict["msg"] as? String ?? "unknown"
+        if type == "jsError" || type == "error" {
+            let msg = (dict["msg"] as? String) ?? (dict["error"] as? String) ?? "unknown"
             jsErrors.append(msg)
-            fputs("[smoke_render] JS_ERR: \(msg)\n", stderr)
+            fputs("[smoke_render] JS_ERR(\(type)): \(msg)\n", stderr)
             return
         }
 
-        if phase == "vrm" && type == "ready" {
+        if type == "ready" {
             let vrms = availableVRMFiles()
             let pickA = vrms.first!
             let pickB = vrms.last!
@@ -186,12 +154,12 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
             for (i, file) in seq.enumerated() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.02) { [weak self] in
                     self?.webView.evaluateJavaScript(
-                        "window.nekoBridge.loadVRM('neko-live2d://vrmlocal/models/\(file)', false, { chibiHead: false, qualityMode: 'balanced' });",
+                        "window.nekoBridge.loadVRM('neko-live2d://vrmlocal/models/\(file)', false, { qualityMode: 'balanced' });",
                         completionHandler: nil
                     )
                 }
             }
-        } else if phase == "vrm" && type == "vrmLoaded" {
+        } else if type == "vrmLoaded" {
             vrmLoadedCount += 1
             guard !vrmPostLoadChecked else { return }
             vrmPostLoadChecked = true
@@ -244,30 +212,42 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
                                                                                 return
                                                                             }
                                                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                                                                self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('cozy_room'); window.nekoBridge.setRoomSnapshot({seq:2,anchor:'desk',fromAnchor:'sofa',activity:'desk_coding',startedAtUnixMs:Date.now()-4000,walkDurationSec:2.0,weather:'night',resolvedWeather:'night',cameraPreset:'smart_follow',lampOn:true,hasUnreadLetter:true,celebrateInPlace:false});") { _, _ in
+                                                                                self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('cozy_room'); window.nekoBridge.setRoomSnapshot({seq:2,roomScene:'living_room',anchor:'desk',fromAnchor:'sofa',activity:'desk_coding',startedAtUnixMs:Date.now()-4000,walkDurationSec:2.0,weather:'day',resolvedWeather:'day',cameraPreset:'smart_follow',lampOn:true,celebrateInPlace:false}); window.nekoBridge.renderRoomNow();") { _, _ in
                                                                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                                                                                         self.webView.evaluateJavaScript("window.nekoBridge.getDebugState()") { roomVal, _ in
                                                                                             guard let roomDebug = roomVal as? [String: Any],
                                                                                                   let roomInfo = roomDebug["room"] as? [String: Any],
                                                                                                   (roomInfo["enabled"] as? Bool) == true,
-                                                                                                  (roomInfo["anchor"] as? String) == "desk" else {
-                                                                                                self.fail("3D P6 小房间模式实帧校验失败: \(String(describing: roomVal))")
+                                                                                                  (roomInfo["anchor"] as? String) == "desk",
+                                                                                                  (roomInfo["bedroomBuilt"] as? Bool) == false else {
+                                                                                                self.fail("3D P6 客厅懒构建与 renderRoomNow 实帧校验失败: \(String(describing: roomVal))")
                                                                                                 return
                                                                                             }
-                                                                                            self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('desktop_float'); window.nekoBridge.setLocomotion('walk', 1.0); window.nekoBridge.getDebugState()") { wakeVal, _ in
-                                                                                                guard let wakeDict = wakeVal as? [String: Any],
-                                                                                                      (wakeDict["isPowerSuspended"] as? Bool) == false,
-                                                                                                      (wakeDict["locomotionState"] as? String) == "walk" else {
-                                                                                                    self.fail("3D 休眠恢复或 setLocomotion('walk') 校验失败")
+                                                                                            // 校验切入卧室懒构建 + 落日天气 + 切回桌面透明 walk 零异常
+                                                                                            self.webView.evaluateJavaScript("window.nekoBridge.setRoomSnapshot({seq:3,roomScene:'bedroom',anchor:'sofa',fromAnchor:'sofa',activity:'sofa_sit',startedAtUnixMs:Date.now()-1000,walkDurationSec:0,weather:'sunset',resolvedWeather:'sunset',cameraPreset:'smart_follow',lampOn:true}); window.nekoBridge.renderRoomNow(); window.nekoBridge.getDebugState()") { bedVal, _ in
+                                                                                                guard let bedDebug = bedVal as? [String: Any],
+                                                                                                      let bedRoom = bedDebug["room"] as? [String: Any],
+                                                                                                      (bedRoom["roomScene"] as? String) == "bedroom",
+                                                                                                      (bedRoom["bedroomBuilt"] as? Bool) == true else {
+                                                                                                    self.fail("3D 卧室懒构建与切房间校验失败: \(String(describing: bedVal))")
                                                                                                     return
                                                                                                 }
-                                                                                                if !self.jsErrors.isEmpty {
-                                                                                                    self.fail("3D 运动态实帧出现 JS 异常: \(self.jsErrors.joined(separator: "; "))")
-                                                                                                    return
+                                                                                                self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('desktop_float'); window.nekoBridge.setLocomotion('walk', 1.0); window.nekoBridge.getDebugState()") { wakeVal, _ in
+                                                                                                    guard let wakeDict = wakeVal as? [String: Any],
+                                                                                                          (wakeDict["isPowerSuspended"] as? Bool) == false,
+                                                                                                          (wakeDict["locomotionState"] as? String) == "walk" else {
+                                                                                                        self.fail("3D 休眠恢复或 setLocomotion('walk') 校验失败")
+                                                                                                        return
+                                                                                                    }
+                                                                                                    if !self.jsErrors.isEmpty {
+                                                                                                        self.fail("3D 运动态/小房间/卧室实帧出现 JS 异常: \(self.jsErrors.joined(separator: "; "))")
+                                                                                                        return
+                                                                                                    }
+                                                                                                    let activeClip = (wakeDict["activeVrmaKey"] as? String) ?? "none"
+                                                                                                    print(String(format: "[smoke_render] PASS 3D VRM (4连切零叠模, thinking 2s 抖动 %.2f° < 20°, 休眠唤醒正常, 客厅renderRoomNow+卧室懒构建+切回透明walk零报错, clip=%@)", deltaDeg, activeClip))
+                                                                                                    print("[smoke_render] PASS 全部渲染冒烟校验通过！")
+                                                                                                    self.finish()
                                                                                                 }
-                                                                                                let activeClip = (wakeDict["activeVrmaKey"] as? String) ?? "none"
-                                                                                                print(String(format: "[smoke_render] PASS 3D VRM (4连切零叠模, thinking 2s 抖动 %.2f° < 20°, 休眠唤醒正常, P6小房间desk_coding+切回透明walk零报错, clip=%@)", deltaDeg, activeClip))
-                                                                                                self.startLive2DPhase()
                                                                                             }
                                                                                         }
                                                                                     }
@@ -289,54 +269,6 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
                     }
                 }
             }
-        } else if phase == "live2d" && type == "ready" {
-            let modelsDir = localLive2DRoot.appendingPathComponent("models")
-            var modelPaths: [String] = []
-            if let enumerator = FileManager.default.enumerator(at: modelsDir, includingPropertiesForKeys: nil) {
-                for case let fileURL as URL in enumerator where fileURL.lastPathComponent.hasSuffix(".model3.json") {
-                    modelPaths.append(fileURL.path.replacingOccurrences(of: modelsDir.path + "/", with: ""))
-                }
-            }
-            modelPaths.sort()
-            let mA = modelPaths.first!
-            let mB = modelPaths.last!
-            for (i, rel) in [mA, mB].enumerated() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.02) { [weak self] in
-                    self?.webView.evaluateJavaScript("window.nekoBridge.loadModel('neko-live2d://local/models/\(rel)', false);", completionHandler: nil)
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
-                guard let self else { return }
-                if self.live2DLoadedCount != 1 {
-                    self.fail("Live2D 2 连切应仅触发 1 次 modelLoaded，实际: \(self.live2DLoadedCount)")
-                    return
-                }
-                self.webView.evaluateJavaScript("window.nekoBridge.getDebugState()") { val, err in
-                    guard err == nil, let st = val as? [String: Any], let cnt = st["stageChildCount"] as? Int else {
-                        self.fail("读取 Live2D debugState 失败")
-                        return
-                    }
-                    if cnt != 3 {
-                        self.fail("Live2D 发生叠模！stageChildCount=\(cnt)（预期 3：shadowSprite + 1模型 + fxLayer）")
-                        return
-                    }
-                    self.webView.evaluateJavaScript("window.nekoBridge.setPowerSuspended(true); window.nekoBridge.getDebugState().isStopped") { stopVal, _ in
-                        guard (stopVal as? Bool) == true else {
-                            self.fail("Live2D 休眠未停止 ticker（isStopped != true）")
-                            return
-                        }
-                        if !self.jsErrors.isEmpty {
-                            self.fail("JS 运行异常: \(self.jsErrors.joined(separator: "; "))")
-                            return
-                        }
-                        print("[smoke_render] PASS Live2D (2连切零叠模, 休眠 ticker.stop() 生效)")
-                        print("[smoke_render] PASS 全部渲染冒烟校验通过！")
-                        self.finish()
-                    }
-                }
-            }
-        } else if phase == "live2d" && type == "modelLoaded" {
-            live2DLoadedCount += 1
         }
     }
 }

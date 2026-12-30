@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 一次性创建本机固定自签名代码签名证书（GeminiNekoPet Dev），导入当前用户登录钥匙串。
-# 目的：解决 ad-hoc 签名每次重编译 cdhash 变化导致 macOS 辅助功能（BongoCat 敲键）与 Keychain（API Key）权限失效的问题。
+# 目的：解决 ad-hoc 签名每次重编译 cdhash 变化导致 macOS 本地代码签名身份与系统权限失效的问题。
 set -euo pipefail
 
 CERT_NAME="${NEKO_CODESIGN_IDENTITY:-GeminiNekoPet Dev}"

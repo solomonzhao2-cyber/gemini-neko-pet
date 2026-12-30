@@ -12,8 +12,15 @@ extension PetStateStore {
     /// 提醒之后它又自己接着干了（被拦下续跑 / 你已点了允许）：撤回提醒。
     /// WHY-NOT: 还有并行工具没结束时不撤，可能正是那一个在等你确认；内部子智能体的动静也不算。
     func withdrawAlertIfResumed(_ session: inout ConversationSessionState, by event: PetEvent) {
-        guard session.unreadAlerts > 0, !event.isInnerAgent, session.pendingTools.isEmpty else { return }
+        guard session.unreadAlerts > 0 else { return }
+        if session.alertIsApproval {
+            // 明确知道是哪几个在等你点，点完就撤，不用管别的工具
+            guard !session.pendingTools.values.contains(where: \.approvalRequested) else { return }
+        } else {
+            guard !event.isInnerAgent, session.pendingTools.isEmpty else { return }
+        }
         session.unreadAlerts = 0
+        session.alertIsApproval = false
         retractAlertBubble(of: session)
     }
 
@@ -96,8 +103,14 @@ extension PetStateStore {
         for (id, var session) in sessions {
             guard let stop = session.deferredStop else { continue }
             let waited = now.timeIntervalSince(stop.timestamp)
-            guard waited >= config.backgroundWaitAlertSeconds else { continue }
+            // 自己定了闹钟的，等到闹钟响过两分钟还没动静才算不对劲
+            let limit = max(stop.backgroundIDs.isEmpty ? 0 : config.backgroundWaitLimitSeconds,
+                            stop.wakeAt.map { $0.timeIntervalSince(stop.timestamp) + 120 } ?? 0)
+            guard waited >= limit else { continue }
             session.deferredStop = nil
+            session.reportedBackgroundIDs = stop.backgroundIDs
+            // 刚好等满半小时，别被当成没动静的旧对话清掉
+            session.lastUpdatedAt = now
             // 等待的这段不算进「这次跑了多久」
             session.workStartedAt = session.workStartedAt?.addingTimeInterval(waited)
             sessions[id] = session

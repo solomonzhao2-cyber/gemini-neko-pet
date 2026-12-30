@@ -17,8 +17,6 @@ const LONG = {
   soft: { k: 0.78, at: [[0, 0, 0], [0.07, -0.02, -0.12], [0.22, -0.03, -0.09], [0.30, -0.04, 0.05], [0.305, -0.05, 0.25], [0.30, -0.09, 0.41], [0.30, -0.24, 0.50], [0.36, -0.33, 0.55], [0.45, -0.27, 0.57]] },
   // 书桌椅：从椅子侧后方落到地上，绕过椅腿
   desk: { k: 0.80, at: [[0, 0, 0], [0.08, 0, -0.10], [0.22, -0.03, -0.12], [0.33, -0.12, -0.08], [0.37, -0.28, -0.02], [0.36, -0.43, 0.06], [0.30, -0.52, 0.17], [0.20, -0.53, 0.28], [0.10, -0.47, 0.33]] },
-  // 秋千、月亮：从座板后面垂下去再勾起来
-  air: { k: 0.85, at: [[0, 0, 0], [0.05, 0, -0.15], [0.12, -0.10, -0.27], [0.17, -0.28, -0.30], [0.17, -0.46, -0.26], [0.10, -0.60, -0.24], [-0.03, -0.68, -0.25], [-0.16, -0.66, -0.27], [-0.24, -0.56, -0.28]] },
   // 走、跑、跳、被拎起：还是站着的弯法，但整条往后让开裙摆和袖子
   move: { k: 1, at: [[0, 0, 0], [0.03, -0.06, -0.14], [0.14, -0.15, -0.24], [0.24, -0.28, -0.30], [0.25, -0.43, -0.36], [0.16, -0.55, -0.42], [0.02, -0.60, -0.47], [-0.13, -0.58, -0.50], [-0.25, -0.49, -0.50], [-0.31, -0.37, -0.47]] }
 };
@@ -100,7 +98,7 @@ function bind(vrm) {
     if (Number(m[2]) > 2) j.colliderGroups = j.colliderGroups.filter((g) => g.name !== 'NekoDeskTop');
     sleeves.push({ s: j.settings, x: m[1] === 'L' ? 1 : -1, dir: j.settings.gravityDir.clone(), power: j.settings.gravityPower });
   }
-  return { tail, long, routes, sleeves, hips, hipsInv: new THREE.Quaternion().setFromRotationMatrix(rest.get(hips)).invert(), seat: 0, lie: 0, desk: 0, move: 0, air: 0, float: 0, phase: 0 };
+  return { tail, long, routes, sleeves, hips, hipsInv: new THREE.Quaternion().setFromRotationMatrix(rest.get(hips)).invert(), seat: 0, lie: 0, desk: 0, move: 0, float: 0, phase: 0 };
 }
 
 function sample(table, k, out) {
@@ -110,7 +108,7 @@ function sample(table, k, out) {
 }
 
 /** 由 vrm_spring_life 在模型没有弹簧尾巴时调用；now 是平滑后的心情参数，flick 是尾尖抽甩 */
-export function updateKimono(vrm, dtSec, { now, flick, mood, seated, still, aerial, loco, rootNode, deskY }) {
+export function updateKimono(vrm, dtSec, { now, flick, mood, seated, still, loco, rootNode, deskY }) {
   if (!cache.has(vrm)) cache.set(vrm, bind(vrm));
   const st = cache.get(vrm);
   if (!st) return;
@@ -120,17 +118,16 @@ export function updateKimono(vrm, dtSec, { now, flick, mood, seated, still, aeri
   st.desk += ((deskY === null ? 0 : 1) - st.desk) * ease;
   st.phase += dtSec * now.speed;
   if (st.long) {
-    st.air += ((aerial ? 1 : 0) - st.air) * ease;
     // 甩得厉害的心情也要让开裙子
     st.move += ((still && now.amp < 0.8 ? 0 : 1) - st.move) * ease;
     st.float += ((AIR_LIFT[loco] || 0) - st.float) * ease;
     const sit = 1 - (1 - LONG.soft.k) * st.seat;
-    st.tail[0].node.scale.setScalar(sit + (LONG.air.k - sit) * st.air);
+    st.tail[0].node.scale.setScalar(sit);
   }
 
   rootNode.getWorldQuaternion(root);
   // 站着跟着胯走；坐下时胯会后仰，改跟整个人的朝向，否则尾巴扎进坐垫
-  st.hips.getWorldQuaternion(base).multiply(st.hipsInv).slerp(root, Math.max(st.seat, st.air));
+  st.hips.getWorldQuaternion(base).multiply(st.hipsInv).slerp(root, st.seat);
   st.hips.getWorldQuaternion(parent);
   const lie = st.long ? LONG_LIE : LIE;
   let prev = null;
@@ -139,13 +136,13 @@ export function updateKimono(vrm, dtSec, { now, flick, mood, seated, still, aeri
     dir.copy(j.dir);
     if (st.long) {
       const t = st.routes;
-      dir.lerp(t.move[i], st.move).lerp(alt2.copy(t.soft[i]).lerp(t.desk[i], st.desk), st.seat).lerp(t.air[i], st.air);
+      dir.lerp(t.move[i], st.move).lerp(alt2.copy(t.soft[i]).lerp(t.desk[i], st.desk), st.seat);
       dir.y += st.float * j.k;
     } else if (st.seat > 0.001) {
       dir.lerp(sample(SEAT_SOFT, j.k, alt2).lerp(sample(SEAT_DESK, j.k, alt3), st.desk).setX(-alt2.x), st.seat);
     }
     if (st.lie > 0.001) dir.lerp(sample(lie, j.k, alt2), st.lie);
-    const calm = 1 - 0.65 * Math.max(st.seat, st.lie, st.air * 0.6);
+    const calm = 1 - 0.65 * Math.max(st.seat, st.lie);
     const tip = j.k * j.k;
     // 波从尾根传到尾尖
     dir.x += (Math.sin(st.phase - j.k * 2.2) * now.amp * (0.20 + 0.55 * j.k) + flick * 0.45 * tip) * calm;

@@ -242,7 +242,6 @@ public struct QuickChatContextSnapshot: Sendable, Equatable {
     public let latestStatusMessage: String?
     public let latestBubbleTitle: String?
     public let latestBubbleBody: String?
-    public let focusTaskTitle: String?
 
     public init(
         mood: PetMood,
@@ -253,8 +252,7 @@ public struct QuickChatContextSnapshot: Sendable, Equatable {
         latestToolName: String? = nil,
         latestStatusMessage: String? = nil,
         latestBubbleTitle: String? = nil,
-        latestBubbleBody: String? = nil,
-        focusTaskTitle: String? = nil
+        latestBubbleBody: String? = nil
     ) {
         self.mood = mood
         self.activity = activity
@@ -265,7 +263,6 @@ public struct QuickChatContextSnapshot: Sendable, Equatable {
         self.latestStatusMessage = latestStatusMessage
         self.latestBubbleTitle = latestBubbleTitle
         self.latestBubbleBody = latestBubbleBody
-        self.focusTaskTitle = focusTaskTitle
     }
 
     /// 拼装简短的本机状态附注（控制字段长度，避免淹没对话）
@@ -289,9 +286,6 @@ public struct QuickChatContextSnapshot: Sendable, Equatable {
         }
         if let status = Self.clipped(latestStatusMessage, limit: 80) {
             parts.append("进展：\(status)")
-        }
-        if let focusTask = Self.clipped(focusTaskTitle, limit: 48) {
-            parts.append("当前专注待办：\(focusTask)")
         }
         if let title = Self.clipped(latestBubbleTitle, limit: 36) {
             if let body = Self.clipped(latestBubbleBody, limit: 100) {
@@ -319,23 +313,19 @@ public struct QuickChatContextSnapshot: Sendable, Equatable {
 /// 构建猫娘轻聊 System Prompt
 public enum QuickChatPromptBuilder {
     public static func buildSystemPrompt(
-        petTitle: String,
         persona: PersonaVoice = .neko,
         localContext: QuickChatContextSnapshot?,
         memory: QuickChatMemory? = nil,
         now: Date = Date()
     ) -> String {
-        let safeTitle = petTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "星光小猫"
-            : petTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let role: String
         switch persona {
         case .neko:
-            role = "「双子猫娘」（当前称呼：\(safeTitle)），性格温柔灵动略带傲娇"
+            role = "「双子猫娘」，性格温柔灵动略带傲娇"
         case .lady:
-            role = "「Claude 娘」，一位橘色长发的大小姐，沉稳温柔、略带矜持；你不是猫娘，不说「喵」，也没有猫耳和尾巴"
+            role = "「Claude」，一位橘色长发的大小姐，沉稳温柔、略带矜持；你不是猫娘，不说「喵」，也没有猫耳和尾巴"
         case .dragon:
-            role = "「GPT 娘」，一位银白长发、有龙角和龙尾的龙娘，安静温和、说话慢半拍、偶尔犯困；你不是猫娘，不说「喵」，也没有猫耳"
+            role = "「GPT」，一位银白长发、有龙角和龙尾的龙娘，安静温和、说话慢半拍、偶尔犯困；你不是猫娘，不说「喵」，也没有猫耳"
         }
         var prompt = "你是用户的桌面伴侣\(role)，请用简洁可爱的中文回应用户；日常闲聊控制在 1～4 句话内，如用户追问技术细节再清晰展开。"
         prompt += "\n" + QuickChatEmotion.promptInstruction

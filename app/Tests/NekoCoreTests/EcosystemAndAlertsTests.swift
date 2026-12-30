@@ -413,13 +413,13 @@ struct EcosystemAndAlertsTests {
         #expect(store.takeDueDeferredStops(now: t0.addingTimeInterval(500)).isEmpty)
 
         #expect(try send(waiting, 600).bubble == nil)
-        #expect(store.takeDueDeferredStops(now: t0.addingTimeInterval(700)).isEmpty)
-        let due = store.takeDueDeferredStops(now: t0.addingTimeInterval(781))
+        #expect(store.takeDueDeferredStops(now: t0.addingTimeInterval(2300)).isEmpty)
+        let due = store.takeDueDeferredStops(now: t0.addingTimeInterval(2401))
         #expect(due.count == 1)
         let alert = store.handle(try #require(due.first))
-        #expect(alert.bubble?.title == "完成了")
+        #expect(alert.bubble?.title == "后台还在跑")
         #expect(alert.snapshot.unreadCount == 1)
-        #expect(store.takeDueDeferredStops(now: t0.addingTimeInterval(2000)).isEmpty)
+        #expect(store.takeDueDeferredStops(now: t0.addingTimeInterval(4000)).isEmpty)
     }
 
     @Test("Trae 项目名提取：从 workspace_roots 取首项非空路径，全空时回退 cwd")

@@ -355,6 +355,37 @@ export function createVRMRenderer(stageCanvas, postNative) {
       }
     });
     await Promise.all(workers);
+
+    // 贴图立刻上传至 GPU 后主动释放 CPU/IOSurface 侧 ImageBitmap（省下 16~50MB WebContent 图形内存）；
+    // 身体/服装大贴图保留 128×128 极小缩略画布（64KB）供卧室睡衣肤色采样，webglcontextrestored 时原生层会重载 VRM。
+    const mapTextures = new Set();
+    vrm.scene.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      for (const m of (Array.isArray(obj.material) ? obj.material : [obj.material])) {
+        if (m && m.map && m.map.isTexture) mapTextures.add(m.map);
+      }
+    });
+    for (const { t } of jobs) {
+      if (!t || !t.image) continue;
+      if (mapTextures.has(t) && longSide(t) >= 512) {
+        try {
+          const thumb = document.createElement('canvas');
+          thumb.width = 128;
+          thumb.height = 128;
+          const g = thumb.getContext('2d');
+          if (g) {
+            g.drawImage(t.image, 0, 0, 128, 128);
+            t.userData = t.userData || {};
+            t.userData.pajamaThumb = thumb;
+          }
+        } catch (_) {}
+      }
+      renderer.initTexture(t);
+      if (typeof t.image.close === 'function') {
+        try { t.image.close(); } catch (_) {}
+        t.source.data = null;
+      }
+    }
   }
 
   function updateCameraFraming() {
@@ -527,16 +558,13 @@ export function createVRMRenderer(stageCanvas, postNative) {
     }
   }
 
-  function adjustFramingForChibiHead(chibiEnabled) {
-    // 运行时切换 1.55x 大头模式时解析修正取景高度，既防头顶呆毛裁切，又绝不在动画中途篡改 scene.position
-    cachedFramingHeight = chibiEnabled ? restModelHeight * 1.12 : restModelHeight;
-    baseHeadHeightY = cachedFramingHeight * 0.84;
-    updateCameraFraming();
-  }
-
   function setDisplayMode(mode) {
     displayMode = (mode === 'cozy_room') ? 'cozy_room' : 'desktop_float';
     syncShadowSystem();
+    // 小房间内由 roomKeyLight 唯一担当主光，隐藏影棚 keyLight 使 NUM_DIR_LIGHTS 恒定为 3，减少片元开销并防双主光叠加
+    if (lights && lights.keyLight) {
+      lights.keyLight.visible = (displayMode !== 'cozy_room');
+    }
     if (displayMode !== 'cozy_room') {
       roomCameraOverride = null;
       avatarNavRoot.position.set(0, 0, 0);
@@ -559,6 +587,22 @@ export function createVRMRenderer(stageCanvas, postNative) {
       furnitureFramingBlend = next;
       updateCameraFraming();
     }
+  }
+
+  function colorPeakWeight(col) {
+    if (!col) return 1.0;
+    const lum = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
+    const mx = Math.max(col.r, col.g, col.b);
+    return 0.5 * lum + 0.5 * mx;
+  }
+
+  function getStudioEffectiveIrradiance() {
+    if (!lights) return 1.5;
+    const k = lights.keyLight && lights.keyLight.visible ? lights.keyLight.intensity * colorPeakWeight(lights.keyLight.color) : 0;
+    const h = lights.hemiLight ? lights.hemiLight.intensity * colorPeakWeight(lights.hemiLight.color) : 0;
+    const f = lights.fillLight ? lights.fillLight.intensity * colorPeakWeight(lights.fillLight.color) : 0;
+    const r = lights.rimLight ? lights.rimLight.intensity * colorPeakWeight(lights.rimLight.color) * 0.45 : 0;
+    return k + h + f + r;
   }
 
   return {
@@ -585,12 +629,12 @@ export function createVRMRenderer(stageCanvas, postNative) {
     getRestHipsY: () => restHipsY,
     optimizeVrmTextures,
     fitCameraToAvatar,
-    adjustFramingForChibiHead,
     updateCameraFraming,
     setFurnitureFramingBlend,
     setStudioParams,
     getCameraYawDeg: () => studioState.cameraYawDeg,
     getStudioState: () => ({ ...studioState }),
+    getStudioEffectiveIrradiance,
     sendAlphaMask,
     purgeAvatarModels,
     countTriangles,

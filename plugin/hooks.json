@@ -1,12 +1,5 @@
 {
   "gemini-neko-pet": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": "./hooks/session_start.sh",
-        "timeout": 2
-      }
-    ],
     "PreInvocation": [
       {
         "type": "command",

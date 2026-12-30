@@ -56,8 +56,6 @@ final class PetInteractiveOverlayView: NSView {
     var isOrbitInteractionAvailable: Bool = false
     /// 是否处于治愈小房间模式（手势分工：左键拖拽固定移窗，右键拖拽或 ⌃+左键微调视角）
     var isCozyRoomMode: Bool = false
-    /// 3D 影棚观察模式：开启时免按 ⌃ Control 直接左键拖拽旋转与滚轮推拉
-    var isStudioObserveMode: Bool = false
     /// 3D 镜头旋转生命周期回调（水平/垂直像素增量）
     var onOrbitDragBegan: (() -> Void)?
     var onOrbitDragMoved: ((Double, Double) -> Void)?
@@ -143,9 +141,9 @@ final class PetInteractiveOverlayView: NSView {
         didDrag = false
         dragVelocityTracker.reset()
         _ = dragVelocityTracker.record(point: screenPoint, at: CACurrentMediaTime())
-        // 严格避让 ⌥ Option（已用于锁定穿透态临时破穿移动窗口）；仅在 3D 模式下由观察模式或 ⌃ Control 触发旋转
+        // 严格避让 ⌥ Option（已用于锁定穿透态临时破穿移动窗口）；仅在 3D 模式下由 ⌃ Control 触发旋转
         let controlOrbit = event.modifierFlags.contains(.control) && !event.modifierFlags.contains(.option)
-        if isOrbitInteractionAvailable && (isStudioObserveMode || controlOrbit) {
+        if isOrbitInteractionAvailable && controlOrbit {
             isOrbitingSession = true
             onOrbitDragBegan?()
         } else {
@@ -216,9 +214,9 @@ final class PetInteractiveOverlayView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // 小房间模式下支持直接滚轮推拉景别（全景客厅 ↔ 特写看脸）；透明桌宠仍需观察模式或 ⌃ 防止误缩放
+        // 小房间模式下支持直接滚轮推拉景别（全景客厅 ↔ 特写看脸）；透明桌宠需按 ⌃ 防止误缩放
         guard isOrbitInteractionAvailable,
-              (isCozyRoomMode || isStudioObserveMode || event.modifierFlags.contains(.control)) else {
+              (isCozyRoomMode || event.modifierFlags.contains(.control)) else {
             super.scrollWheel(with: event)
             return
         }

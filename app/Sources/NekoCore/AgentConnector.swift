@@ -7,6 +7,8 @@ public struct AgentConnector: Sendable {
         case toolMissing
         case disconnected
         case connected
+        /// 接着的是旧版：少了弹权限时的即时信号
+        case outdated
         /// 写过接入，但指向的脚本已经不在了（App 换过位置、数据目录被删过）
         case broken
     }
@@ -29,9 +31,12 @@ public struct AgentConnector: Sendable {
 
     public func status(of agent: AgentKind) -> Status {
         guard agent != .antigravity else { return pluginStatus() }
-        let statuses = installedTargets(of: agent).map { hookStatus(file: home.appendingPathComponent($0.path)) }
+        let statuses = installedTargets(of: agent).map { target in
+            hookStatus(file: home.appendingPathComponent(target.path), requires: target.tool == "claude" ? "PermissionRequest" : nil)
+        }
         guard !statuses.isEmpty else { return .toolMissing }
         if statuses.contains(.broken) { return .broken }
+        if statuses.contains(.outdated) { return .outdated }
         return statuses.contains(.disconnected) ? .disconnected : .connected
     }
 
@@ -61,7 +66,7 @@ public struct AgentConnector: Sendable {
         }
     }
 
-    private func hookStatus(file: URL) -> Status {
+    private func hookStatus(file: URL, requires event: String?) -> Status {
         guard let data = try? Data(contentsOf: file),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let hooks = root["hooks"] as? [String: Any] else { return .disconnected }
@@ -72,7 +77,10 @@ public struct AgentConnector: Sendable {
             .filter(Self.isOurCommand)
         guard !ours.isEmpty else { return .disconnected }
         let allRunnable = ours.allSatisfy { FileManager.default.isExecutableFile(atPath: Self.scriptPath(in: $0)) }
-        return allRunnable ? .connected : .broken
+        guard allRunnable else { return .broken }
+        // 命令末尾就是事件名
+        if let event, !ours.contains(where: { $0.hasSuffix(" \(event)") }) { return .outdated }
+        return .connected
     }
 
     /// 与 install_claude_hook.sh 里的 is_our_hook_command 保持一致

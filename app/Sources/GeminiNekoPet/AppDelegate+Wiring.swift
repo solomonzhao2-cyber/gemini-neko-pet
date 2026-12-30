@@ -8,7 +8,6 @@ extension AppDelegate {
             config: config,
             viewModel: viewModel,
             assetLoader: assetLoader,
-            live2DCatalog: live2DCatalog,
             vrmCatalog: vrmCatalog,
             voiceMouthProvider: { [weak self] in
                 self?.voiceEngine.currentMouthOpenLevel() ?? 0.0
@@ -57,10 +56,6 @@ extension AppDelegate {
             if hidden {
                 self.quickActionController?.hide()
             }
-            self.refreshUI(with: self.stateStore.snapshot())
-        }
-        windowController.onAerialSeatChanged = { [weak self] _ in
-            guard let self else { return }
             self.refreshUI(with: self.stateStore.snapshot())
         }
         windowController.onOrbitPreviewStudio = { [weak self] studio in
@@ -130,7 +125,6 @@ extension AppDelegate {
         }
         windowController.onRoomBedroomDoorClicked = { [weak self] in
             guard let self else { return }
-            guard self.ensureBedroomUnlockedOrExplain() else { return }
             if let switched = self.windowController?.toggleRoomScene() {
                 let title = switched == .bedroom ? "欢迎来我的卧室 ✨" : "回到温馨客厅啦 🛋️"
                 let body = switched == .bedroom
@@ -164,8 +158,6 @@ extension AppDelegate {
                     let snap = self.stateStore.clearAlertHistory()
                     self.refreshUI(with: snap)
                 },
-                onPrimaryPomodoroAction: { [weak self] in self?.handlePrimaryPomodoroAction() },
-                onStopPomodoro: { [weak self] in self?.handleStopPomodoro() },
                 onToggleToy: { [weak self] mode in
                     if mode != .none {
                         self?.windowController?.wakeFromUser()
@@ -173,13 +165,12 @@ extension AppDelegate {
                     self?.handleToggleToy(mode)
                 },
                 onToggleAerialSeat: { [weak self] kind in
-                    self?.handleToggleAerialSeat(kind)
+                    self?.handleToggleSeat(kind)
                 },
                 onToggleWindowSitting: { [weak self] in
                     self?.windowController?.wakeFromUser()
                     self?.handleToggleWindowSittingAction()
                 },
-                onOpenTodo: { [weak self] in self?.handleOpenTodo() },
                 onOpenQuickChat: { [weak self] in self?.handleOpenQuickChat() },
                 onToggleHidePet: { [weak self] in self?.handleToggleUserVisibility() },
                 onToggleMute: { [weak self] in self?.handleToggleQuickMute() },
@@ -204,18 +195,6 @@ extension AppDelegate {
                 self?.modeBeforeRoom = nil
                 self?.mutateConfig(reloadRenderer: true) { $0.renderMode = mode }
             },
-            onSelectGrowthSelection: { [weak self] selection in
-                self?.mutateConfig {
-                    $0.growthSelection = selection
-                }
-            },
-            onTriggerEvolutionFX: { [weak self] in self?.windowController?.triggerEvolutionSparkle() },
-            onResetGrowthXP: { [weak self] in
-                self?.mutateConfig {
-                    $0.growthXP = 0
-                    $0.growthSelection = .auto
-                }
-            },
             onSelectVRMModel: { [weak self] relativePath in
                 self?.modeBeforeRoom = nil
                 self?.mutateConfig(reloadRenderer: true) {
@@ -225,23 +204,8 @@ extension AppDelegate {
                     $0.selectedVRMModel = relativePath
                 }
             },
-            onPlayVRMAAnimation: { [weak self] filename in
-                guard let self else { return }
-                guard !self.config.animatesChibi else { self.explainChibiOnDesktop(); return }
-                if self.config.renderMode != .vrm {
-                    self.mutateConfig(reloadRenderer: true) { $0.renderMode = .vrm }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-                        self?.windowController?.playVRMAAnimation(filename: filename)
-                    }
-                } else {
-                    self.windowController?.playVRMAAnimation(filename: filename)
-                }
-            },
             onSelectVRMQualityMode: { [weak self] mode in
                 self?.mutateConfig { $0.vrmQualityMode = mode }
-            },
-            onToggleVRMChibiHead: { [weak self] in
-                self?.mutateConfig { $0.vrmChibiHeadScaleEnabled.toggle() }
             },
             onOpenVRMFolder: { [weak self] in
                 guard let self else { return }
@@ -259,13 +223,7 @@ extension AppDelegate {
             onToggleRoomReadingDodge: { [weak self] in
                 self?.mutateConfig { $0.roomReadingDodgeEnabled.toggle() }
             },
-            onPreviewVRMStudio: { [weak self] studio in self?.handlePreviewVRMStudio(studio) },
             onCommitVRMStudio: { [weak self] studio in self?.handleCommitVRMStudio(studio) },
-            onToggleStudioObserveMode: { [weak self] enabled in self?.handleToggleStudioObserveMode(enabled) },
-            onFeedSnack: { [weak self] snack in self?.handleFeedSnack(snack) },
-            onSelectCareTitle: { [weak self] title in self?.handleSelectCareTitle(title) },
-            onPerformIntimacyAction: { [weak self] action in self?.handlePerformIntimacyAction(action) },
-            onToggleToy: { [weak self] mode in self?.handleToggleToy(mode) },
             onSitOnFrontWindow: { [weak self] in self?.handleSitOnFrontWindow() },
             onDetachFromWindow: { [weak self] in self?.windowController?.detachFromWindow() },
             onToggleWander: { [weak self] in self?.mutateConfig { $0.wanderEnabled.toggle() } },
@@ -295,24 +253,12 @@ extension AppDelegate {
             onPreviewWaiting: { [weak self] in self?.previewWaiting() },
             onPreviewSleepy: { [weak self] in self?.previewSleepy() },
             onTestSedentary: { [weak self] in self?.previewSedentary() },
-            onStartPomodoro: { [weak self] mins in self?.handleStartPomodoro(minutes: mins) },
-            onTogglePausePomodoro: { [weak self] in self?.handleTogglePausePomodoro() },
-            onStopPomodoro: { [weak self] in self?.handleStopPomodoro() },
-            onUpdatePomodoroConfig: { [weak self] focusMin, breakMin in
-                self?.mutateConfig {
-                    $0.pomodoroFocusMinutes = focusMin
-                    $0.pomodoroBreakMinutes = breakMin
-                }
-            },
             onToggleApprovalReminder: { [weak self] in self?.mutateConfig { $0.approvalReminderEnabled.toggle() } },
             onToggleReplyDigest: { [weak self] in self?.mutateConfig { $0.replyDigestEnabled.toggle() } },
             onToggleSedentary: { [weak self] in
                 self?.mutateConfig { $0.sedentaryReminderEnabled.toggle() }
                 self?.stateStore.resetSedentaryTimer()
             },
-            onTogglePersona: { [weak self] in self?.mutateConfig { $0.personaInjectionEnabled.toggle() } },
-            onToggleBongoCatTyping: { [weak self] in self?.handleToggleBongoCatTyping() },
-            onOpenAccessibilitySettings: { TypingPulseMonitor.openAccessibilitySettings() },
             onSaveQuickChatSettings: { [weak self] baseURL, modelName, apiKey in
                 guard let self else { return "" }
                 let medium = SecretStore.saveAPIKey(
@@ -335,7 +281,6 @@ extension AppDelegate {
             },
             onOpenQuickChat: { [weak self] in self?.handleOpenQuickChat() },
             onAcknowledge: { [weak self] in self?.acknowledgeAlerts() },
-            onCopySocketPath: { [weak self] in self?.copySocketPathToPasteboard() },
             onOpenAppSupportFolder: { [weak self] in
                 guard let self else { return }
                 let dir = self.configStore.fileURL.deletingLastPathComponent()
@@ -346,7 +291,7 @@ extension AppDelegate {
             snapshot: initialSnapshot,
             config: config,
             chatMemory: chatMemory,
-            avatarImage: assetLoader.image(for: initialSnapshot.growth.effectiveStage, mood: .idle),
+            avatarImage: assetLoader.portraitImage(for: config.personaVoice),
             callbacks: settingsCallbacks
         )
     }
@@ -359,20 +304,15 @@ extension AppDelegate {
                 onOpenConversation: { [weak self] item in self?.openConversation(item) },
                 onAcknowledgeAll: { [weak self] in self?.acknowledgeAlerts() },
                 onOpenAlert: { [weak self] item in self?.openRecentAlert(item) },
-                onFeedDefaultSnack: { [weak self] in self?.handleFeedSnack(.driedFish) },
                 onToggleLaserToy: { [weak self] in self?.handleToggleToy(.laserPointer) },
                 onToggleYarnToy: { [weak self] in self?.handleToggleToy(.yarnBall) },
-                onToggleAerialSeat: { [weak self] kind in self?.handleToggleAerialSeat(kind) },
+                onToggleAerialSeat: { [weak self] kind in self?.handleToggleSeat(kind) },
                 onToggleSofaSit: { [weak self] in self?.handleToggleSofaSitAction() },
                 onToggleSofaNap: { [weak self] in self?.handleToggleSofaNapAction() },
-                onTriggerStretch: { [weak self] in self?.handleTriggerStretchAction() },
-                onTogglePomodoro: { [weak self] in self?.handlePrimaryPomodoroAction() },
                 onOpenQuickChat: { [weak self] in self?.handleOpenQuickChat() },
-                onOpenTodo: { [weak self] in self?.handleOpenTodo() },
                 onToggleCloseUp: { [weak self] in self?.windowController?.toggleCloseUp() },
                 onGoToPlace: { [weak self] scene in self?.goToPlace(scene) },
-                onCycleRenderMode: { [weak self] in self?.handleCycleRenderMode() },
-                onToggleLiteMode: { [weak self] in self?.handleToggleLiteMode() },
+                onSelectMode: { [weak self] mode in self?.handleSelectMode(mode) },
                 onOpenSettings: { [weak self] in self?.openSettingsWindow() }
             )
         )

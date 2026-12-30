@@ -46,8 +46,8 @@ public enum AgentKind: String, Sendable, Equatable, CaseIterable {
     /// 会明说哪一步要审批；没明说的只是在跑，不用按时长去猜
     var announcesApproval: Bool {
         switch self {
-        case .claudeCode, .antigravity: return false
-        case .codex, .workBuddy, .trae, .codeBuddy, .qoder: return true
+        case .antigravity: return false
+        case .claudeCode, .codex, .workBuddy, .trae, .codeBuddy, .qoder: return true
         }
     }
 

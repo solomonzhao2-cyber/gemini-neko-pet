@@ -5,34 +5,52 @@ import Testing
 
 @Suite("切片 1 运动状态机与三段式起跳/坐姿闭环测试")
 struct PetLocomotionTests {
-    @Test("PetLocomotionFeelConfig 缺字段解码向后兼容且异常值自动夹紧")
+    @Test("PetLocomotionFeelConfig 构造夹紧且 JSON 读档仅保留开关、其余隐藏数值回落默认")
     func feelConfigBackwardCompatibleDecodeAndClamp() throws {
-        // 老版本或精简 JSON（只带部分超界字段）
+        // 1) 直接构造仍按安全边界夹紧
+        let direct = PetLocomotionFeelConfig(
+            walkSpeed: 999.0,
+            jumpAnticipationSeconds: 0.01,
+            maxPounceHeight: 999.0,
+            autonomyEnabled: false
+        )
+        #expect(direct.walkSpeed == 160.0)
+        #expect(direct.jumpAnticipationSeconds == 0.10)
+        #expect(direct.maxPounceHeight == 280.0)
+        #expect(direct.autonomyEnabled == false)
+
+        // 2) 老 JSON 读档仅保留 autonomyEnabled 与 pocketFurnitureEnabled，其余已下线手感滑块数值回落默认
         let raw = """
         {
-          "walkSpeed": 999.0,
-          "jumpAnticipationSeconds": 0.01,
-          "maxPounceHeight": 999.0,
-          "autonomyEnabled": false
+          "walkSpeed": 155.0,
+          "jogSpeed": 310.0,
+          "jumpAnticipationSeconds": 0.24,
+          "maxPounceHeight": 270.0,
+          "autonomyFrequencyScale": 1.6,
+          "autonomyEnabled": false,
+          "pocketFurnitureEnabled": false
         }
         """
         let decoded = try JSONDecoder().decode(PetLocomotionFeelConfig.self, from: Data(raw.utf8))
-        #expect(decoded.walkSpeed == 160.0)
-        #expect(decoded.jogSpeed == 220.0)
-        #expect(decoded.jumpAnticipationSeconds == 0.10)
-        #expect(decoded.maxPounceHeight == 280.0)
         #expect(decoded.autonomyEnabled == false)
+        #expect(decoded.pocketFurnitureEnabled == false)
+        #expect(decoded.walkSpeed == PetLocomotionFeelConfig.default.walkSpeed)
+        #expect(decoded.jogSpeed == PetLocomotionFeelConfig.default.jogSpeed)
+        #expect(decoded.jumpAnticipationSeconds == PetLocomotionFeelConfig.default.jumpAnticipationSeconds)
+        #expect(decoded.maxPounceHeight == PetLocomotionFeelConfig.default.maxPounceHeight)
+        #expect(decoded.autonomyFrequencyScale == PetLocomotionFeelConfig.default.autonomyFrequencyScale)
         #expect(decoded.throwMaxSpeed == 900.0)
 
-        // 嵌入 AppConfig 老 JSON 无 locomotionFeel 字段时无损回退默认
+        // 嵌入 AppConfig 老 JSON 无 locomotionFeel 且含废弃 growthXP 字段时无损回退默认并保留有效字段
         let legacyAppConfig = """
         {
           "configVersion": 2,
-          "growthXP": 1234
+          "growthXP": 1234,
+          "petScale": 1.22
         }
         """
         let appDecoded = try JSONDecoder().decode(AppConfig.self, from: Data(legacyAppConfig.utf8))
-        #expect(appDecoded.growthXP == 1234)
+        #expect(abs(appDecoded.petScale - 1.22) < 0.001)
         #expect(appDecoded.locomotionFeel == .default)
     }
 

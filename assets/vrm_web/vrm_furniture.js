@@ -306,207 +306,8 @@ export function buildProceduralStarSofa() {
  * - 管理内置程序化星月懒人沙发（及预留的外置 .glb 热替换槽位）；
  * - 驱动弹出/收起弹性动画、星尘爆发粒子与打盹时头顶柔和 3D `zZ` 飘字。
  */
-function buildStarDecorationMesh(outerR, innerR, depth, colorHex, emissiveHex) {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, outerR);
-  shape.quadraticCurveTo(innerR * 0.6, innerR * 0.6, outerR, 0);
-  shape.quadraticCurveTo(innerR * 0.6, -innerR * 0.6, 0, -outerR);
-  shape.quadraticCurveTo(-innerR * 0.6, -innerR * 0.6, -outerR, 0);
-  shape.quadraticCurveTo(-innerR * 0.6, innerR * 0.6, 0, outerR);
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness: depth * 0.35,
-    bevelSize: depth * 0.28,
-    bevelSegments: 2
-  });
-  geo.center();
-  const mat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    emissive: emissiveHex,
-    emissiveIntensity: 0.45,
-    roughness: 0.24,
-    metalness: 0.42
-  });
-  return new THREE.Mesh(geo, mat);
-}
-
-/// 程序化构建 3D「悬浮发光弦月」空中坐具（精确解析两圆交点生成零自交新月，凹弧承托面标定在 y≈0.50m 精准托住臀部）
-function buildCrescentMoonSeat() {
-  const group = new THREE.Group();
-  group.name = 'AerialCrescentMoonSeat';
-
-  // 外圆 (0.0, 0.90) R=0.56；内圆 (0.10, 1.00) r=0.48
-  // 圆心距 d = sqrt(0.01+0.01) ≈ 0.1414，严格满足 |R-r|=0.08 < d < R+r=1.04，两圆精确相交无自交；
-  // 内圆最低点 y = 1.00 - 0.48 = 0.52m（向下偏移 -0.025m 后凹弧面约 0.50m，精准托住坐姿猫娘臀部）
-  const cx1 = 0.0, cy1 = 0.90, r1 = 0.56;
-  const cx2 = 0.10, cy2 = 1.00, r2 = 0.48;
-  const dx = cx2 - cx1;
-  const dy = cy2 - cy1;
-  const d = Math.hypot(dx, dy);
-  const aDist = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
-  const h = Math.sqrt(Math.max(0.0001, r1 * r1 - aDist * aDist));
-  const mx = cx1 + (aDist / d) * dx;
-  const my = cy1 + (aDist / d) * dy;
-  // 两个精确交点 P1（右上月尖）与 P2（左上月尖）
-  const p1x = mx + (h / d) * dy;
-  const p1y = my - (h / d) * dx;
-  const p2x = mx - (h / d) * dy;
-  const p2y = my + (h / d) * dx;
-
-  const outStart = Math.atan2(p1y - cy1, p1x - cx1);
-  const outEnd = Math.atan2(p2y - cy1, p2x - cx1);
-  const inStart = Math.atan2(p2y - cy2, p2x - cx2);
-  const inEnd = Math.atan2(p1y - cy2, p1x - cx2);
-
-  const shape = new THREE.Shape();
-  shape.moveTo(p1x, p1y);
-  // 沿顺时针走外圆底弧从 P1 到 P2，再沿逆时针走内圆凹弧从 P2 返回 P1
-  shape.absarc(cx1, cy1, r1, outStart, outEnd, true);
-  shape.absarc(cx2, cy2, r2, inStart, inEnd, false);
-  shape.closePath();
-
-  const moonGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.22,
-    bevelEnabled: true,
-    bevelThickness: 0.024,
-    bevelSize: 0.018,
-    bevelSegments: 3
-  });
-  moonGeo.translate(0, -0.025, -0.11);
-
-  const moonMat = new THREE.MeshStandardMaterial({
-    color: 0xffe9a8,
-    emissive: 0x8f6b24,
-    emissiveIntensity: 0.34,
-    roughness: 0.32,
-    metalness: 0.18
-  });
-  const moonMesh = new THREE.Mesh(moonGeo, moonMat);
-  moonMesh.position.set(0.0, 0.0, -0.04);
-  group.add(moonMesh);
-
-  // 凹弧内侧一枚软萌薰衣草云朵小坐垫，顶面约 y=0.54m 露出承托臀部不埋入月体
-  const cushionGeo = new THREE.SphereGeometry(0.16, 18, 12);
-  cushionGeo.scale(1.22, 0.32, 0.88);
-  const cushionMat = new THREE.MeshStandardMaterial({
-    color: 0xe6d9ff,
-    emissive: 0x4b387a,
-    emissiveIntensity: 0.18,
-    roughness: 0.85,
-    metalness: 0.02
-  });
-  const cushion = new THREE.Mesh(cushionGeo, cushionMat);
-  cushion.position.set(0.03, 0.515, 0.02);
-  group.add(cushion);
-
-  // 月尖垂挂小星芒吊坠（贴合精确交点月尖位置）
-  const starPendant = buildStarDecorationMesh(0.064, 0.022, 0.014, 0xfff4c6, 0xd8a840);
-  starPendant.position.set(p2x - 0.02, p2y - 0.09, 0.05);
-  group.add(starPendant);
-
-  const miniStar = buildStarDecorationMesh(0.040, 0.014, 0.010, 0xd8c8ff, 0x8a72e8);
-  miniStar.position.set(p1x + 0.03, p1y - 0.06, 0.06);
-  group.add(miniStar);
-
-  return { group, starPendant, miniStar };
-}
-
-/// 程序化构建 3D「星芒锚点短秋千」空中坐具（顶部加宽星金横杆 ±0.18m 挂绳彻底避开肩膀与猫耳，顶端发光四角星闭环锚点不裁边）
-function buildStarSwingSeat() {
-  const group = new THREE.Group();
-  group.name = 'AerialStarSwingSeat';
-
-  // 以顶端星芒锚点为旋转枢轴（y = 1.62m），与 vrm_pose.js 刚体摆动公式严格共用同一枢轴高度
-  const pivotY = 1.62;
-  const pivot = new THREE.Group();
-  pivot.position.set(0, pivotY, -0.04);
-  group.add(pivot);
-
-  const seatYLocal = 0.52 - pivotY; // 世界高度 y = 0.52m 承托坐姿臀部
-
-  // 1. 圆角暖奶木秋千坐板 + 淡薰衣草软坐垫
-  const boardGeo = new THREE.BoxGeometry(0.66, 0.046, 0.24);
-  const boardMat = new THREE.MeshStandardMaterial({
-    color: 0xf4dec0,
-    emissive: 0x5c3e24,
-    emissiveIntensity: 0.14,
-    roughness: 0.52,
-    metalness: 0.08
-  });
-  const board = new THREE.Mesh(boardGeo, boardMat);
-  board.position.set(0, seatYLocal, 0.04);
-  pivot.add(board);
-
-  const seatPadGeo = new THREE.BoxGeometry(0.50, 0.036, 0.21);
-  const seatPadMat = new THREE.MeshStandardMaterial({
-    color: 0xe3d4ff,
-    emissive: 0x4b387a,
-    emissiveIntensity: 0.16,
-    roughness: 0.86,
-    metalness: 0.02
-  });
-  const seatPad = new THREE.Mesh(seatPadGeo, seatPadMat);
-  seatPad.position.set(0, seatYLocal + 0.030, 0.04);
-  pivot.add(seatPad);
-
-  // 2. 顶部纤细香槟金星芒横杆（±0.18m）+ 两侧宽距吊绳（上端 ±0.18m -> 下端 ±0.28m，彻底避开肩膀/侧发/猫耳）
-  const ropeMat = new THREE.MeshStandardMaterial({
-    color: 0xf7e19c,
-    emissive: 0x8a6820,
-    emissiveIntensity: 0.30,
-    roughness: 0.28,
-    metalness: 0.55
-  });
-  const topBarGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.38, 10);
-  const topBar = new THREE.Mesh(topBarGeo, ropeMat);
-  topBar.rotation.z = Math.PI * 0.5;
-  topBar.position.set(0, 0.0, 0.04);
-  pivot.add(topBar);
-
-  const topX = 0.18;
-  const botX = 0.28;
-  const ropeHeight = Math.abs(seatYLocal);
-  const ropeDx = botX - topX;
-  const ropeLen = Math.hypot(ropeDx, ropeHeight);
-  const ropeTilt = Math.atan2(ropeDx, ropeHeight);
-  for (const side of [-1, 1]) {
-    const ropeGeo = new THREE.CylinderGeometry(0.0085, 0.0085, ropeLen, 8);
-    const rope = new THREE.Mesh(ropeGeo, ropeMat);
-    rope.position.set(side * (topX + botX) * 0.5, seatYLocal * 0.5, 0.04);
-    rope.rotation.z = side * ropeTilt;
-    pivot.add(rope);
-
-    // 绳结处点缀淡紫小星饰
-    const knotStar = buildStarDecorationMesh(0.036, 0.013, 0.010, 0xffd2ee, 0xc26ca8);
-    knotStar.position.set(side * botX, seatYLocal + 0.06, 0.05);
-    pivot.add(knotStar);
-  }
-
-  // 3. 顶端中央悬浮发光四角星锚点 + 纤细星环（完整收口不穿帮）
-  const topStar = buildStarDecorationMesh(0.092, 0.030, 0.020, 0xfff2ba, 0xd8a638);
-  topStar.position.set(0, 0.02, 0.04);
-  pivot.add(topStar);
-
-  const haloGeo = new THREE.TorusGeometry(0.112, 0.008, 10, 32);
-  const haloMat = new THREE.MeshStandardMaterial({
-    color: 0xd8c6ff,
-    emissive: 0x8d72f0,
-    emissiveIntensity: 0.50,
-    roughness: 0.20,
-    metalness: 0.45
-  });
-  const halo = new THREE.Mesh(haloGeo, haloMat);
-  halo.position.set(0, 0.02, 0.04);
-  halo.rotation.x = Math.PI * 0.38;
-  pivot.add(halo);
-
-  return { group, pivot, topStar, halo };
-}
-
 export function createFurnitureController(scene) {
-  const glbLoader = new GLTFLoader();
-  glbLoader.crossOrigin = 'anonymous';
+  let glbLoader = null;
 
   const root = new THREE.Group();
   root.name = 'PocketFurnitureRoot';
@@ -517,32 +318,29 @@ export function createFurnitureController(scene) {
   sofaHolder.name = 'PocketSofaHolder';
   root.add(sofaHolder);
 
-  const proceduralBuilt = buildProceduralStarSofa();
-  let activeSofaNode = proceduralBuilt.sofa;
-  let activeStarPillow = proceduralBuilt.starPillow;
-  sofaHolder.add(activeSofaNode);
+  // 按需懒构建：小房间模式与日常桌面待机期间不创建 14 个 MeshStandardMaterial 与 5 张程序化 CanvasTexture
+  let proceduralBuilt = null;
+  let activeSofaNode = null;
+  let activeStarPillow = null;
+  function ensureSofaBuilt() {
+    if (proceduralBuilt) return;
+    proceduralBuilt = buildProceduralStarSofa();
+    activeSofaNode = proceduralBuilt.sofa;
+    activeStarPillow = proceduralBuilt.starPillow;
+    sofaHolder.add(activeSofaNode);
+  }
 
-  // 空中幻化双坐具容器（悬浮发光弦月 / 星芒锚点短秋千）
-  const aerialRoot = new THREE.Group();
-  aerialRoot.name = 'AerialSeatRoot';
-  aerialRoot.visible = false;
-  scene.add(aerialRoot);
-
-  const moonBuilt = buildCrescentMoonSeat();
-  moonBuilt.group.visible = false;
-  aerialRoot.add(moonBuilt.group);
-
-  const swingBuilt = buildStarSwingSeat();
-  swingBuilt.group.visible = false;
-  aerialRoot.add(swingBuilt.group);
-
-  // 星尘进出场粒子池（14 颗轻量化四角星 Sprite）
-  const sparkTex = createStarSparkTexture();
-  const sparkGroup = new THREE.Group();
-  sparkGroup.name = 'PocketSofaSparks';
-  scene.add(sparkGroup);
-  const sparks = [];
-  if (sparkTex) {
+  // 星尘进出场粒子池（首次进出场时按需创建）
+  let sparkGroup = null;
+  let sparks = null;
+  function ensureSparksBuilt() {
+    if (sparks) return sparks;
+    sparks = [];
+    const sparkTex = createStarSparkTexture();
+    if (!sparkTex) return sparks;
+    sparkGroup = new THREE.Group();
+    sparkGroup.name = 'PocketSofaSparks';
+    scene.add(sparkGroup);
     for (let i = 0; i < 14; i++) {
       const mat = new THREE.SpriteMaterial({
         map: sparkTex,
@@ -562,37 +360,39 @@ export function createFurnitureController(scene) {
         phase: i * 0.37
       });
     }
+    return sparks;
   }
 
-  // 打盹专属 3D 飘浮 zZ 气泡池（3 枚循环上浮）
-  const sleepGroup = new THREE.Group();
-  sleepGroup.name = 'PocketSofaSleepZ';
-  scene.add(sleepGroup);
-  const sleepZItems = [];
-  const zLabels = ['z', 'Z', 'z'];
-  for (let i = 0; i < 3; i++) {
-    const tex = createSleepZTexture(zLabels[i]);
-    if (!tex) continue;
-    const mat = new THREE.SpriteMaterial({
-      map: tex,
-      transparent: true,
-      opacity: 0.0,
-      depthWrite: false
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.visible = false;
-    sleepGroup.add(sprite);
-    sleepZItems.push({ sprite, offset: i / 3.0 });
+  // 打盹专属 3D 飘浮 zZ 气泡池（首次在口袋沙发打盹时按需创建）
+  let sleepGroup = null;
+  let sleepZItems = null;
+  function ensureSleepZBuilt() {
+    if (sleepZItems) return sleepZItems;
+    sleepZItems = [];
+    sleepGroup = new THREE.Group();
+    sleepGroup.name = 'PocketSofaSleepZ';
+    scene.add(sleepGroup);
+    const zLabels = ['z', 'Z', 'z'];
+    for (let i = 0; i < 3; i++) {
+      const tex = createSleepZTexture(zLabels[i]);
+      if (!tex) continue;
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sleepGroup.add(sprite);
+      sleepZItems.push({ sprite, offset: i / 3.0 });
+    }
+    return sleepZItems;
   }
 
   let popProgress = 0.0;
   let wantVisible = false;
   let isNapping = false;
-  let aerialProgress = 0.0;
-  let wantAerialKind = 'none';
-  let activeAerialKind = 'none';
-  let aerialSwingAngle = 0.0;
-  let aerialBobY = 0.0;
   let burstTimer = 0.0;
   let lastModelHeight = 1.55;
   let framingBlend = 0.0;
@@ -605,22 +405,14 @@ export function createFurnitureController(scene) {
     popProgress = 0.0;
     wantVisible = false;
     isNapping = false;
-    aerialProgress = 0.0;
-    wantAerialKind = 'none';
-    activeAerialKind = 'none';
-    aerialSwingAngle = 0.0;
-    aerialBobY = 0.0;
     burstTimer = 0.0;
     framingBlend = 0.0;
     root.visible = false;
-    aerialRoot.visible = false;
-    moonBuilt.group.visible = false;
-    swingBuilt.group.visible = false;
-    for (const sp of sparks) {
-      sp.sprite.visible = false;
+    if (sparks) {
+      for (const sp of sparks) sp.sprite.visible = false;
     }
-    for (const item of sleepZItems) {
-      item.sprite.visible = false;
+    if (sleepZItems) {
+      for (const item of sleepZItems) item.sprite.visible = false;
     }
   }
 
@@ -634,19 +426,9 @@ export function createFurnitureController(scene) {
     const loco = state.locomotionState || 'idle';
     const nextVisible = (loco === 'loungeSit' || loco === 'loungeNap') && !state.isGrabbed;
     const nextNapping = (loco === 'loungeNap') && !state.isGrabbed;
-    const nextAerial = (!state.isGrabbed && (state.aerialSeat === 'crescentMoon' || state.aerialSeat === 'starSwing'))
-      ? state.aerialSeat
-      : 'none';
 
     if (nextVisible !== wantVisible) {
       wantVisible = nextVisible;
-      triggerSparkBurst();
-    }
-    if (nextAerial !== wantAerialKind) {
-      wantAerialKind = nextAerial;
-      if (activeAerialKind === 'none' && nextAerial !== 'none') {
-        activeAerialKind = nextAerial;
-      }
       triggerSparkBurst();
     }
     isNapping = nextNapping;
@@ -659,22 +441,12 @@ export function createFurnitureController(scene) {
       popProgress = Math.max(0.0, popProgress - dtSec * speed);
     }
 
-    // 1b. 空中幻化坐具弹性进出场缩放（不同坐具间切换先快速缩回 0 再切模弹出，杜绝瞬时换模跳变）
-    const isSwitchingAerial = (wantAerialKind !== 'none' && activeAerialKind !== 'none' && wantAerialKind !== activeAerialKind);
-    if (wantAerialKind !== 'none' && !isSwitchingAerial) {
-      aerialProgress = Math.min(1.0, aerialProgress + dtSec * (1.0 / 0.40));
-    } else {
-      aerialProgress = Math.max(0.0, aerialProgress - dtSec * (1.0 / 0.18));
-      if (aerialProgress <= 0.002 && isSwitchingAerial) {
-        activeAerialKind = wantAerialKind;
-      }
-    }
-
-    const targetFraming = (wantVisible || wantAerialKind !== 'none') ? 1.0 : 0.0;
+    const targetFraming = wantVisible ? 1.0 : 0.0;
     framingBlend += (targetFraming - framingBlend) * Math.min(1.0, dtSec * 5.5);
 
     const scaleNorm = clamp(lastModelHeight / 1.55, 0.78, 1.15);
     if (popProgress > 0.002) {
+      ensureSofaBuilt();
       root.visible = true;
       const eased = wantVisible ? easeOutBack(popProgress) : (popProgress * popProgress);
       const sx = Math.max(0.01, eased * scaleNorm);
@@ -693,45 +465,13 @@ export function createFurnitureController(scene) {
       root.visible = false;
     }
 
-    if (aerialProgress > 0.002 && activeAerialKind !== 'none') {
-      aerialRoot.visible = true;
-      const eased = (wantAerialKind !== 'none') ? easeOutBack(aerialProgress) : (aerialProgress * aerialProgress);
-      const sc = Math.max(0.01, eased * scaleNorm);
-      aerialRoot.scale.set(sc, sc, sc);
-      const isMoon = activeAerialKind === 'crescentMoon';
-      moonBuilt.group.visible = isMoon;
-      swingBuilt.group.visible = !isMoon;
-      if (isMoon) {
-        aerialBobY = Math.sin(simTime * 1.85) * 0.022 * aerialProgress;
-        aerialSwingAngle = Math.sin(simTime * 1.25) * 0.036 * aerialProgress;
-        aerialRoot.position.set(0, aerialBobY, 0);
-        aerialRoot.rotation.set(0, state.facingLeft ? -0.16 : 0.16, aerialSwingAngle);
-        moonBuilt.starPendant.rotation.z = Math.sin(simTime * 2.4) * 0.18;
-        moonBuilt.miniStar.rotation.z = -Math.sin(simTime * 2.0) * 0.22;
-      } else {
-        aerialBobY = Math.sin(simTime * 1.6) * 0.010 * aerialProgress;
-        aerialSwingAngle = Math.sin(simTime * 1.55) * 0.068 * aerialProgress;
-        aerialRoot.position.set(0, aerialBobY, 0);
-        aerialRoot.rotation.set(0, state.facingLeft ? -0.16 : 0.16, 0);
-        swingBuilt.pivot.rotation.z = aerialSwingAngle;
-        swingBuilt.topStar.rotation.y = simTime * 1.1;
-        swingBuilt.halo.rotation.z = simTime * 0.85;
-      }
-    } else {
-      aerialRoot.visible = false;
-      aerialSwingAngle = 0.0;
-      aerialBobY = 0.0;
-      if (wantAerialKind === 'none') {
-        activeAerialKind = 'none';
-      }
-    }
-
     // 2. 星尘进出场粒子
     if (burstTimer > 0.0) {
+      const spList = ensureSparksBuilt();
       burstTimer = Math.max(0.0, burstTimer - dtSec);
       const p = 1.0 - (burstTimer / 0.85);
       const fade = Math.sin(p * Math.PI);
-      for (const sp of sparks) {
+      for (const sp of spList) {
         sp.sprite.visible = true;
         const a = sp.angle + p * 1.15;
         const r = sp.radius * scaleNorm * (0.65 + p * 0.72);
@@ -741,7 +481,7 @@ export function createFurnitureController(scene) {
         sp.sprite.scale.set(s, s, 1.0);
         sp.sprite.material.opacity = clamp(fade * 0.92, 0.0, 1.0);
       }
-    } else {
+    } else if (sparks) {
       for (const sp of sparks) {
         sp.sprite.visible = false;
       }
@@ -749,10 +489,11 @@ export function createFurnitureController(scene) {
 
     // 3. 沙发打盹头顶柔和 `zZ` 飘字
     if (isNapping && popProgress > 0.65) {
+      const zList = ensureSleepZBuilt();
       const anchorX = (state.facingLeft ? -0.18 : 0.18) * scaleNorm;
       const anchorY = 1.12 * scaleNorm;
       const anchorZ = 0.24 * scaleNorm;
-      for (const item of sleepZItems) {
+      for (const item of zList) {
         const cycle = (simTime * 0.36 + item.offset) % 1.0;
         const env = Math.sin(cycle * Math.PI);
         item.sprite.visible = true;
@@ -765,7 +506,7 @@ export function createFurnitureController(scene) {
         item.sprite.scale.set(s, s, 1.0);
         item.sprite.material.opacity = clamp(env * 0.88, 0.0, 1.0);
       }
-    } else {
+    } else if (sleepZItems) {
       for (const item of sleepZItems) {
         item.sprite.visible = false;
       }
@@ -776,6 +517,7 @@ export function createFurnitureController(scene) {
    * 预留外置 GLB 家具热替换槽（后续支持 tripo-3d 定制沙发一键替换）
    */
   async function loadCustomSofaGLB(url) {
+    ensureSofaBuilt();
     if (!url) {
       if (activeSofaNode !== proceduralBuilt.sofa) {
         sofaHolder.remove(activeSofaNode);
@@ -785,6 +527,10 @@ export function createFurnitureController(scene) {
         sofaHolder.add(activeSofaNode);
       }
       return true;
+    }
+    if (!glbLoader) {
+      glbLoader = new GLTFLoader();
+      glbLoader.crossOrigin = 'anonymous';
     }
     const gltf = await glbLoader.loadAsync(url);
     const box = new THREE.Box3().setFromObject(gltf.scene);
@@ -811,16 +557,12 @@ export function createFurnitureController(scene) {
 
   return {
     root,
-    aerialRoot,
     update,
     resetImmediate,
     loadCustomSofaGLB,
-    isActive: () => popProgress > 0.005 || aerialProgress > 0.005 || burstTimer > 0.0,
+    isActive: () => popProgress > 0.005 || burstTimer > 0.0,
     isSofaVisible: () => popProgress > 0.01,
-    isAerialVisible: () => aerialProgress > 0.01,
-    getAerialSwingAngle: () => aerialSwingAngle,
-    getAerialBobY: () => aerialBobY,
-    getPopProgress: () => Math.max(popProgress, aerialProgress),
+    getPopProgress: () => popProgress,
     getFramingBlend: () => framingBlend
   };
 }

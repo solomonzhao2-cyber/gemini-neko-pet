@@ -111,11 +111,10 @@ export function createSpringLife() {
    * @param mood 心情名，见 TAIL_MOODS
    * @param still 站定不动；走路、跳跃、被拎起时为 false，尾巴松开
    * @param tuck 必须收拢（换衣帘里地方小）
-   * @param aerial 坐在秋千或月亮上
    * @param loco 桌面上的移动状态，房间里为 null
    * @param deskY 桌面世界高度；null 表示附近没有桌面
    */
-  function update(vrm, dtSec, simTime, { tail, mood, seated, still, tuck, aerial, loco, rootNode, deskY }) {
+  function update(vrm, dtSec, simTime, { tail, mood, seated, still, tuck, loco, rootNode, deskY }) {
     if (vrm !== boundVrm) bind(vrm);
     const wantY = deskY === null ? INACTIVE_Y : deskY;
     if (plane.position.y !== wantY) {
@@ -140,7 +139,7 @@ export function createSpringLife() {
     const f = (simTime - flickAt) / 0.9;
     const flick = f < 1.0 ? Math.sin(f * Math.PI * 4.0) * Math.sin(f * Math.PI) * now.flick : 0.0;
     if (tailJoints.length === 0) {
-      updateKimono(vrm, dtSec, { now, flick, mood, seated, still, aerial, loco, rootNode, deskY });
+      updateKimono(vrm, dtSec, { now, flick, mood, seated, still, loco, rootNode, deskY });
       return;
     }
     // 坐着始终收拢：尾巴往后往上甩会扎进垂在身后的长发和椅背

@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "NekoCore", targets: ["NekoCore"]),
         .library(name: "NekoIPC", targets: ["NekoIPC"]),
+        .library(name: "NekoAssets", targets: ["NekoAssets"]),
         .executable(name: "GeminiNekoPet", targets: ["GeminiNekoPet"])
     ],
     targets: [
@@ -21,9 +22,14 @@ let package = Package(
             dependencies: ["NekoCore"],
             path: "Sources/NekoIPC"
         ),
+        .target(
+            name: "NekoAssets",
+            dependencies: ["NekoCore"],
+            path: "Sources/NekoAssets"
+        ),
         .executableTarget(
             name: "GeminiNekoPet",
-            dependencies: ["NekoCore", "NekoIPC"],
+            dependencies: ["NekoCore", "NekoIPC", "NekoAssets"],
             path: "Sources/GeminiNekoPet"
         ),
         .testTarget(
@@ -35,6 +41,11 @@ let package = Package(
             name: "NekoIPCTests",
             dependencies: ["NekoIPC", "NekoCore"],
             path: "Tests/NekoIPCTests"
+        ),
+        .testTarget(
+            name: "NekoAssetsTests",
+            dependencies: ["NekoAssets", "NekoCore"],
+            path: "Tests/NekoAssetsTests"
         )
     ]
 )

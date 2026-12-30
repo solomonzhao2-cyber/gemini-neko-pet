@@ -19,6 +19,7 @@ public struct LiteInputs: Sendable, Equatable {
     public var unreadCount: Int
     public var isDragged: Bool
     public var isHeadpatted: Bool
+    public var previewSleepy: Bool
 
     public init(
         mood: PetMood = .idle,
@@ -26,7 +27,8 @@ public struct LiteInputs: Sendable, Equatable {
         unreadMood: PetMood? = nil,
         unreadCount: Int = 0,
         isDragged: Bool = false,
-        isHeadpatted: Bool = false
+        isHeadpatted: Bool = false,
+        previewSleepy: Bool = false
     ) {
         self.mood = mood
         self.needsYou = needsYou
@@ -34,6 +36,7 @@ public struct LiteInputs: Sendable, Equatable {
         self.unreadCount = unreadCount
         self.isDragged = isDragged
         self.isHeadpatted = isHeadpatted
+        self.previewSleepy = previewSleepy
     }
 }
 
@@ -47,7 +50,8 @@ public extension LiteInputs {
                 .max { $0.createdAt < $1.createdAt }?.mood,
             unreadCount: snapshot.unreadCount,
             isDragged: isDragged,
-            isHeadpatted: isHeadpatted
+            isHeadpatted: isHeadpatted,
+            previewSleepy: snapshot.previewSleepy
         )
     }
 }
@@ -165,6 +169,7 @@ public struct LitePetDirector: Sendable {
         if inputs.isDragged { return .dragged }
         if inputs.isHeadpatted { return .headpat }
         if inputs.needsYou { return .waiting }
+        if inputs.previewSleepy { return .sleepy }
         if let pose = Self.pose(for: inputs.mood) { return pose }
         // 气泡收起后还没看，就一直摆着那个姿势，一眼能看出是好消息还是坏消息
         if let unread = inputs.unreadMood, let pose = Self.pose(for: unread) { return pose }

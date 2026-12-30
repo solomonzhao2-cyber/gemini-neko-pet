@@ -53,7 +53,7 @@ enum IDEFocusSwitcher {
     /// 根据透传的 sourceApp（优先 `__CFBundleIdentifier`，其次受控 `TERM_PROGRAM` 别名）应用级切回对应 IDE/终端
     /// 给了 `conversationURL` 就让该应用直接打开那个对话，打不开则退回只切应用。返回是否成功解析并发起切回请求
     @discardableResult
-    static func switchToApplication(sourceApp: String?, conversationURL: URL? = nil) -> Bool {
+    static func switchToApplication(sourceApp: String?, conversationURL: URL? = nil, report: (@MainActor (String) -> Void)? = nil) -> Bool {
         guard let raw = sourceApp?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return false
         }
@@ -63,6 +63,7 @@ enum IDEFocusSwitcher {
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
+        confirmFrontmost(appURL: appURL, report: report)
         // 只把链接交给来源应用本身：同一对话若是在终端里跑的，仍切回终端
         if let conversationURL, let owner = conversationURL.scheme.flatMap({ linkOwners[$0] }),
            Bundle(url: appURL)?.bundleIdentifier == owner {
@@ -79,6 +80,25 @@ enum IDEFocusSwitcher {
             }
         }
         return true
+    }
+
+    /// WHY-NOT: 不能发完请求就算完：桌宠是不抢焦点的后台小窗，系统有时不理会它的切换请求，窗口仍被别的软件盖着。
+    /// 所以回头看一眼，没到最前就再提一次；这期间你自己又切去了别处，就不打扰
+    private static func confirmFrontmost(appURL: URL, report: (@MainActor (String) -> Void)?) {
+        guard let bundleID = Bundle(url: appURL)?.bundleIdentifier else { return }
+        let workspace = NSWorkspace.shared
+        let before = workspace.frontmostApplication?.processIdentifier
+        let isFront = { workspace.frontmostApplication?.bundleIdentifier == bundleID }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            if isFront() { report?("ok"); return }
+            guard workspace.frontmostApplication?.processIdentifier == before else { report?("user_moved"); return }
+            let target = workspace.runningApplications.first { $0.bundleIdentifier == bundleID }
+            target?.unhide()
+            target?.activate(options: [.activateAllWindows])
+            try? await Task.sleep(for: .milliseconds(600))
+            report?(isFront() ? "ok_retry" : "failed")
+        }
     }
 
     private static func resolveApplicationURL(for identifier: String) -> URL? {

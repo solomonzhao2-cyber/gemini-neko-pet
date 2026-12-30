@@ -98,8 +98,8 @@ struct RoomEdgeDockTabView: View {
             .frame(width: 28, height: 76)
         }
         .buttonStyle(.plain)
-        .help("点击展开猫娘星辰客厅")
-        .accessibilityLabel("展开猫娘星辰客厅")
+        .help("点击展开星辰小房间")
+        .accessibilityLabel("展开星辰小房间")
     }
 }
 

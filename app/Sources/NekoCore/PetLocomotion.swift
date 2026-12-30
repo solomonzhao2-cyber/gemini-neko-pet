@@ -57,16 +57,17 @@ public struct PetLocomotionFeelConfig: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PetLocomotionFeelConfig.default
-        self.walkSpeed = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .walkSpeed)) ?? d.walkSpeed, min: 60.0, max: 160.0, fallback: d.walkSpeed)
-        self.jogSpeed = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .jogSpeed)) ?? d.jogSpeed, min: 150.0, max: 320.0, fallback: d.jogSpeed)
-        self.crouchWalkSpeed = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .crouchWalkSpeed)) ?? d.crouchWalkSpeed, min: 40.0, max: 110.0, fallback: d.crouchWalkSpeed)
-        self.jumpAnticipationSeconds = Self.clamp((try? c.decodeIfPresent(TimeInterval.self, forKey: .jumpAnticipationSeconds)) ?? d.jumpAnticipationSeconds, min: 0.10, max: 0.26, fallback: d.jumpAnticipationSeconds)
-        self.jumpLandRecoverySeconds = Self.clamp((try? c.decodeIfPresent(TimeInterval.self, forKey: .jumpLandRecoverySeconds)) ?? d.jumpLandRecoverySeconds, min: 0.12, max: 0.34, fallback: d.jumpLandRecoverySeconds)
-        self.maxPounceHeight = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .maxPounceHeight)) ?? d.maxPounceHeight, min: 120.0, max: 280.0, fallback: d.maxPounceHeight)
-        self.throwMaxSpeed = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .throwMaxSpeed)) ?? d.throwMaxSpeed, min: 450.0, max: 1300.0, fallback: d.throwMaxSpeed)
-        self.gravity = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .gravity)) ?? d.gravity, min: 1100.0, max: 2400.0, fallback: d.gravity)
+        // 动作手感滑块已从设置页下线，读档时仅保留两个用户开关，其余数值统一回落默认值，防止老配置调偏后无复位入口
+        self.walkSpeed = d.walkSpeed
+        self.jogSpeed = d.jogSpeed
+        self.crouchWalkSpeed = d.crouchWalkSpeed
+        self.jumpAnticipationSeconds = d.jumpAnticipationSeconds
+        self.jumpLandRecoverySeconds = d.jumpLandRecoverySeconds
+        self.maxPounceHeight = d.maxPounceHeight
+        self.throwMaxSpeed = d.throwMaxSpeed
+        self.gravity = d.gravity
         self.autonomyEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .autonomyEnabled)) ?? d.autonomyEnabled
-        self.autonomyFrequencyScale = Self.clamp((try? c.decodeIfPresent(Double.self, forKey: .autonomyFrequencyScale)) ?? d.autonomyFrequencyScale, min: 0.4, max: 1.8, fallback: d.autonomyFrequencyScale)
+        self.autonomyFrequencyScale = d.autonomyFrequencyScale
         self.pocketFurnitureEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .pocketFurnitureEnabled)) ?? d.pocketFurnitureEnabled
     }
 
@@ -126,7 +127,7 @@ public enum PetLocomotionState: String, Codable, Sendable, Equatable, CaseIterab
     }
 }
 
-/// 空中幻化坐具类型（悬浮发光弦月 / 星芒锚点短秋千）
+/// 2D 模式能坐的东西
 public enum PetAerialSeatKind: String, Codable, Sendable, Equatable, CaseIterable {
     case none
     case crescentMoon
@@ -135,8 +136,8 @@ public enum PetAerialSeatKind: String, Codable, Sendable, Equatable, CaseIterabl
     public var displayName: String {
         switch self {
         case .none: return "收起坐具"
-        case .crescentMoon: return "悬浮弦月"
-        case .starSwing: return "星月秋千"
+        case .crescentMoon: return "月亮"
+        case .starSwing: return "秋千"
         }
     }
 }
@@ -395,17 +396,6 @@ public struct PetLocomotionMachine: Sendable {
         }
     }
 
-    /// 进入原地伏低蓄力/潜行瞄准（逗猫棒高悬或起跳前瞄准）
-    public mutating func setCrouching(facingLeft: Bool) {
-        guard state.allowsGroundMoveOverride else { return }
-        self.facingLeft = facingLeft
-        velocity = .zero
-        speedRatio = 0.0
-        if state != .crouch {
-            transition(to: .crouch)
-        }
-    }
-
     /// 停止地面移动并回到待机（可选同时更新朝向，不破坏空中、前摇、落地缓冲、坐姿与拖拽）
     public mutating func stopGroundMove(facingLeft newFacingLeft: Bool? = nil) {
         if let newFacingLeft {
@@ -499,7 +489,7 @@ public struct PetLocomotionMachine: Sendable {
         return true
     }
 
-    /// 立即强制退出坐姿相位（sitEnter / sitIdle / sitExit）回到 idle，供空中坐具被动收起/切玩具/重置位置时解除状态锁
+    /// 立即强制退出坐姿相位（sitEnter / sitIdle / sitExit）回到 idle，供重置位置时解除状态锁
     @discardableResult
     public mutating func exitSittingImmediately() -> Bool {
         guard state.isSittingRelated else { return false }

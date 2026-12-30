@@ -52,7 +52,6 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
     private var lastFailedPrompt: String?
 
     private let memoryModel: ChatMemoryModel
-    private let petTitleProvider: () -> String
     private var persona: PersonaVoice
     private let contextProvider: () -> QuickChatContextSnapshot?
     /// 参数是要预选的服务商，nil 表示只打开设置
@@ -69,7 +68,6 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         config: AppConfig,
         memoryModel: ChatMemoryModel,
         avatarImage: NSImage? = nil,
-        petTitleProvider: @escaping () -> String,
         contextProvider: @escaping () -> QuickChatContextSnapshot?,
         onOpenSettings: @escaping (QuickChatProvider?) -> Void,
         onEmotion: @escaping (QuickChatEmotion) -> Void,
@@ -83,7 +81,6 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
             avatarImage: avatarImage
         )
         self.memoryModel = memoryModel
-        self.petTitleProvider = petTitleProvider
         self.persona = config.personaVoice
         self.contextProvider = contextProvider
         self.onOpenSettings = onOpenSettings
@@ -96,7 +93,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
 
     func updateConfig(_ config: AppConfig, avatarImage: NSImage? = nil) {
         persona = config.personaVoice
-        panel?.title = "和\(persona.callName)聊一句"
+        panel?.title = "和\(persona.inlineName)聊一句"
         if viewModel.baseURL != config.quickChatBaseURL {
             viewModel.baseURL = config.quickChatBaseURL
         }
@@ -151,7 +148,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         newPanel.appearance = NSAppearance(named: .darkAqua)
         newPanel.minSize = NSSize(width: 344, height: 256)
         newPanel.maxSize = NSSize(width: 620, height: 640)
-        newPanel.title = "和\(persona.callName)聊一句"
+        newPanel.title = "和\(persona.inlineName)聊一句"
         newPanel.titleVisibility = .hidden
         newPanel.titlebarAppearsTransparent = true
         newPanel.standardWindowButton(.miniaturizeButton)?.isHidden = true
@@ -240,13 +237,11 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         let base = viewModel.baseURL
         let model = viewModel.modelName
         let apiKey = SecretStore.loadAPIKey()
-        let title = petTitleProvider()
         let localContext: QuickChatContextSnapshot? = viewModel.isLocalContextActive
             ? contextProvider()
             : nil
         let sentMemory: QuickChatMemory? = viewModel.memoryEnabled ? memoryModel.memory : nil
         let systemPrompt = QuickChatPromptBuilder.buildSystemPrompt(
-            petTitle: title,
             persona: persona,
             localContext: localContext,
             memory: sentMemory
@@ -266,7 +261,7 @@ final class QuickChatWindowController: NSObject, NSWindowDelegate {
         viewModel.inputText = ""
         viewModel.errorText = ""
         viewModel.canRetry = false
-        viewModel.statusText = localContext != nil ? "已附带本机实时上下文 · 连接中…" : "\(persona.callName)正在想怎么回你…"
+        viewModel.statusText = localContext != nil ? "已附带本机实时上下文 · 连接中…" : "\(persona.inlineName)正在想怎么回你…".trimmingCharacters(in: .whitespaces)
         viewModel.isSending = true
         viewModel.scrollTick &+= 1
         lastFailedPrompt = nil

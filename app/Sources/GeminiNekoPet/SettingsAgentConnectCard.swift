@@ -79,7 +79,7 @@ struct AgentConnectCard: View {
             }
             NekoSubtleButton(
                 title: model.busyAgent == agent ? "请稍等…" : buttonTitle(status),
-                isProminent: !needsTools && (status == .disconnected || status == .broken),
+                isProminent: !needsTools && (status == .disconnected || status == .broken || status == .outdated),
                 isDisabled: status == .toolMissing || model.busyAgent != nil
             ) {
                 model.perform(on: agent)
@@ -91,6 +91,7 @@ struct AgentConnectCard: View {
         switch status {
         case .connected: return "取消接入"
         case .broken: return "重新接入"
+        case .outdated: return "更新接入"
         case .toolMissing, .disconnected: return "接入"
         }
     }
@@ -106,6 +107,7 @@ struct AgentConnectCard: View {
         case .disconnected:
             return agent == .antigravity ? "还没接。点一下就好" : "还没接。点一下就好，会先备份你原来的设置"
         case .broken: return "之前接过，但已经失效，重新接一下就好"
+        case .outdated: return "接的是旧版，弹权限时叫你会慢好几秒，更新一下就好"
         case .connected:
             if agent == .codex { return "已写好。还要在 Codex 里输入 /hooks，把新加的几条设为信任，她才会叫你；升级或改过配置后也要重新信任一次" }
             guard model.outcomes[agent] == .done else { return "已接上。跑完会叫你" }

@@ -13,7 +13,7 @@ A catgirl who lives on your Mac desktop and calls you when your AI coding agent 
 - **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code, Codex, Antigravity, WorkBuddy, Trae (China edition), CodeBuddy and Qoder. Click the bubble to go back to that conversation or window.
 - **Has her own 3D living room and bedroom.** She sits at her desk while your agent works, plays games, and changes into pajamas to sleep.
 - **Three characters, three styles.** Gemini, Claude and GPT girls, each with her own way of talking, in 3D, chibi animation or simple mode. Switch under 设置 (Settings) → 外观与模型 (Appearance).
-- **Keeps you company.** Toys, snacks, a Pomodoro timer and a to-do list.
+- **Keeps you company.** Desktop toys, a moon seat and a swing in the animated and simple modes, cozy rooms in 3D, and sedentary stretch reminders.
 - **Has a low-power mode.** Right-click her → 更多 (More) → 简洁模式 (Simple mode): a small still illustration that only moves when there is something to tell you.
 - **Can chat (optional)** with your own API key: Gemini, DeepSeek, OpenAI or a local model. The key stays on your Mac.
 

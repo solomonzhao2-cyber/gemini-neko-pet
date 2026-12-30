@@ -125,8 +125,8 @@ export function buildLivingDecorGroup(deps) {
   const glowA = new THREE.MeshBasicMaterial({ vertexColors: true });
   const glowB = new THREE.MeshBasicMaterial({ vertexColors: true });
   const fireMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-  const shadeMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, emissive: 0xffca74, emissiveIntensity: 0.72, roughness: 0.48, side: THREE.DoubleSide
+  const shadeMat = new THREE.MeshToonMaterial({
+    vertexColors: true, emissive: 0xffca74, emissiveIntensity: 0.72, gradientMap: animeFurnitureToonGrad, side: THREE.DoubleSide
   });
   const materials = {
     paint: { mat: toon() },
@@ -226,10 +226,8 @@ export function buildLivingDecorGroup(deps) {
     });
   });
   decal(leftX + 0.30, HEARTH_Z, 0.34, 0.80);
-  // 炉火照亮沙发一侧，关掉台灯也有暖意；地板上再叠一层柔光贴片
-  const hearthLight = new THREE.PointLight(0xff9450, 1.1, 4.6, 1.3);
-  hearthLight.position.set(leftX + 0.75, 0.62, HEARTH_Z);
-  group.add(hearthLight);
+  // 炉火照亮沙发一侧（真实 PointLight 由 roomRoot 共享点光源池统一承载，确保客厅/卧室 NUM_POINT_LIGHTS 恒定为 3）
+  const hearthLightPos = [leftX + 0.75, 0.62, HEARTH_Z];
   const hearthTex = createHearthGlowTexture();
   const hearthMat = new THREE.MeshBasicMaterial({ map: hearthTex, color: 0xff9a4a, transparent: true, opacity: 0.4, depthWrite: false, blending: THREE.AdditiveBlending });
   if (hearthTex) {
@@ -241,7 +239,7 @@ export function buildLivingDecorGroup(deps) {
   }
   const poster = new THREE.Mesh(
     new THREE.PlaneGeometry(0.68, 0.90),
-    new THREE.MeshLambertMaterial({ map: posterTexture, emissive: 0xffffff, emissiveMap: posterTexture, emissiveIntensity: 0.08 })
+    new THREE.MeshToonMaterial({ map: posterTexture, emissive: 0xffffff, emissiveMap: posterTexture, emissiveIntensity: 0.08, gradientMap: softArchToonGrad })
   );
   poster.rotation.y = Math.PI * 0.5;
   poster.position.set(leftX + 0.046, 1.80, HEARTH_Z);
@@ -262,22 +260,20 @@ export function buildLivingDecorGroup(deps) {
     b.add('gold', UNIT.cyl, W, [0.10, 1.33, 0.10], [0, 0, 0], [0.002, 0.15, 0.002]);
     b.add('gold', starGeometry(), W, [0.10, 1.245, 0.10], [0, 0, 0], [0.018, 0.018, 0.012]);
   }));
-  const floorLampLight = new THREE.PointLight(0xffcf82, 0.78, 3.4, 1.4);
-  floorLampLight.position.set(lampPos[0] + 0.08, 1.44, lampPos[2] + 0.08);
-  group.add(floorLampLight);
+  const floorLampPos = [lampPos[0] + 0.08, 1.44, lampPos[2] + 0.08];
   b.build(group);
 
   let glowLevel = 1.0;
-  /** 串灯与星星罐交替呼吸；关灯时压暗但不熄灭 */
-  function updateGlow(simTime, dtSec, lampOn) {
+  /** 串灯与星星罐交替呼吸；关灯时压暗但不熄灭；返回炉火实时强度供共享点光源使用 */
+  function updateGlow(simTime, dtSec, lampOn, hearthScale = 1.0) {
     glowLevel += ((lampOn ? 1.0 : 0.72) - glowLevel) * Math.min(1.0, dtSec * 6.0);
     glowA.color.setScalar(glowLevel * (0.90 + 0.10 * Math.sin(simTime * 1.7)));
     glowB.color.setScalar(glowLevel * (0.90 - 0.10 * Math.sin(simTime * 1.7)));
     // 炉火不跟台灯开关，几个不成倍数的慢波叠出火苗忽明忽暗
     const f = 0.88 + 0.07 * Math.sin(simTime * 5.3) + 0.05 * Math.sin(simTime * 8.9 + 1.2);
     fireMat.color.setScalar(f);
-    hearthMat.opacity = 0.34 * f;
-    hearthLight.intensity = 1.25 * f;
+    hearthMat.opacity = 0.34 * f * Math.max(0.45, hearthScale);
+    return 1.25 * f * hearthScale;
   }
 
   // 书桌小物（局部坐标系与书桌一致，由 vrm_room.js 挂到桌上）
@@ -304,5 +300,5 @@ export function buildLivingDecorGroup(deps) {
   });
   tb.build(deskProps);
 
-  return { group, deskProps, tableGroup, tableShellGroup, floorLampLight, shadeMat, updateGlow };
+  return { group, deskProps, tableGroup, tableShellGroup, floorLampPos, hearthLightPos, shadeMat, updateGlow };
 }
