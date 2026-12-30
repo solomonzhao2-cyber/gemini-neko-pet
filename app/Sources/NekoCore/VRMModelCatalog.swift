@@ -16,12 +16,17 @@ public struct VRMModelDescriptor: Sendable, Equatable, Identifiable {
     }
 }
 
-/// 本地 3D VRM 模型目录扫描器（仅读写 Application Support，绝不把大体积模型写入 Git 仓库）
+/// 本地 3D VRM 模型目录扫描器（优先读用户目录，缺失直读 App 内置 vrm_bundle，绝不把大体积模型写入 Git 仓库）
 public struct VRMModelCatalog: Sendable {
     public let rootURL: URL
+    public let bundledRootURL: URL?
 
-    public init(rootURL: URL = VRMModelCatalog.defaultRootURL) {
+    public init(
+        rootURL: URL = VRMModelCatalog.defaultRootURL,
+        bundledRootURL: URL? = nil
+    ) {
         self.rootURL = rootURL
+        self.bundledRootURL = bundledRootURL
     }
 
     public static var defaultRootURL: URL {
@@ -57,10 +62,10 @@ public struct VRMModelCatalog: Sendable {
             let guide = """
             \(header)
             ==================================================
-            1. models/ 目录：
-               - 存放内置 3D 角色模型（gemini_tripo.vrm、claude_lady.vrm、gpt_bailong.vrm 等）。
-            2. animations/ 目录：
-               - 存放内置 .vrma 动作文件（idle_loop.vrma、Walk_Loop.vrma、Sitting_Idle_Loop.vrma 等）。
+            内置 3D 模型与动作随「双子猫娘」安装包直接读取（本目录留空属正常，不会重复占用磁盘）。
+            如需替换或放入自定义模型与动作：
+            1. models/ 目录：放置自定义 .vrm 模型（同名文件优先覆盖内置模型）。
+            2. animations/ 目录：放置自定义 .vrma 动作（同名文件优先覆盖内置动作）。
             3. 切换角色与外观模式请在应用内打开「偏好设置 -> 外观与模型」。
             """
             if (try? String(contentsOf: readmeURL, encoding: .utf8)) != guide {
@@ -109,48 +114,71 @@ public struct VRMModelCatalog: Sendable {
         return hashes.contains(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
     }
 
-    /// 扫描本地 animations/ 目录下所有 .vrma 动捕动作文件（返回相对路径列表）
-    public func scanAnimations() -> [String] {
+    /// 仅当安装包内存在同名新版文件时，移除用户目录中命中旧版哈希的遗留安装包副本（让其自动回退直读包内新版，绝不误删自定义模型或自编译用户唯一模型）
+    public func removeSupersededUserCopies(superseded: Set<String> = supersededBundledHashes) {
+        guard let bundledRootURL else { return }
         let fm = FileManager.default
-        guard fm.fileExists(atPath: animationsDirectoryURL.path),
-              let items = try? fm.contentsOfDirectory(
-                at: animationsDirectoryURL,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-              ) else {
-            return []
+        for (folder, userDir) in [("models", modelsDirectoryURL), ("animations", animationsDirectoryURL)] {
+            let bundledDir = bundledRootURL.appendingPathComponent(folder, isDirectory: true)
+            guard let bundledNames = try? fm.contentsOfDirectory(atPath: bundledDir.path) else { continue }
+            for name in bundledNames where !name.hasPrefix(".") {
+                let userFile = userDir.appendingPathComponent(name)
+                let bundledFile = bundledDir.appendingPathComponent(name)
+                guard fm.fileExists(atPath: userFile.path),
+                      fm.fileExists(atPath: bundledFile.path),
+                      Self.isSuperseded(userFile, by: bundledFile, hashes: superseded) else { continue }
+                try? fm.removeItem(at: userFile)
+            }
         }
-        return items
-            .filter { $0.pathExtension.lowercased() == "vrma" }
-            .map { $0.lastPathComponent }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// 扫描用户目录与安装包内置 animations/ 下所有 .vrma 动捕动作文件（用户目录优先并去重）
+    public func scanAnimations() -> [String] {
+        var names = Set<String>()
+        let roots: [URL] = [animationsDirectoryURL] + (bundledRootURL.map { [$0.appendingPathComponent("animations", isDirectory: true)] } ?? [])
+        let fm = FileManager.default
+        for dir in roots {
+            guard fm.fileExists(atPath: dir.path),
+                  let items = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                  ) else {
+                continue
+            }
+            for item in items where item.pathExtension.lowercased() == "vrma" {
+                names.insert(item.lastPathComponent)
+            }
+        }
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     public func scanModels() -> [VRMModelDescriptor] {
+        var byPath: [String: VRMModelDescriptor] = [:]
+        // 先扫描内置目录，再扫描用户目录覆盖同名项，避免短路且保证用户自定义模型优先
+        let roots: [URL] = (bundledRootURL.map { [$0.appendingPathComponent("models", isDirectory: true)] } ?? []) + [modelsDirectoryURL]
         let fm = FileManager.default
-        guard fm.fileExists(atPath: modelsDirectoryURL.path),
-              let enumerator = fm.enumerator(
-                at: modelsDirectoryURL,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-              ) else {
-            return []
+        for dir in roots {
+            guard fm.fileExists(atPath: dir.path),
+                  let enumerator = fm.enumerator(
+                    at: dir,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                  ) else {
+                continue
+            }
+            let basePath = dir.standardizedFileURL.path
+            for case let fileURL as URL in enumerator {
+                guard fileURL.pathExtension.lowercased() == "vrm",
+                      !Self.retiredFilenames.contains(fileURL.lastPathComponent.lowercased()) else { continue }
+                let fullPath = fileURL.standardizedFileURL.path
+                guard fullPath.hasPrefix(basePath + "/") else { continue }
+                let relative = String(fullPath.dropFirst(basePath.count + 1))
+                let display = fileURL.deletingPathExtension().lastPathComponent
+                byPath[relative] = VRMModelDescriptor(relativePath: relative, displayName: display)
+            }
         }
-
-        let basePath = modelsDirectoryURL.standardizedFileURL.path
-        var results: [VRMModelDescriptor] = []
-
-        for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension.lowercased() == "vrm",
-                  !Self.retiredFilenames.contains(fileURL.lastPathComponent.lowercased()) else { continue }
-            let fullPath = fileURL.standardizedFileURL.path
-            guard fullPath.hasPrefix(basePath + "/") else { continue }
-            let relative = String(fullPath.dropFirst(basePath.count + 1))
-            let display = fileURL.deletingPathExtension().lastPathComponent
-            results.append(VRMModelDescriptor(relativePath: relative, displayName: display))
-        }
-
-        return results.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        return byPath.values.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
     }
 
     /// 默认角色 Gemini 娘的模型

@@ -601,7 +601,8 @@ public struct AppConfigStore: Sendable {
         }
     }
 
-    public func save(_ config: AppConfig) {
+    @discardableResult
+    public func save(_ config: AppConfig) -> Error? {
         let dir = fileURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -613,8 +614,10 @@ public struct AppConfigStore: Sendable {
             let offlineActive = config.offlineFallbackSoundEnabled && config.soundMode != .muted
             let offlineFlag = offlineActive ? "1\n" : "0\n"
             try Data(offlineFlag.utf8).write(to: offlineFallbackFlagURL, options: .atomic)
+            return nil
         } catch {
             fputs("[AppConfigStore] 保存本地配置失败: \(error.localizedDescription)\n", stderr)
+            return error
         }
     }
 

@@ -438,4 +438,60 @@ struct EcosystemAndAlertsTests {
         #expect(ev2.agent == .trae)
         #expect(ev2.project == "fallback-repo")
     }
+
+    @Test("路线三定位引导气泡：携带 agent 与 conversationId 且不算未读，按 ID 精确收起不误杀新提醒")
+    func locatorBubbleAndExactIdDismiss() throws {
+        let store = PetStateStore(config: AppConfig())
+        let t0 = Date(timeIntervalSince1970: 1_767_100_000)
+
+        let shown = store.showCustomBubble(
+            title: "请到左侧点开",
+            body: "「测试对话标题」",
+            mood: .idle,
+            agent: .antigravity,
+            conversationId: "conv-agy-1",
+            duration: 10.0,
+            now: t0
+        )
+        let locator = try #require(shown.bubble)
+        #expect(locator.agent == .antigravity)
+        #expect(locator.conversationId == "conv-agy-1")
+        #expect(locator.sourceApp == nil)
+        #expect(locator.isAlert == false)
+        #expect(shown.unreadCount == 0)
+
+        // 若期间有新气泡覆盖，按旧 ID dismiss 不得误关新气泡
+        let newer = store.showCustomBubble(title: "新消息", body: "别误删", mood: .celebrating, duration: 10.0, now: t0.addingTimeInterval(1))
+        let newerID = try #require(newer.bubble?.id)
+        #expect(store.dismissBubble(id: locator.id, now: t0.addingTimeInterval(2)) == nil)
+        #expect(store.snapshot(now: t0.addingTimeInterval(2)).bubble?.id == newerID)
+
+        // 按匹配 ID 精确收起
+        let dismissed = try #require(store.dismissBubble(id: newerID, now: t0.addingTimeInterval(3)))
+        #expect(dismissed.bubble == nil)
+    }
+
+    @Test("路线三并列时间戳回归：离开与点开同一纳秒时不吞定位提示、1 秒后不误收，点中推进时间后才收起")
+    func locatorPolicyHandlesTiedAntigravityTimestamps() {
+        let tTie = Date(timeIntervalSince1970: 1_798_626_457.995)
+        let tiedViews: [String: ConversationView] = [
+            "51603fe7": ConversationView(viewedAt: tTie, isCurrent: true),
+            "64df03d9": ConversationView(viewedAt: tTie, isCurrent: true),
+        ]
+
+        // 并列最新必须弹出提示，不得误判为已在看
+        #expect(ConversationLocatorPolicy.shouldShowLocator(targetId: "64df03d9", views: tiedViews) == true)
+        // 1 秒后时间戳未推进，不得误自动收起
+        #expect(ConversationLocatorPolicy.hasUserOpenedTarget(targetId: "64df03d9", baselineViewedAt: tTie, views: tiedViews) == false)
+
+        // 用户真正点中左侧 64df03d9 使查看时间变新，应立即自动收起
+        let openedViews: [String: ConversationView] = [
+            "51603fe7": ConversationView(viewedAt: tTie, isCurrent: false),
+            "64df03d9": ConversationView(viewedAt: tTie.addingTimeInterval(2), isCurrent: true),
+        ]
+        #expect(ConversationLocatorPolicy.hasUserOpenedTarget(targetId: "64df03d9", baselineViewedAt: tTie, views: openedViews) == true)
+
+        // 唯一当前对话时才免弹多余定位提示
+        #expect(ConversationLocatorPolicy.shouldShowLocator(targetId: "64df03d9", views: openedViews) == false)
+    }
 }

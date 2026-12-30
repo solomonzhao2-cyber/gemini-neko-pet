@@ -30,6 +30,7 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     }
 
     private let localVRMRoot: URL
+    private let bundledVRMRoot: URL?
     private let vrmWebRoot: URL?
 
     private var webView: WKWebView?
@@ -53,8 +54,9 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     private var webProcessRecoveryCount = 0
     private var lastRuntimeErrorLogAt: TimeInterval = 0
 
-    init(frame frameRect: NSRect, localVRMRoot: URL) {
+    init(frame frameRect: NSRect, localVRMRoot: URL, bundledVRMRoot: URL? = nil) {
         self.localVRMRoot = localVRMRoot
+        self.bundledVRMRoot = bundledVRMRoot
         self.vrmWebRoot = Self.locateBundledSubdir(name: "vrm_web", sentinel: "index.html")
         super.init(frame: frameRect)
         wantsLayer = true
@@ -296,7 +298,8 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         config.setURLSchemeHandler(
             Live2DSchemeHandler(
                 vrmWebRoot: vrmWebRoot,
-                localVRMRoot: localVRMRoot
+                localVRMRoot: localVRMRoot,
+                bundledVRMRoot: bundledVRMRoot
             ),
             forURLScheme: "neko-live2d"
         )
@@ -423,7 +426,8 @@ final class Live2DHostView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     }
 
     private func evalJS(_ script: String) {
-        webView?.evaluateJavaScript(script) { _, err in
+        // WHY-NOT: 末尾补 0; 防止调用 async function（如 loadVRM）返回 JS Promise 导致 WKWebView 稳定报错「返回结果的类型不受支持」。
+        webView?.evaluateJavaScript("\(script)\n0;") { _, err in
             if let err {
                 fputs("[Live2DHostView] evalJS 错误: \(err.localizedDescription)\n", stderr)
             }

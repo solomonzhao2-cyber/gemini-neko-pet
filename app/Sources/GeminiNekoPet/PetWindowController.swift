@@ -42,6 +42,8 @@ final class PetWindowController {
     private var screenParamObserver: NSObjectProtocol?
 
     private var activeVRMRelativePath: String?
+    /// 最近一次 3D VRM 回退为 Q 版精灵的原始原因（仅内存，供诊断报告分类枚举）
+    private(set) var lastVRMFallbackReason: String?
     private weak var interactiveOverlay: PetInteractiveOverlayView?
     private var isSystemDarkAppearance: Bool = true
     private var scrollZoomCommitWorkItem: DispatchWorkItem?
@@ -135,7 +137,8 @@ final class PetWindowController {
         self.bubblePanel = NonActivatingPanel(contentRect: NSRect(origin: .zero, size: Self.bubblePanelSize))
         self.live2DHostView = Live2DHostView(
             frame: NSRect(origin: .zero, size: initialSize),
-            localVRMRoot: vrmCatalog.rootURL
+            localVRMRoot: vrmCatalog.rootURL,
+            bundledVRMRoot: vrmCatalog.bundledRootURL
         )
 
         var repositionHook: (() -> Void)?
@@ -924,6 +927,7 @@ final class PetWindowController {
         live2DHostView.onVRMReady = { [weak self] model, ver, tris in
             guard let self else { return }
             self.activeVRMRelativePath = model.relativePath
+            self.lastVRMFallbackReason = nil
             self.viewModel.isRoomCloseUp = false
             let wasFallback = self.viewModel.isVRMFailedFallback
             self.viewModel.isVRMFailedFallback = false
@@ -947,6 +951,7 @@ final class PetWindowController {
             guard let self else { return }
             fputs("[PetWindowController] 3D VRM 加载回退 Q 版精灵: \(reason)\n", stderr)
             self.activeVRMRelativePath = nil
+            self.lastVRMFallbackReason = reason
             self.viewModel.isVRMFailedFallback = true
             self.viewModel.isLive2DActive = false
             self.interactiveOverlay?.isOrbitInteractionAvailable = false

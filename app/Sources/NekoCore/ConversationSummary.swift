@@ -57,6 +57,34 @@ public struct ConversationView: Sendable, Equatable {
     }
 }
 
+/// 无法直达具体对话的应用（如 Antigravity）切回后的定位引导判定：
+/// 规避切对话时「离开与点开记成完全同一纳秒」导致的并列 isCurrent 误判。
+public enum ConversationLocatorPolicy {
+    /// 只有当目标对话是所有记录中「唯一」标记为当前停留的对话时才视为已在看、无需引导；
+    /// 出现并列最新时间戳或不在当前页时一律弹出定位提示。
+    public static func shouldShowLocator(
+        targetId: String,
+        views: [String: ConversationView]
+    ) -> Bool {
+        guard views[targetId]?.isCurrent == true else { return true }
+        let currentCount = views.values.filter(\.isCurrent).count
+        return currentCount != 1
+    }
+
+    /// 只有目标对话的查看时间相对弹出引导瞬间「严格变新」时，才判定用户刚刚在左侧点中了它。
+    public static func hasUserOpenedTarget(
+        targetId: String,
+        baselineViewedAt: Date?,
+        views: [String: ConversationView]
+    ) -> Bool {
+        guard let latestView = views[targetId] else { return false }
+        if let baselineViewedAt {
+            return latestView.viewedAt > baselineViewedAt
+        }
+        return latestView.isCurrent
+    }
+}
+
 extension ConversationSessionState {
     /// 给人看的名字：优先对话标题，没有就用项目名
     var displayName: String? { title ?? project }

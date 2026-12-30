@@ -1,5 +1,5 @@
 name: 反馈问题或想法
-description: 一句话加一张截图就很有用
+description: 遇到问题或有建议，一句话加截图/诊断摘要就很有用
 body:
   - type: textarea
     id: what
@@ -9,19 +9,43 @@ body:
     validations:
       required: true
   - type: input
+    id: version
+    attributes:
+      label: 双子猫娘版本
+      description: 可在「设置 → 关于」第一行看到
+      placeholder: 例如 v0.3.2
+    validations:
+      required: true
+  - type: input
     id: machine
     attributes:
       label: Mac 型号和系统版本
-      placeholder: 例如 MacBook Air M2，macOS 15.2
+      placeholder: 例如 MacBook Air M2，macOS 15.2（或 Intel MacBook Pro 2019，macOS 14.7）
   - type: dropdown
     id: agent
     attributes:
       label: 接了哪些 AI 工具
       multiple: true
-      options: [Claude Code, Codex, Antigravity, 没接]
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity
+        - WorkBuddy
+        - Trae（国内版）
+        - CodeBuddy
+        - Qoder
+        - 其他
+        - 没接
   - type: textarea
     id: log
     attributes:
-      label: 日志（不提醒、乱提醒时再填）
-      description: 在 ~/Library/Application Support/GeminiNekoPet/events.log，只记时间和事件类型，贴最后几十行即可
+      label: 诊断摘要（推荐一键复制，不提醒/报错时强烈建议附带）
+      description: 打开「设置 → 关于 → 复制诊断信息」直接粘贴到这里（已脱敏，不含密钥、聊天内容与本机路径；点「预览内容」可自己先核对）。如果是闪退，也可查看 ~/Library/Logs/DiagnosticReports/GeminiNekoPet-*.ips，注意 .ips 文件里含本机用户名路径，粘贴前请手动打码。
       render: text
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我已确认上面粘贴的截图和文字不含个人隐私、聊天内容或 API 密钥
+          required: false

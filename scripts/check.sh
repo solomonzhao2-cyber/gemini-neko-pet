@@ -55,6 +55,23 @@ if find "$ROOT_DIR/assets" "$ROOT_DIR/app" \( -name "*.vrm" -o -name "*.vrma" -o
   echo "[check] 失败：禁止将大体积 .vrm / .vrma / .glb 资产放入代码仓库（应放本地 Application Support/GeminiNekoPet/vrm/）" >&2
   exit 1
 fi
+# 校验 build_app.sh 与 plugin/plugin.json 版本号保持一致，防止升版漏改其一
+APP_VER="$(awk '/CFBundleShortVersionString/{getline; gsub(/.*<string>|<\/string>.*/, ""); print; exit}' "$ROOT_DIR/scripts/build_app.sh")"
+PLUGIN_VER="$(/usr/bin/plutil -extract version raw -o - "$ROOT_DIR/plugin/plugin.json" 2>/dev/null || true)"
+if [[ -z "$APP_VER" || "$APP_VER" != "$PLUGIN_VER" ]]; then
+  echo "[check] 失败：build_app.sh 版本号（${APP_VER:-空}）与 plugin/plugin.json（${PLUGIN_VER:-空}）不一致" >&2
+  exit 1
+fi
+# 守住「不聊天绝不联网」红线：URLSession 仅允许出现在 QuickChatService.swift，3D 前端目录不含外链资源
+NON_CHAT_NET="$(grep -rl "URLSession" "$ROOT_DIR/app/Sources" | grep -v "QuickChatService\.swift$" || true)"
+if [[ -n "$NON_CHAT_NET" ]]; then
+  echo "[check] 失败：除 QuickChatService.swift 外禁止引入 URLSession 联网调用：$NON_CHAT_NET" >&2
+  exit 1
+fi
+if grep -rnE "https?://" "$ROOT_DIR/assets/vrm_web" --exclude-dir=vendor >/dev/null 2>&1; then
+  echo "[check] 失败：assets/vrm_web 禁止引用远程 http(s) 资源" >&2
+  exit 1
+fi
 
 echo "[check] 3/6 运行 Swift 编译与单元测试（含并发与压测矩阵）..."
 TEST_ARGS=(--package-path "$ROOT_DIR/app")

@@ -3,7 +3,8 @@ set -euo pipefail
 
 # 下载开源 .vrma 动作到本地自用 Application Support（绝不进入 Git 仓库）。
 # 说明：VRM1_Sample.vrm 仅用于本地建模取材（运行时已被 VRMModelCatalog 过滤，不作为展示角色）；
-# 若需直接运行 3D 展示角色，请先打开一次 Releases 里的安装包自动释放内置角色模型。
+# 若需直接运行 3D 展示角色：发布版安装包内置直读，自编译版本可从 Releases 压缩包内的
+# 双子猫娘.app/Contents/Resources/vrm_bundle/models/ 复制内置角色模型到 models/ 目录。
 VRM_ROOT="$HOME/Library/Application Support/GeminiNekoPet/vrm"
 VRM_MODELS_DIR="$VRM_ROOT/models"
 VRM_ANIMS_DIR="$VRM_ROOT/animations"
@@ -44,7 +45,6 @@ OPEN_VRMA_LIST=(
   "quaternius/ual1/Sitting_Exit.vrma"
   "quaternius/ual1/Sitting_Talking_Loop.vrma"
   "quaternius/ual1/Idle_Talking_Loop.vrma"
-  "quaternius/ual1/Punch_Jab.vrma"
   "quaternius/ual2/Idle_FoldArms_Loop.vrma"
   "quaternius/ual2/Yes.vrma"
 )

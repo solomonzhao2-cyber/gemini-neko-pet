@@ -114,7 +114,7 @@ if [ -n "$PAYLOAD_FILE" ]; then
         --data-binary @"$PAYLOAD_FILE" \
         http://x/event 2>/dev/null || echo "000")"
     elif [ -n "$EVENT_ARG" ]; then
-      HTTP_CODE="$(/usr/bin/printf '{"hookEventName":"%s"}' "$EVENT_ARG" | /usr/bin/curl -sS \
+      HTTP_CODE="$(/usr/bin/printf '{"event":"%s"}' "$EVENT_ARG" | /usr/bin/curl -sS \
         --unix-socket "$SOCK_PATH" \
         --connect-timeout 0.15 \
         --max-time 0.65 \

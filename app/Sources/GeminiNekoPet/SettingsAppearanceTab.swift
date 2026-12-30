@@ -38,7 +38,7 @@ struct AppearanceSettingsTab: View {
                     NekoFormDivider()
                 }
 
-                NekoFormRow(title: "本地 3D 资源目录", subtitle: "存放内置 3D 模型与动作文件，方便备份或排查") {
+                NekoFormRow(title: "本地 3D 资源目录", subtitle: "内置 3D 模型随软件直接读取；可放自定义覆盖模型（留空属正常）") {
                     NekoSubtleButton(title: "打开目录…", action: callbacks.onOpenVRMFolder)
                 }
             }

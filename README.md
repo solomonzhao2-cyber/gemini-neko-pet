@@ -6,11 +6,11 @@
 
 ![在客厅沙发上](docs/images/liv_sofa.jpg)
 
-> **这是测试版。** 功能能用，但还没在很多电脑上试过。遇到问题请[提个 issue](../../issues/new/choose)，一句话加一张截图就行。
+> **这是测试版。** 功能能用，但还没在很多电脑上试过。遇到问题请[提个 issue](https://github.com/solomonzhao2-cyber/gemini-neko-pet/issues/new/choose)，点一下「设置 → 关于 → 复制诊断信息」贴进去，再配一句说明或截图就行。
 
 ## 她会做什么
 
-**AI 跑完来叫你。** 支持 Claude Code、Codex、Antigravity，以及 WorkBuddy、Trae（国内版）、CodeBuddy、Qoder。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
+**AI 跑完来叫你。** 支持 Claude Code、Antigravity，以及 Codex、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder（后 5 家目前为**测试中**，暂仅过模拟测试）。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
 
 <img src="docs/images/alert.png" width="420" alt="完成提醒气泡">
 
@@ -26,7 +26,7 @@
 
 <img src="docs/images/panel.png" width="560" alt="右键面板">
 
-**也可以很安静。** 嫌 3D 占地方、费电，就开「简洁模式」：桌面上只留一张 Q 版小图，平时不动，有消息才蹦一下叫你，待机几乎不占 CPU。
+**也可以很安静。** 嫌 3D 占地方、费电，右键点她底栏就能一键切「简洁模式」（或在「设置 → 外观与模型」切换）：桌面上只留一张 Q 版小图，平时不动，有消息才蹦一下叫你，待机几乎不占 CPU；右键点她也能玩逗猫棒、毛线球，坐月亮，荡秋千。
 
 **能聊天（可选）。** 用你自己的 AI 密钥，支持 Gemini、DeepSeek、OpenAI 和本地模型。密钥只存在你电脑上。
 
@@ -36,35 +36,41 @@
 
 需要 macOS 14 或更新。
 
-1. 到 [Releases](../../releases) 下载 `mac.zip`，解压后把「双子猫娘」拖进「应用程序」。
+1. 到 [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases) 下载 `双子猫娘-版本号-mac.zip`，解压后把里面的「双子猫娘.app」拖进「应用程序」。
 2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」（有的系统上叫「取消」，总之别点「移到废纸篓」），再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
+   - 如果系统直接弹「已损坏，无法打开，应移到废纸篓」：这同样是因为未公证包被浏览器加了下载隔离标记，不是没下完整。打开「终端」粘贴下面这行回车再双击即可：
+     ```bash
+     xattr -dr com.apple.quarantine "/Applications/双子猫娘.app"
+     ```
 3. 右键点她，打开功能面板。
 
 **第一次装、或者哪里卡住了，看[使用手册](docs/guide/MANUAL.md)**，里面有一步步的安装说明和常见问题。不放心的话，代码都在这里，可以自己编译（见下文）。
 
 ## 接上你的 AI 工具
 
-右键点她 → 设置 → 伴侣与 AI，在你用的工具旁边点「接入」。Antigravity 默认不改设置（仅在插件被关掉点「打开」时，才会先备份再开启 `~/.gemini/config/config.json` 中对应开关）；其他几家都会先备份你原来的设置；同一个按钮可以取消。没装的工具不会单独列出来。
+右键点她 → 设置 → 伴侣与 AI，在你用的工具旁边点「接入」（设置页一键接入已不依赖苹果命令行工具）。Antigravity 默认不改设置（仅在插件被关掉点「打开」时，才会先备份再开启 `~/.gemini/config/config.json` 中对应开关）；其他几家都会先备份你原来的设置；同一个按钮可以取消。没装的工具不会单独列出来。
 
 <img src="docs/images/connect.png" width="440" alt="设置里的接入按钮">
 
-- Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任（升级或改过配置后也要重新信任一次）。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
+- Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任（桌面版在「设置 → Hooks」；升级或改过配置后也要重新信任一次）。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
 - WorkBuddy、CodeBuddy、Qoder 接完要**完全退出再打开**才生效。
 - Trae 接完要重启，再到它的「设置 → Hooks」里确认新加的配置是启用的。如果那里开了「导入 CLAUDE 中的 Hooks 配置」，Claude Code 和 Trae 只接一个就行，不然会提醒两遍。
-- 除 Antigravity 外，接入都需要苹果的命令行工具，缺的话按钮会带你安装。
-- **卸载 App 前请先取消接入**；开过「开机自动启动」的，也先在设置里关掉。
+- **卸载 App 前**：到「设置 → 关于」点「卸载前一键清理」，自动取消全部接入并关闭开机自启。
 
 <details>
-<summary>想用命令行接入</summary>
+<summary>想用命令行接入（支持全部工具与自定义 CODEX_HOME，需苹果命令行工具）</summary>
 
-先打开一次双子猫娘，再运行（取消接入：把 `--apply` 换成 `--uninstall`）：
+先打开一次双子猫娘，再运行（取消接入：把 `--apply` 换成 `--uninstall`；加 `--dry-run` 仅预览）：
 
 ```bash
+# Claude Code（默认）
 ~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh --apply
-```
 
-```bash
-~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh --apply
+# Codex（自定义目录可在前面加 CODEX_HOME=/你的目录）
+CODEX_HOME="$HOME/.codex" ~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh --apply
+
+# 其他工具：用 --tool 指定 workbuddy / trae / codebuddy / qoder / qoder-cn
+~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh --tool trae --apply
 ```
 
 </details>
@@ -93,7 +99,7 @@ xcode-select --install   # 装过可跳过
 open dist/GeminiNekoPet.app
 ```
 
-3D 模型和动作文件较大，不在仓库里。先打开一次 Releases 里的安装包，它会自动放好；没有模型时会显示 2D 立绘。
+3D 模型和动作文件较大，不在源码仓库里（发布安装包内置直读，不会往你的数据目录复制双份）。自己编译需要 3D 时，可从 Releases 压缩包里的 `双子猫娘.app/Contents/Resources/vrm_bundle/` 复制 `models` 和 `animations` 到 `~/Library/Application Support/GeminiNekoPet/vrm/`；没有模型时会显示 2D 立绘。
 
 改完代码跑 `./scripts/check.sh`，会检查语法、单元测试和打包。
 

@@ -6,11 +6,11 @@ A catgirl who lives on your Mac desktop and calls you when your AI coding agent 
 
 ![On the living room sofa](docs/images/liv_sofa.jpg)
 
-> **This is a test release, and the app's interface is in Chinese only for now.** If you'd like an English version, please [open an issue](../../issues/new/choose).
+> **This is a test release, and the app's interface is in Chinese only for now.** If you'd like an English version, please [open an issue](https://github.com/solomonzhao2-cyber/gemini-neko-pet/issues/new/choose).
 
 ## What she does
 
-- **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code, Codex, Antigravity, WorkBuddy, Trae (China edition), CodeBuddy and Qoder. Click the bubble to go back to that conversation or window.
+- **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code and Antigravity, plus beta support for Codex, WorkBuddy, Trae (China edition), CodeBuddy and Qoder (simulated tests only so far). Click the bubble to go back to that conversation or window.
 - **Has her own 3D living room and bedroom.** She sits at her desk while your agent works, plays games, and changes into pajamas to sleep.
 - **Three characters, three styles.** Gemini, Claude and GPT girls, each with her own way of talking and optional local voice lines, in 3D, chibi animation or simple mode. Switch under 设置 (Settings) → 外观与模型 (Appearance).
 - **Keeps you company.** Desktop toys, a moon seat and a swing in the animated and simple modes, cozy rooms in 3D, and sedentary stretch reminders.
@@ -23,14 +23,14 @@ No charge, no ads, no account. Agent events stay on your Mac. Chat messages go o
 
 Requires macOS 14 or later.
 
-1. Download the `mac.zip` file from [Releases](../../releases), unzip it, and drag the app into Applications.
-2. Open it. macOS will say Apple could not verify it, because the app is not notarized. Click **Done** (or **Cancel**), not **Move to Trash**.
-3. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**. You only need to do this once per version.
-4. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect), then restart the agent. In Codex, also run `/hooks` and trust the new entries (and re-trust after upgrading or changing config). In Trae, check that the new entries are enabled under Settings → Hooks.
+1. Download the `mac.zip` file from [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases), unzip it, and drag `双子猫娘.app` into Applications.
+2. Open it. macOS will say Apple could not verify it, because the app is not notarized. Click **Done** (or **Cancel**), not **Move to Trash**, then go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+   - If macOS says the app is **damaged and can't be opened**, it is usually the browser download quarantine flag on an unnotarized build rather than a corrupt download. Run `xattr -dr com.apple.quarantine "/Applications/双子猫娘.app"` in Terminal and open it again.
+3. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect) (no Xcode Command Line Tools required), then restart the agent. In Codex, also run `/hooks` (or Settings → Hooks in Codex Desktop) and trust the new entries (and re-trust after upgrading or changing config). In Trae, check that the new entries are enabled under Settings → Hooks.
 
-Before deleting the app, disconnect your agents with the same button.
+Before deleting the app, run 设置 (Settings) → 关于 (About) → 卸载前一键清理 (One-click Pre-uninstall Cleanup) to disconnect all agents and disable Launch at Login.
 
-Known limits: the Intel build is untested, every agent except Claude Code and Antigravity has only been tested with simulated events, and the 3D room uses a little over 600 MB of memory.
+Known limits: the Intel build is untested, every agent except Claude Code and Antigravity has only been tested with simulated events, and the 3D room uses a little over 600 MB of memory. If something fails, open 设置 (Settings) → 关于 (About) → 复制诊断信息 (Copy Diagnostics) to paste a redacted summary into an issue.
 
 ## Disclaimer
 

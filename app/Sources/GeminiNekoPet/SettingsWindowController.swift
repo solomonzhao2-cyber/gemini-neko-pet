@@ -63,6 +63,12 @@ final class SettingsViewModel {
     var draftSoundVolume: Double
     var draftVRMStudio: VRMStudioConfig
     var avatarImage: NSImage?
+    var appVersionDisplay: String = DiagnosticsCollector.currentVersionDisplay
+    var isCopyingDiagnostics: Bool = false
+    var diagnosticsCopyNotice: String?
+    var lastDiagnosticsPreview: String?
+    var showDiagnosticsPreview: Bool = false
+    var uninstallCleanupNotice: String?
 
     init(snapshot: PetSnapshot, config: AppConfig, chatMemory: ChatMemoryModel, avatarImage: NSImage? = nil) {
         self.chatMemory = chatMemory
@@ -131,6 +137,9 @@ struct SettingsCallbacks {
 
     let onAcknowledge: () -> Void
     let onOpenAppSupportFolder: () -> Void
+    let onCopyDiagnostics: () -> Void
+    let onOpenReleasesPage: () -> Void
+    let onUninstallCleanup: () -> Void
 }
 
 /// 5 分栏原生 macOS 偏好设置窗口控制器（独立窗口，按需打开，不抢占桌宠悬浮层级）
@@ -145,6 +154,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var lastSyncedPetOpacity: Double
     private var lastSyncedSoundVolume: Float
     private var lastSyncedVRMStudio: VRMStudioConfig
+    private var diagnosticsNoticeClearTask: Task<Void, Never>?
 
     init(
         snapshot: PetSnapshot,
@@ -276,7 +286,29 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.makeKeyAndOrderFront(nil)
     }
 
+    /// 写入诊断复制反馈并管理 2.5 秒自动清理（重复点击时先取消旧任务避免提前清掉新提示）
+    func showDiagnosticsCopyResult(preview: String, notice: String) {
+        diagnosticsNoticeClearTask?.cancel()
+        viewModel.isCopyingDiagnostics = false
+        viewModel.lastDiagnosticsPreview = preview
+        viewModel.diagnosticsCopyNotice = notice
+        diagnosticsNoticeClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.viewModel.diagnosticsCopyNotice = nil
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        diagnosticsNoticeClearTask?.cancel()
+        diagnosticsNoticeClearTask = nil
+        viewModel.diagnosticsCopyNotice = nil
+    }
+
     func close() {
+        diagnosticsNoticeClearTask?.cancel()
+        diagnosticsNoticeClearTask = nil
+        viewModel.diagnosticsCopyNotice = nil
         window?.orderOut(nil)
     }
 

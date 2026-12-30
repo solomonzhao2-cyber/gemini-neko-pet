@@ -162,24 +162,34 @@ struct SkinSettingsCard: View {
     /// 没有模型文件的皮肤不摆出来：公开版不带和服
     private var skins: [PetSkin] { character.skins.filter { isDaily($0) || isReady($0) } }
 
+    /// 只有 1 套日常皮肤且未切到其他皮肤时隐藏空壳卡片，避免白占 160pt 空间显示灰框；有第 2 套皮肤时自动出现
+    private var shouldShowCard: Bool {
+        if skins.count >= 2 { return true }
+        guard is3D, let selected = viewModel.config.selectedVRMModel,
+              let daily = character.skins.first else { return false }
+        return selected != daily.modelFilename && skins.contains { $0.modelFilename == selected }
+    }
+
     var body: some View {
-        SettingsSectionCard(title: "选皮肤") {
-            HStack(spacing: 8) {
-                ForEach(skins) { skin in
-                    let ready = isReady(skin)
-                    PortraitTile(
-                        title: skin.title,
-                        image: skin.image,
-                        note: note(for: skin),
-                        isSelected: ready && isWorn(skin),
-                        isReady: ready
-                    ) {
-                        if viewModel.config.selectedVRMModel == skin.modelFilename && isWorn(skin) { return }
-                        callbacks.onSelectVRMModel(skin.modelFilename)
+        if shouldShowCard {
+            SettingsSectionCard(title: "选皮肤") {
+                HStack(spacing: 8) {
+                    ForEach(skins) { skin in
+                        let ready = isReady(skin)
+                        PortraitTile(
+                            title: skin.title,
+                            image: skin.image,
+                            note: note(for: skin),
+                            isSelected: ready && isWorn(skin),
+                            isReady: ready
+                        ) {
+                            if viewModel.config.selectedVRMModel == skin.modelFilename && isWorn(skin) { return }
+                            callbacks.onSelectVRMModel(skin.modelFilename)
+                        }
                     }
-                }
-                if skins.count < 2 {
-                    PortraitTile(title: "暂无其他皮肤", image: nil, systemImage: "tshirt", note: "", isSelected: false, isReady: false) {}
+                    if skins.count < 2 {
+                        PortraitTile(title: "暂无其他皮肤", image: nil, systemImage: "tshirt", note: "", isSelected: false, isReady: false) {}
+                    }
                 }
             }
         }

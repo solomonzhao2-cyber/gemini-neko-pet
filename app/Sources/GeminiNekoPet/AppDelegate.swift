@@ -8,7 +8,9 @@ import NekoIPC
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let configStore = AppConfigStore()
     lazy var chatMemory = ChatMemoryModel()
-    let vrmCatalog = VRMModelCatalog()
+    let vrmCatalog = VRMModelCatalog(
+        bundledRootURL: Bundle.main.resourceURL?.appendingPathComponent("vrm_bundle", isDirectory: true)
+    )
     lazy var config = configStore.load()
     lazy var stateStore = PetStateStore(config: config)
     lazy var audioManager = AudioManager(config: config)
@@ -43,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingScalePreviewValue: Double?
     var pendingCompletionSoundItems: [String: (token: UUID, item: DispatchWorkItem)] = [:]
     var ipcStartError: String?
+    /// 本次启动以来各 AI 工具收到的提醒事件计数（仅内存，供「复制诊断信息」排查是否收到过 Hook）
+    var agentEventStats: [AgentKind: (count: Int, lastAt: Date)] = [:]
+    /// 切回无法直达对话的应用（如 Antigravity）后，挂在头顶帮助 1 秒定位左侧列表的临时引导目标；点中使查看时间变新后即自动收起
+    var guidedLocatorTarget: (bubbleId: UUID, conversationId: String, baselineViewedAt: Date?)?
     var appearanceObservation: NSKeyValueObservation?
     var lastSignatureLineAt: Date = .distantPast
     static let signatureLineCooldown: TimeInterval = 600
@@ -54,13 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 禁用 macOS App Nap，避免长时间待机后本地 IPC 延迟或定时提醒停摆
         syncPowerActivity()
 
-        // 启动时同步落盘本地 VRM 目录结构与配置
+        // 启动时同步落盘本地 VRM 目录结构与配置（发布包内置 3D 模型直读 vrm_bundle，不再双份拷贝 61MB 到用户目录）
         let isFirstLaunch = !FileManager.default.fileExists(atPath: configStore.fileURL.path)
         vrmCatalog.ensureDirectoriesExist()
-        // 只有发布版安装包里有 vrm_bundle；自己编译的版本没有，这里什么也不做
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("vrm_bundle", isDirectory: true) {
-            vrmCatalog.installBundledAssets(from: bundled)
-        }
+        vrmCatalog.removeSupersededUserCopies()
         if let connect = Bundle.main.resourceURL?.appendingPathComponent("connect", isDirectory: true) {
             ConnectKitInstaller.install(from: connect, to: NekoIPCDefaults.socketDirectoryURL.appendingPathComponent("connect", isDirectory: true))
         }
@@ -117,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.refreshUI(with: self.stateStore.showCustomBubble(
                 title: "我住下啦喵～",
-                body: "右键点我能打开面板。想让我在 AI 跑完时叫你，去「设置 → 伴侣与 AI」点一下「接入」就好！",
+                body: "右键点我打开面板，接 AI 去「设置 → 伴侣与 AI」。嫌 3D 占内存可右键切简洁模式，想听我说话去「声音与语音」开语音！",
                 mood: .celebrating,
                 duration: 15
             ))
@@ -169,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             lastNonMutedSoundMode = config.soundMode
         }
-        configStore.save(config)
+        let saveError = configStore.save(config)
         stateStore.updateConfig(config)
         audioManager.updateConfig(config)
         voiceEngine.updateConfig(config)
@@ -180,7 +183,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if reloadRenderer {
             refreshSettingsCatalogs()
         }
-        refreshUI(with: stateStore.snapshot())
+        if saveError != nil, windowController?.isEffectivelyHidden == false {
+            let snap = stateStore.showCustomBubble(
+                title: "设置没保存成功",
+                body: "写入本地配置文件失败，请检查数据目录读写权限。",
+                mood: .apologizing,
+                duration: 5
+            )
+            refreshUI(with: snap)
+        } else {
+            refreshUI(with: stateStore.snapshot())
+        }
     }
 
     /// 始终不让系统把我们打入休眠（否则提醒会迟到）；简洁模式放宽延迟要求，让系统合并唤醒来省电

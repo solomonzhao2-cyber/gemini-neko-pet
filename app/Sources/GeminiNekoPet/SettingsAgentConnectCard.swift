@@ -10,6 +10,7 @@ final class AgentConnectModel {
     private(set) var statuses: [AgentKind: AgentConnector.Status] = [:]
     private(set) var outcomes: [AgentKind: AgentConnector.Outcome] = [:]
     private(set) var busyAgent: AgentKind?
+    private(set) var isCleaningAll: Bool = false
     private let connector: AgentConnector
 
     init(connector: AgentConnector = AgentConnector(
@@ -24,7 +25,7 @@ final class AgentConnectModel {
     }
 
     func perform(on agent: AgentKind) {
-        guard busyAgent == nil else { return }
+        guard busyAgent == nil, !isCleaningAll else { return }
         busyAgent = agent
         outcomes[agent] = nil
         let connector = connector
@@ -37,6 +38,37 @@ final class AgentConnectModel {
             busyAgent = nil
             refresh()
         }
+    }
+
+    /// 卸载前一键清理：断开所有已接入/失效/旧版/被关闭的 AI 工具，防止与单工具点击并发写同一文件
+    func disconnectAllActive() async -> (disconnected: [AgentKind], failed: [(AgentKind, String)]) {
+        guard busyAgent == nil, !isCleaningAll else { return ([], []) }
+        isCleaningAll = true
+        defer {
+            isCleaningAll = false
+            refresh()
+        }
+        let connector = connector
+        let activeAgents = AgentKind.allCases.filter { agent in
+            let st = connector.status(of: agent)
+            return st != .toolMissing && st != .disconnected
+        }
+        guard !activeAgents.isEmpty else { return ([], []) }
+        return await Task.detached {
+            var disconnected: [AgentKind] = []
+            var failed: [(AgentKind, String)] = []
+            for agent in activeAgents {
+                switch connector.disconnect(agent) {
+                case .done:
+                    disconnected.append(agent)
+                case .failed(let reason):
+                    failed.append((agent, reason))
+                case .needsCommandLineTools:
+                    failed.append((agent, "缺少苹果命令行工具"))
+                }
+            }
+            return (disconnected, failed)
+        }.value
     }
 
     /// 弹出系统自己的安装窗口，由用户确认
@@ -62,7 +94,7 @@ struct AgentConnectCard: View {
                         Text("本地提醒通道启动失败，当前收不到任何 AI 提醒")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(Color(red: 0.96, green: 0.36, blue: 0.42))
-                        Text("\(ipcStartError)。请检查数据目录权限或退出重开后再试。")
+                        Text("\(ipcStartError)。请检查数据目录权限或退出重开；如反复出现，可到「关于」页点「复制诊断信息」反馈。")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -91,17 +123,21 @@ struct AgentConnectCard: View {
         .onAppear { model.refresh() }
     }
 
+    /// 尚未在真实软件中实测验证的工具（仅展示层标注「测试中」，绝不修改 AgentKind.displayName）
+    private static let betaAgents: Set<AgentKind> = [.codex, .workBuddy, .trae, .codeBuddy, .qoder]
+
     @ViewBuilder private func row(_ agent: AgentKind) -> some View {
         let status = model.statuses[agent] ?? .toolMissing
         let needsTools = model.outcomes[agent] == .needsCommandLineTools
-        NekoFormRow(title: agent.displayName, subtitle: subtitle(agent, status)) {
+        let titleText = Self.betaAgents.contains(agent) ? "\(agent.displayName)（测试中）" : agent.displayName
+        NekoFormRow(title: titleText, subtitle: subtitle(agent, status)) {
             if needsTools {
                 NekoSubtleButton(title: "安装命令行工具", isProminent: true, action: model.installCommandLineTools)
             }
             NekoSubtleButton(
                 title: model.busyAgent == agent ? "请稍等…" : buttonTitle(status),
                 isProminent: !needsTools && (status == .disconnected || status == .broken || status == .outdated || status == .disabled),
-                isDisabled: status == .toolMissing || model.busyAgent != nil
+                isDisabled: status == .toolMissing || model.busyAgent != nil || model.isCleaningAll
             ) {
                 model.perform(on: agent)
             }
@@ -132,7 +168,7 @@ struct AgentConnectCard: View {
         case .disabled: return "插件在 \(agent.displayName) 里被关掉了，现在收不到它的消息。点一下打开，会先备份设置"
         case .outdated: return "接的是旧版，弹权限时叫你会慢好几秒，更新一下就好"
         case .connected:
-            if agent == .codex { return "已写好。还要在 Codex 里输入 /hooks，把新加的几条设为信任，她才会叫你；升级或改过配置后也要重新信任一次" }
+            if agent == .codex { return "已写好。还要在 Codex 里输入 /hooks，把新加的几条设为信任（桌面版在 设置 → Hooks），她才会叫你；升级或改过配置后也要重新信任一次" }
             guard model.outcomes[agent] == .done else { return "已接上。跑完会叫你" }
             switch agent {
             case .trae: return "已写好。重启 Trae，再到它的 设置 → Hooks 里确认新加的配置是启用的"

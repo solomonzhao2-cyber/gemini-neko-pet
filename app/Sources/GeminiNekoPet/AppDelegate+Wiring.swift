@@ -1,5 +1,6 @@
 import AppKit
 import NekoCore
+import NekoIPC
 
 /// 子控制器装配工厂（保持与原启动序列完全一致的 lazy 依赖与 [weak self] 捕获语义）
 extension AppDelegate {
@@ -293,6 +294,15 @@ extension AppDelegate {
                 guard let self else { return }
                 let dir = self.configStore.fileURL.deletingLastPathComponent()
                 NSWorkspace.shared.open(dir)
+            },
+            onCopyDiagnostics: { [weak self] in
+                self?.handleCopyDiagnostics()
+            },
+            onOpenReleasesPage: {
+                NSWorkspace.shared.open(DiagnosticsCollector.releasesPageURL)
+            },
+            onUninstallCleanup: { [weak self] in
+                self?.handleUninstallCleanup()
             }
         )
         return SettingsWindowController(
@@ -302,6 +312,138 @@ extension AppDelegate {
             avatarImage: assetLoader.portraitImage(for: config.personaVoice),
             callbacks: settingsCallbacks
         )
+    }
+
+    /// 后台采集脱敏诊断摘要并写入剪贴板（防连点，不阻塞主线程）
+    func handleCopyDiagnostics() {
+        guard let settingsWC = settingsWindowController,
+              !settingsWC.viewModel.isCopyingDiagnostics else { return }
+        settingsWC.viewModel.isCopyingDiagnostics = true
+        settingsWC.viewModel.diagnosticsCopyNotice = nil
+
+        let now = Date()
+        let eventStats: [DiagnosticsAgentEventStat] = agentEventStats.map { agent, record in
+            DiagnosticsAgentEventStat(
+                agent: agent,
+                count: record.count,
+                secondsSinceLast: max(0, Int(now.timeIntervalSince(record.lastAt)))
+            )
+        }
+        let renderModeLabel: String = {
+            switch config.renderMode {
+            case .vrm: return "vrm"
+            case .lite: return config.animatesChibi ? "animated" : "lite"
+            case .sprite: return "sprite"
+            }
+        }()
+        let snapshot = DiagnosticsAppSnapshot(
+            appVersion: DiagnosticsCollector.currentShortVersion,
+            appBuild: DiagnosticsCollector.currentBuildNumber,
+            bundlePath: Bundle.main.bundlePath,
+            screenCount: NSScreen.screens.count,
+            characterId: PetCharacter.current(in: config).rawValue,
+            renderMode: renderModeLabel,
+            displayMode: config.displayMode.rawValue,
+            roomScene: config.roomScene.rawValue,
+            roomWindowSize: config.roomWindowSizePreset.rawValue,
+            vrmQuality: config.vrmQualityMode.rawValue,
+            selectedVRMModel: config.selectedVRMModel,
+            isVRMFailedFallback: windowController?.isVRMFailedFallback ?? false,
+            lastVRMFallbackReason: windowController?.lastVRMFallbackReason,
+            soundMode: config.soundMode.rawValue,
+            voiceEnabled: config.voiceEnabled,
+            offlineFallbackEnabled: config.offlineFallbackSoundEnabled,
+            muteWhenSourceAppActive: config.muteWhenSourceAppActive,
+            autoHideInFullscreen: config.autoHideInFullscreen,
+            interactionLocked: config.interactionLocked,
+            roomReadingDodgeEnabled: config.roomReadingDodgeEnabled,
+            isHiddenByUser: windowController?.isHiddenByUser ?? false,
+            isHiddenByFullscreen: windowController?.isHiddenByFullscreen ?? false,
+            approvalReminderEnabled: config.approvalReminderEnabled,
+            replyDigestEnabled: config.replyDigestEnabled,
+            sedentaryReminderEnabled: config.sedentaryReminderEnabled,
+            quickChatEnabled: config.quickChatEnabled,
+            quickChatBaseURL: config.quickChatBaseURL,
+            launchAtLoginStatus: DiagnosticsCollector.launchAtLoginLabel(launchAtLoginStatus),
+            hotKeyStatus: DiagnosticsCollector.hotKeyLabel(hotKeyStatus),
+            ipcServerRunning: socketServer != nil,
+            ipcStartError: ipcStartError,
+            socketPath: NekoIPCDefaults.socketPath,
+            appSupportDirectory: configStore.fileURL.deletingLastPathComponent(),
+            vrmRootDirectory: vrmCatalog.rootURL,
+            bundledVRMRootDirectory: vrmCatalog.bundledRootURL,
+            agentEventStats: eventStats
+        )
+
+        Task {
+            let report = await Task.detached(priority: .userInitiated) {
+                DiagnosticsCollector.collectReport(from: snapshot)
+            }.value
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report, forType: .string)
+            self.settingsWindowController?.showDiagnosticsCopyResult(
+                preview: report,
+                notice: "已复制脱敏诊断摘要，可直接粘贴到 GitHub 问题反馈（点「预览内容」可核对）"
+            )
+        }
+    }
+
+    /// 卸载前一键清理：sheet 二次确认后断开所有已接入 AI 工具并关闭开机自启（不删配置与聊天记忆）
+    func handleUninstallCleanup() {
+        guard let settingsWC = settingsWindowController,
+              !settingsWC.viewModel.agentConnect.isCleaningAll,
+              settingsWC.viewModel.agentConnect.busyAgent == nil else { return }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "准备卸载双子猫娘？"
+        alert.informativeText = "这会自动取消所有已接入 AI 工具的配置，并关闭开机自动启动（不会删除你的配置与聊天记忆）。之后直接退出并把 App 拖进废纸篓即可。"
+        alert.addButton(withTitle: "开始清理")
+        alert.addButton(withTitle: "取消")
+
+        let executeCleanup: () -> Void = { [weak self] in
+            guard let self, let swc = self.settingsWindowController else { return }
+            swc.viewModel.uninstallCleanupNotice = nil
+            Task { @MainActor in
+                let result = await swc.viewModel.agentConnect.disconnectAllActive()
+                var loginNote: String?
+                if LaunchAtLoginManager.currentStatus().isEnabled {
+                    let nextStatus = LaunchAtLoginManager.setEnabled(false)
+                    self.launchAtLoginStatus = nextStatus
+                    swc.viewModel.launchAtLoginStatus = nextStatus
+                    if case .failed(let msg) = nextStatus {
+                        loginNote = "关闭开机自启失败（\(msg)）"
+                    } else {
+                        loginNote = "已关闭开机自启"
+                    }
+                }
+                self.refreshUI(with: self.stateStore.snapshot())
+
+                var parts: [String] = []
+                if !result.disconnected.isEmpty {
+                    let names = result.disconnected.map(\.displayName).joined(separator: "、")
+                    parts.append("已取消接入：\(names)")
+                }
+                if let loginNote { parts.append(loginNote) }
+                if !result.failed.isEmpty {
+                    let errs = result.failed.map { "\($0.0.displayName)（\($0.1)）" }.joined(separator: "；")
+                    parts.append("部分清理失败：\(errs)")
+                }
+                if parts.isEmpty {
+                    swc.viewModel.uninstallCleanupNotice = "检查完毕：当前没有已接入的工具或开机自启项，可以直接退出并拖进废纸篓。"
+                } else {
+                    swc.viewModel.uninstallCleanupNotice = parts.joined(separator: "；")
+                }
+            }
+        }
+
+        if let hostWindow = settingsWC.currentWindow {
+            alert.beginSheetModal(for: hostWindow) { response in
+                if response == .alertFirstButtonReturn { executeCleanup() }
+            }
+        } else if alert.runModal() == .alertFirstButtonReturn {
+            executeCleanup()
+        }
     }
 
     func makeQuickActionController(initialSnapshot: PetSnapshot) -> QuickActionOverlayController {

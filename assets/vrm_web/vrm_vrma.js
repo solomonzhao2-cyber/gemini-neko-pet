@@ -21,7 +21,6 @@ const CORE_VRMA_FILES = [
   'Stretch_Yawn.vrma',
   'Wave_Hello.vrma',
   'Happy_Cheer.vrma',
-  'Punch_Jab.vrma',
   'Idle_FoldArms_Loop.vrma',
   'Idle_Talking_Loop.vrma'
 ];

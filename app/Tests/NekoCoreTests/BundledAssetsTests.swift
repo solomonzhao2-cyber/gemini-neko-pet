@@ -55,4 +55,44 @@ struct BundledAssetsTests {
         #expect(try String(contentsOf: mine, encoding: .utf8) == "mine")
         #expect(try fm.contentsOfDirectory(atPath: catalog.modelsDirectoryURL.path).sorted() == ["mine.vrm", "old.vrm"])
     }
+
+    @Test("直读包内 vrm_bundle：用户目录为空时不短路且免复制；同名去重；仅在包内有新版时移除遗留旧副本")
+    func directReadBundledAssetsAndSafeSupersededCleanup() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("neko-direct-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let bundle = base.appendingPathComponent("vrm_bundle")
+        let userRoot = base.appendingPathComponent("vrm")
+        for folder in ["models", "animations"] {
+            try fm.createDirectory(at: bundle.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try Data("new-bundled".utf8).write(to: bundle.appendingPathComponent("models/gemini_tripo.vrm"))
+        try Data("claude".utf8).write(to: bundle.appendingPathComponent("models/claude_lady.vrm"))
+        try Data("walk".utf8).write(to: bundle.appendingPathComponent("animations/Walk_Loop.vrma"))
+
+        // 1) 用户目录尚未创建时也能直读包内资源，且不在用户目录留下副本
+        let directCatalog = VRMModelCatalog(rootURL: userRoot, bundledRootURL: bundle)
+        #expect(directCatalog.scanModels().map(\.relativePath) == ["claude_lady.vrm", "gemini_tripo.vrm"])
+        #expect(directCatalog.scanAnimations() == ["Walk_Loop.vrma"])
+        #expect(!fm.fileExists(atPath: userRoot.path))
+
+        // 2) 用户目录有同名自定义覆盖与额外模型时，合并去重不翻倍
+        directCatalog.ensureDirectoriesExist()
+        let userGemini = directCatalog.modelsDirectoryURL.appendingPathComponent("gemini_tripo.vrm")
+        let userExtra = directCatalog.modelsDirectoryURL.appendingPathComponent("custom.vrm")
+        try Data("abc".utf8).write(to: userGemini) // 模拟旧安装包副本（SHA-256 命中）
+        try Data("abc".utf8).write(to: userExtra)  // 模拟包内不存在的自定义文件
+        #expect(directCatalog.scanModels().map(\.relativePath) == ["claude_lady.vrm", "custom.vrm", "gemini_tripo.vrm"])
+
+        // 3) 无 bundledRootURL 的自编译环境绝不误删用户唯一模型
+        let selfBuiltCatalog = VRMModelCatalog(rootURL: userRoot, bundledRootURL: nil)
+        selfBuiltCatalog.removeSupersededUserCopies(superseded: ["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"])
+        #expect(fm.fileExists(atPath: userGemini.path))
+
+        // 4) 有 bundledRootURL 时只移除包内存在新版替代的旧副本，包内无替代的 custom.vrm 完好保留
+        directCatalog.removeSupersededUserCopies(superseded: ["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"])
+        #expect(!fm.fileExists(atPath: userGemini.path))
+        #expect(fm.fileExists(atPath: userExtra.path))
+        #expect(directCatalog.scanModels().map(\.relativePath) == ["claude_lady.vrm", "custom.vrm", "gemini_tripo.vrm"])
+    }
 }

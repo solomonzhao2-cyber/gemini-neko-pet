@@ -247,4 +247,109 @@ struct AgentConnectorTests {
         #expect(swiftList.count == swiftTargets.count)
         #expect(swiftTargets == scriptTargets)
     }
+
+    @Test("只读配置文件 444 与只读目录 555 拒绝强改且不留垃圾备份，0600 敏感文件权限保留，含 $ 与单引号路径不误报 broken")
+    func readOnlyProtectionPermissionsAndSpecialPathEscaping() throws {
+        let fm = FileManager.default
+        let (home, _, connector) = try makeSandbox()
+        defer {
+            // 清理前先恢复目录/文件权限，确保临时目录能删干净
+            let roDir = home.appendingPathComponent(".codex")
+            let roFile = home.appendingPathComponent(".claude/settings.json")
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
+            try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: roFile.path)
+            try? fm.removeItem(at: home)
+        }
+
+        // 1) 444 只读文件拒绝修改且不生成备份
+        let claudeDir = home.appendingPathComponent(".claude")
+        let claudeSettings = claudeDir.appendingPathComponent("settings.json")
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try Data(#"{"keep":"readonly"}"#.utf8).write(to: claudeSettings)
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: claudeSettings.path)
+        guard case .failed(let roReason) = connector.connect(.claudeCode) else {
+            Issue.record("只读配置文件必须拒绝强改")
+            return
+        }
+        #expect(roReason.contains("只读"))
+        #expect(try String(contentsOf: claudeSettings, encoding: .utf8) == #"{"keep":"readonly"}"#)
+        let claudeFiles = try fm.contentsOfDirectory(atPath: claudeDir.path)
+        #expect(!claudeFiles.contains { $0.contains(".bak.") })
+
+        // 2) 0600 敏感文件正常接入后仍严格保持 0600 权限且斜杠不转义
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: claudeSettings.path)
+        #expect(connector.connect(.claudeCode) == .done)
+        #expect(try fm.attributesOfItem(atPath: claudeSettings.path)[.posixPermissions] as? Int == 0o600)
+        let savedText = try String(contentsOf: claudeSettings, encoding: .utf8)
+        #expect(!savedText.contains("\\/"))
+
+        // 3) 555 只读目录返回中文权限错误（无 Python Traceback）
+        let codexDir = home.appendingPathComponent(".codex")
+        try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: codexDir.path)
+        guard case .failed(let dirReason) = connector.connect(.codex) else {
+            Issue.record("只读目录应当失败")
+            return
+        }
+        #expect(dirReason.contains("权限"))
+        #expect(!dirReason.contains("Traceback"))
+
+        // 4) 路径同时含 $ 和单引号 ' 时，写入后状态应为 connected（不误报 broken）
+        let trickyBase = fm.temporaryDirectory.appendingPathComponent("neko-O'Brien$1-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: trickyBase) }
+        let trickyHome = trickyBase.appendingPathComponent("home")
+        let trickyKit = trickyBase.appendingPathComponent("kit")
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        try fm.createDirectory(at: trickyHome.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: trickyKit, withIntermediateDirectories: true)
+        try fm.copyItem(at: repo.appendingPathComponent("plugin"), to: trickyKit.appendingPathComponent("plugin"))
+        let trickyConnector = AgentConnector(home: trickyHome, kit: trickyKit)
+        #expect(trickyConnector.connect(.claudeCode) == .done)
+        #expect(trickyConnector.status(of: .claudeCode) == .connected)
+        #expect(trickyConnector.disconnect(.claudeCode) == .done)
+        #expect(trickyConnector.status(of: .claudeCode) == .disconnected)
+    }
+
+    @Test("全 7 个工具：原生 Swift 与 install_claude_hook.sh 产出的 JSON 语义完全一致")
+    func swiftAndShellScriptProduceIdenticalHookJSON() throws {
+        let fm = FileManager.default
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let scriptPath = repo.appendingPathComponent("scripts/install_claude_hook.sh").path
+        let dispatchURL = repo.appendingPathComponent("plugin/hooks/dispatch.sh")
+
+        let allTools = ["claude", "codex", "workbuddy", "trae", "codebuddy", "qoder", "qoder-cn"]
+        let tmp = fm.temporaryDirectory.appendingPathComponent("neko-parity-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        for tool in allTools {
+            let swiftFile = tmp.appendingPathComponent("\(tool)-swift.json")
+            let shellFile = tmp.appendingPathComponent("\(tool)-shell.json")
+            let seed = #"{"keep":"中文/path"}"#
+            try Data(seed.utf8).write(to: swiftFile)
+            try Data(seed.utf8).write(to: shellFile)
+
+            try HookConfigEditor.applyBatch(
+                targets: [(tool: tool, settingsURL: swiftFile)],
+                dispatchScriptURL: dispatchURL,
+                install: true
+            )
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            proc.arguments = [scriptPath, "--tool", tool, "--settings", shellFile.path, "--apply"]
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try proc.run()
+            proc.waitUntilExit()
+            #expect(proc.terminationStatus == 0, "shell 脚本对工具 \(tool) 应当成功")
+
+            let swiftObj = try JSONSerialization.jsonObject(with: Data(contentsOf: swiftFile)) as? NSDictionary
+            let shellObj = try JSONSerialization.jsonObject(with: Data(contentsOf: shellFile)) as? NSDictionary
+            #expect(swiftObj == shellObj, "工具 \(tool) 的 Swift 与 Shell 产出不一致")
+        }
+    }
 }

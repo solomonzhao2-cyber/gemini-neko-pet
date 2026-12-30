@@ -1,52 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 安全幂等的 AI 工具 Hooks 安装与卸载脚本，默认接 Claude Code；其他家配置结构相同，用 NEKO_HOOK_TOOL 指定
-# （codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
+# 安全幂等的 AI 工具 Hooks 安装与卸载脚本，默认接 Claude Code；其他家配置结构相同，可用 --tool 或 NEKO_HOOK_TOOL 指定
+# （claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
 # 特点：
-# 1) 默认 --dry-run，仅打印变更预览，绝不触碰用户 ~/.claude/settings.json；
-# 2) --apply / --uninstall 实际落盘前校验合法 JSON、带时间戳备份原文件并原子替换；
+# 1) 默认 --dry-run，仅打印变更预览，绝不触碰目标配置文件；
+# 2) --apply / --uninstall 实际落盘前校验合法 JSON、拒绝只读锁与失效软链、带时间戳备份原文件并 0600 原子替换；
 # 3) 精准按本仓库 dispatch.sh 路径识别幂等更新/卸载，完整保留用户其他 hooks 与设置。
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DISPATCH_SCRIPT="$ROOT_DIR/plugin/hooks/dispatch.sh"
+SCRIPT_NAME="$(basename "$0")"
 TOOL="${NEKO_HOOK_TOOL:-claude}"
-TAG="install_${TOOL}_hook"
-case "$TOOL" in
-  claude) TOOL_NAME="Claude Code"; DEFAULT_SETTINGS="$HOME/.claude/settings.json" ;;
-  codex) TOOL_NAME="Codex"; DEFAULT_SETTINGS="${CODEX_HOME:-$HOME/.codex}/hooks.json" ;;
-  workbuddy) TOOL_NAME="WorkBuddy"; DEFAULT_SETTINGS="$HOME/.workbuddy/settings.json" ;;
-  trae) TOOL_NAME="Trae 国内版"; DEFAULT_SETTINGS="$HOME/.trae-cn/hooks.json" ;;
-  codebuddy) TOOL_NAME="CodeBuddy"; DEFAULT_SETTINGS="$HOME/.codebuddy/settings.json" ;;
-  qoder) TOOL_NAME="Qoder"; DEFAULT_SETTINGS="$HOME/.qoder/settings.json" ;;
-  qoder-cn) TOOL_NAME="Qoder 国内版"; DEFAULT_SETTINGS="$HOME/.qoder-cn/settings.json" ;;
-  *) echo "[install_hook] 错误：不认识的工具 $TOOL" >&2; exit 2 ;;
-esac
-SETTINGS_PATH="$DEFAULT_SETTINGS"
+SETTINGS_PATH=""
+EXPLICIT_SETTINGS=0
+CREATE_DIR=0
 MODE="install"
-DRY_RUN=1
 EXPLICIT_APPLY=0
+EXPLICIT_UNINSTALL=0
 EXPLICIT_DRY_RUN=0
-
-usage() {
-  cat <<EOF
-用法：
-  ./scripts/$TAG.sh [选项]
-
-选项：
-  --dry-run            仅预览将要写入或移除的 JSON 差异，不修改任何文件（默认）
-  --apply              备份现有配置并幂等写入 $TOOL_NAME Hooks
-  --uninstall          备份现有配置并仅移除 双子猫娘写入的 Hooks（可与 --dry-run 组合预览）
-  --settings <路径>    指定目标配置文件路径（默认：$DEFAULT_SETTINGS）
-  -h, --help           显示本帮助信息
-
-示例：
-  ./scripts/$TAG.sh                     # 预览安装 diff（默认 --dry-run）
-  ./scripts/$TAG.sh --apply             # 备份并安装到 $DEFAULT_SETTINGS
-  ./scripts/$TAG.sh --uninstall --dry-run
-  ./scripts/$TAG.sh --uninstall         # 备份并干净卸载
-EOF
-}
+SHOW_HELP=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,26 +34,117 @@ while [[ $# -gt 0 ]]; do
       ;;
     --uninstall)
       MODE="uninstall"
+      EXPLICIT_UNINSTALL=1
+      shift
+      ;;
+    --tool)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "[install_hook] 错误：--tool 需要指定工具名（claude/codex/workbuddy/trae/codebuddy/qoder/qoder-cn）" >&2
+        exit 2
+      fi
+      TOOL="$2"
+      shift 2
+      ;;
+    --tool=*)
+      TOOL="${1#--tool=}"
+      if [[ -z "$TOOL" ]]; then
+        echo "[install_hook] 错误：--tool 不能为空（claude/codex/workbuddy/trae/codebuddy/qoder/qoder-cn）" >&2
+        exit 2
+      fi
       shift
       ;;
     --settings)
-      if [[ $# -lt 2 ]]; then
-        echo "[$TAG] 错误：--settings 需要指定文件路径" >&2
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "[install_hook] 错误：--settings 需要指定文件路径" >&2
         exit 2
       fi
       SETTINGS_PATH="$2"
+      EXPLICIT_SETTINGS=1
       shift 2
       ;;
+    --settings=*)
+      SETTINGS_PATH="${1#--settings=}"
+      if [[ -z "$SETTINGS_PATH" ]]; then
+        echo "[install_hook] 错误：--settings 不能为空" >&2
+        exit 2
+      fi
+      EXPLICIT_SETTINGS=1
+      shift
+      ;;
+    --create-dir)
+      CREATE_DIR=1
+      shift
+      ;;
     -h|--help)
-      usage
-      exit 0
+      SHOW_HELP=1
+      shift
       ;;
     *)
-      echo "[$TAG] 未知参数：$1（使用 --help 查看用法）" >&2
+      echo "[install_hook] 未知参数：$1（使用 --help 查看用法）" >&2
       exit 2
       ;;
   esac
 done
+
+TAG="install_${TOOL}_hook"
+# WHY-NOT: 保持以下 case "$TOOL" in ... DEFAULT_SETTINGS="..." 单行格式，单测 AgentConnectorTests 会逐行校验前后端路径一致。
+case "$TOOL" in
+  claude) TOOL_NAME="Claude Code"; DEFAULT_SETTINGS="$HOME/.claude/settings.json" ;;
+  codex) TOOL_NAME="Codex"; DEFAULT_SETTINGS="${CODEX_HOME:-$HOME/.codex}/hooks.json" ;;
+  workbuddy) TOOL_NAME="WorkBuddy"; DEFAULT_SETTINGS="$HOME/.workbuddy/settings.json" ;;
+  trae) TOOL_NAME="Trae 国内版"; DEFAULT_SETTINGS="$HOME/.trae-cn/hooks.json" ;;
+  codebuddy) TOOL_NAME="CodeBuddy"; DEFAULT_SETTINGS="$HOME/.codebuddy/settings.json" ;;
+  qoder) TOOL_NAME="Qoder"; DEFAULT_SETTINGS="$HOME/.qoder/settings.json" ;;
+  qoder-cn) TOOL_NAME="Qoder 国内版"; DEFAULT_SETTINGS="$HOME/.qoder-cn/settings.json" ;;
+  *) echo "[install_hook] 错误：不认识的工具 $TOOL（可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）" >&2; exit 2 ;;
+esac
+
+if [[ "$EXPLICIT_SETTINGS" -eq 0 ]]; then
+  SETTINGS_PATH="$DEFAULT_SETTINGS"
+fi
+
+usage() {
+  cat <<EOF
+用法：
+  ./scripts/$SCRIPT_NAME [选项]
+
+选项：
+  --tool <工具>        指定 AI 工具（默认：$TOOL；可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
+  --dry-run            仅预览将要写入或移除的 JSON 差异，不修改任何文件（默认；可与 --uninstall 组合预览卸载）
+  --apply              备份现有配置并幂等写入 $TOOL_NAME Hooks（不可与 --dry-run 或 --uninstall 同时使用）
+  --uninstall          备份现有配置并仅移除双子猫娘写入的 Hooks（可与 --dry-run 组合预览）
+  --settings <路径>    指定目标配置文件路径（支持 --settings=路径，默认：$DEFAULT_SETTINGS）
+  --create-dir         配合 --settings 使用：目标父目录不存在时允许自动创建
+  -h, --help           显示本帮助信息
+
+环境变量：
+  CODEX_HOME           接 Codex 时若自定义了配置目录，可传 CODEX_HOME=/自定义路径 ./scripts/install_codex_hook.sh --apply
+  NEKO_HOOK_TOOL       等价于 --tool
+
+示例：
+  ./scripts/$SCRIPT_NAME                     # 预览安装 diff（默认 --dry-run）
+  ./scripts/$SCRIPT_NAME --apply             # 备份并安装到 $DEFAULT_SETTINGS
+  ./scripts/install_claude_hook.sh --tool trae --apply
+  CODEX_HOME=~/my-codex ./scripts/install_codex_hook.sh --apply
+  ./scripts/$SCRIPT_NAME --uninstall --dry-run
+  ./scripts/$SCRIPT_NAME --uninstall         # 备份并干净卸载
+EOF
+}
+
+if [[ "$SHOW_HELP" -eq 1 ]]; then
+  usage
+  exit 0
+fi
+
+# 严格拦截互斥参数，避免修改历史命令时静默覆盖或误写盘（保留合法的 --uninstall --dry-run 预览组合）
+if [[ "$EXPLICIT_APPLY" -eq 1 && "$EXPLICIT_UNINSTALL" -eq 1 ]]; then
+  echo "[$TAG] 错误：--apply 与 --uninstall 不能同时使用（使用 --help 查看用法）" >&2
+  exit 2
+fi
+if [[ "$EXPLICIT_APPLY" -eq 1 && "$EXPLICIT_DRY_RUN" -eq 1 ]]; then
+  echo "[$TAG] 错误：--apply 与 --dry-run 不能同时使用（预览请只用 --dry-run，写入请只用 --apply）" >&2
+  exit 2
+fi
 
 if [[ "$EXPLICIT_DRY_RUN" -eq 1 ]]; then
   DRY_RUN=1
@@ -95,18 +159,13 @@ if [[ "$MODE" == "install" && ! -x "$DISPATCH_SCRIPT" ]]; then
   exit 1
 fi
 
-if [[ "$MODE" == "install" && "$DRY_RUN" -eq 0 && "$SETTINGS_PATH" == "$DEFAULT_SETTINGS" && ! -d "$(dirname "$SETTINGS_PATH")" ]]; then
-  echo "[$TAG] 没找到 $TOOL_NAME 的配置目录：$(dirname "$SETTINGS_PATH")。请先安装并打开一次 $TOOL_NAME，再来接入。" >&2
-  exit 1
-fi
-
 # 没装命令行工具的 Mac 上 python3 只是个空壳，一调用就弹安装窗口，先说清楚再退出
 if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
-  echo "[$TAG] 还缺苹果的命令行工具。请先运行 xcode-select --install，装好后再来接入。" >&2
+  echo "[$TAG] 还缺苹果的命令行工具。请先运行 xcode-select --install（或直接用 App 设置页一键接入，无需命令行工具）。" >&2
   exit 1
 fi
 
-/usr/bin/python3 - "$SETTINGS_PATH" "$DISPATCH_SCRIPT" "$MODE" "$DRY_RUN" "$TOOL" <<'PY'
+/usr/bin/python3 - "$SETTINGS_PATH" "$DISPATCH_SCRIPT" "$MODE" "$DRY_RUN" "$TOOL" "$TOOL_NAME" "$EXPLICIT_SETTINGS" "$CREATE_DIR" <<'PY'
 import copy
 import datetime
 import difflib
@@ -114,6 +173,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -122,6 +182,9 @@ dispatch_script = os.path.abspath(sys.argv[2])
 mode = sys.argv[3]
 dry_run = (sys.argv[4] == "1")
 tool = sys.argv[5]
+tool_name = sys.argv[6]
+explicit_settings = (sys.argv[7] == "1")
+create_dir = (sys.argv[8] == "1")
 tag = f"install_{tool}_hook"
 
 # 需接入的 Claude Code Hook 事件及其 matcher（None 表示不写）
@@ -181,6 +244,7 @@ def is_our_hook_command(cmd: object) -> bool:
         return False
     return (
         dispatch_script in cmd
+        or shlex.quote(dispatch_script) in cmd
         or "gemini-neko-pet/plugin/hooks/dispatch.sh" in cmd
         # 发布版：数据目录里的那份，以及早期直接指向 App 包内的写法
         or "GeminiNekoPet/connect/plugin/hooks/dispatch.sh" in cmd
@@ -216,16 +280,48 @@ def strip_our_entries(event_list: list) -> list:
 if os.path.islink(settings_path) and not os.path.exists(settings_path):
     print(f"[{tag}] 错误：设置文件是一个失效的软链接，已拒绝修改（{settings_path}）", file=sys.stderr)
     sys.exit(1)
+
+settings_parent = os.path.dirname(os.path.abspath(settings_path))
+missing_parent = not os.path.isdir(settings_parent)
+if mode == "install" and missing_parent:
+    if not explicit_settings:
+        msg = f"[{tag}] 没找到 {tool_name} 的配置目录：{settings_parent}。请先安装并打开一次 {tool_name}，再来接入。"
+        if dry_run:
+            print(f"{msg}（当前仅为预览，直接加 --apply 将被拒绝）", file=sys.stderr)
+        else:
+            print(msg, file=sys.stderr)
+            sys.exit(1)
+    elif not create_dir:
+        msg = f"[{tag}] 错误：指定的配置目录不存在（{settings_parent}），请核对路径是否拼错；如确需自动创建请加 --create-dir。"
+        if dry_run:
+            print(f"{msg}（当前仅为预览）", file=sys.stderr)
+        else:
+            print(msg, file=sys.stderr)
+            sys.exit(1)
+
 real_path = os.path.realpath(settings_path)
 
 existed = os.path.exists(settings_path)
 if existed:
+    if os.path.isdir(real_path):
+        print(f"[{tag}] 错误：传入的路径是一个文件夹而不是配置文件，已拒绝修改（{settings_path}）", file=sys.stderr)
+        sys.exit(1)
     try:
         with open(settings_path, "r", encoding="utf-8") as f:
             raw_before = f.read()
+    except PermissionError:
+        print(f"[{tag}] 错误：没有权限读取配置文件，请检查文件权限后再试（{settings_path}）", file=sys.stderr)
+        sys.exit(1)
+    except UnicodeDecodeError:
+        print(f"[{tag}] 错误：目标文件不是有效的 UTF-8 文本，已拒绝修改（{settings_path}）", file=sys.stderr)
+        sys.exit(1)
+    except OSError as exc:
+        print(f"[{tag}] 错误：无法读取配置文件（{settings_path}）：{exc.strerror or exc}", file=sys.stderr)
+        sys.exit(1)
+    try:
         data = json.loads(raw_before) if raw_before.strip() else {}
-    except Exception as exc:
-        print(f"[{tag}] 错误：目标文件不是合法 JSON，已拒绝修改（{settings_path}）：{exc}", file=sys.stderr)
+    except json.JSONDecodeError as exc:
+        print(f"[{tag}] 错误：目标文件不是合法 JSON，已拒绝修改（如包含 // 注释请先去掉；{settings_path}）：{exc}", file=sys.stderr)
         sys.exit(1)
     if not isinstance(data, dict):
         print(f"[{tag}] 错误：目标文件根节点必须是 JSON 对象（{settings_path}）", file=sys.stderr)
@@ -298,7 +394,10 @@ if dry_run:
     )
     sys.stdout.writelines(diff)
     if mode == "install":
-        print(f"\n[{tag}] 如确认无误，请加 --apply 执行备份并落盘。")
+        if missing_parent:
+            print(f"\n[{tag}] 提示：上述配置目录尚未存在，直接执行 --apply 会被拦截。")
+        else:
+            print(f"\n[{tag}] 如确认无误，请加 --apply 执行备份并落盘。")
     else:
         print(f"\n[{tag}] 如确认无误，请去掉 --dry-run 执行备份并卸载。")
     sys.exit(0)
@@ -307,31 +406,62 @@ if not changed:
     print(f"[{tag}] 已是目标状态，无需修改：{settings_path}")
     sys.exit(0)
 
+# 备份与写盘前先检查只读锁，绝不绕过用户特意设置的 chmod 444 只读保护
+if existed:
+    try:
+        st_real = os.stat(real_path)
+    except OSError as exc:
+        print(f"[{tag}] 错误：无法读取配置文件属性（{settings_path}）：{exc.strerror or exc}", file=sys.stderr)
+        sys.exit(1)
+    if (st_real.st_mode & 0o222) == 0 or not os.access(real_path, os.W_OK):
+        print(f"[{tag}] 错误：配置文件被设为只读，已拒绝修改，请先取消只读权限后再试（{settings_path}）", file=sys.stderr)
+        sys.exit(1)
+
 parent_dir = os.path.dirname(real_path)
-os.makedirs(parent_dir, exist_ok=True)
+try:
+    os.makedirs(parent_dir, exist_ok=True)
+except OSError as exc:
+    print(f"[{tag}] 错误：没有权限创建或访问配置目录（{parent_dir}）：{exc.strerror or exc}", file=sys.stderr)
+    sys.exit(1)
+
+if not os.access(parent_dir, os.W_OK):
+    print(f"[{tag}] 错误：没有权限写入配置目录，请检查文件夹读写权限后再试（{parent_dir}）", file=sys.stderr)
+    sys.exit(1)
 
 backup_path = None
 if existed:
+    backup_dir = os.path.dirname(os.path.abspath(settings_path))
+    if not os.access(backup_dir, os.W_OK):
+        print(f"[{tag}] 错误：没有权限在该目录创建备份文件，请检查文件夹读写权限后再试（{backup_dir}）", file=sys.stderr)
+        sys.exit(1)
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     backup_path = f"{settings_path}.bak.{ts}"
     suffix = 1
     while os.path.exists(backup_path):
         backup_path = f"{settings_path}.bak.{ts}.{suffix}"
         suffix += 1
-    shutil.copy2(settings_path, backup_path)
+    try:
+        shutil.copy2(real_path, backup_path)
+    except OSError as exc:
+        print(f"[{tag}] 错误：备份原配置失败，已中止修改（{backup_path}）：{exc.strerror or exc}", file=sys.stderr)
+        sys.exit(1)
 
-fd, tmp_path = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=parent_dir)
+tmp_path = None
 try:
+    fd, tmp_path = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=parent_dir)
     with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
         tmp_file.write(after_canonical)
     if existed:
-        st = os.stat(settings_path)
-        os.chmod(tmp_path, st.st_mode & 0o777)
+        os.chmod(tmp_path, stat.S_IMODE(st_real.st_mode))
     os.replace(tmp_path, real_path)
-except Exception:
-    if os.path.exists(tmp_path):
-        os.unlink(tmp_path)
-    raise
+except OSError as exc:
+    if tmp_path and os.path.exists(tmp_path):
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    print(f"[{tag}] 错误：写入配置文件失败，请检查目录读写权限（{settings_path}）：{exc.strerror or exc}", file=sys.stderr)
+    sys.exit(1)
 
 action_done = "安装完成" if mode == "install" else "卸载完成"
 print(f"[{tag}] {action_done}：{settings_path}")

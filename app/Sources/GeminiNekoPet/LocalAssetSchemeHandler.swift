@@ -3,19 +3,22 @@ import WebKit
 
 /// 自定义本地资源协议处理器
 /// - neko-live2d://vrmapp/...   -> vrm_web（Three.js + @pixiv/three-vrm）
-/// - neko-live2d://vrmlocal/... -> Application Support/GeminiNekoPet/vrm
+/// - neko-live2d://vrmlocal/... -> 优先 Application Support/GeminiNekoPet/vrm，缺失回退直读安装包内 vrm_bundle
 /// WHY-NOT: file:// 下 WebGL/ESM importmap/fetch 加载本地模型与任意用户目录会触发 CORS 或权限拦截；
 /// 必须通过 WKURLSchemeHandler 提供严格防穿越的只读本地资源服务，并禁用 HTTP 缓存以便模型一键热刷新。
 final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
     private let vrmWebRoot: URL?
     private let localVRMRoot: URL
+    private let bundledVRMRoot: URL?
 
     init(
         vrmWebRoot: URL?,
-        localVRMRoot: URL
+        localVRMRoot: URL,
+        bundledVRMRoot: URL? = nil
     ) {
         self.vrmWebRoot = vrmWebRoot?.standardizedFileURL
         self.localVRMRoot = localVRMRoot.standardizedFileURL
+        self.bundledVRMRoot = bundledVRMRoot?.standardizedFileURL
         super.init()
     }
 
@@ -26,35 +29,46 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        let baseRoot: URL
-        switch host {
-        case "vrmapp":
-            guard let vrmWebRoot else { finishWithError(urlSchemeTask, status: 404); return }
-            baseRoot = vrmWebRoot
-        case "vrmlocal":
-            baseRoot = localVRMRoot
-        default:
-            finishWithError(urlSchemeTask, status: 404)
-            return
-        }
-
         let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !rawPath.isEmpty else {
             finishWithError(urlSchemeTask, status: 404)
             return
         }
 
-        let resolvedBase = baseRoot.resolvingSymlinksInPath().standardizedFileURL
-        let targetURL = baseRoot.appendingPathComponent(rawPath).resolvingSymlinksInPath().standardizedFileURL
-        // 严格防路径穿越与符号链接逃逸（禁止 ../ 或软链逃逸到根目录外）
-        let basePrefix = resolvedBase.path.hasSuffix("/") ? resolvedBase.path : (resolvedBase.path + "/")
-        guard targetURL.path.hasPrefix(basePrefix) || targetURL.path == resolvedBase.path else {
-            finishWithError(urlSchemeTask, status: 403)
+        let targetURL: URL
+        switch host {
+        case "vrmapp":
+            guard let vrmWebRoot else { finishWithError(urlSchemeTask, status: 404); return }
+            switch resolveSafeFile(rawPath: rawPath, in: vrmWebRoot) {
+            case .found(let found): targetURL = found
+            case .forbidden: finishWithError(urlSchemeTask, status: 403); return
+            case .notFound: finishWithError(urlSchemeTask, status: 404); return
+            }
+        case "vrmlocal":
+            switch resolveSafeFile(rawPath: rawPath, in: localVRMRoot) {
+            case .found(let found):
+                targetURL = found
+            case .forbidden:
+                // 路径穿越或软链逃逸立即 403，绝不回退查内置目录
+                finishWithError(urlSchemeTask, status: 403)
+                return
+            case .notFound:
+                guard let bundledVRMRoot else {
+                    finishWithError(urlSchemeTask, status: 404)
+                    return
+                }
+                switch resolveSafeFile(rawPath: rawPath, in: bundledVRMRoot) {
+                case .found(let bundledFound): targetURL = bundledFound
+                case .forbidden: finishWithError(urlSchemeTask, status: 403); return
+                case .notFound: finishWithError(urlSchemeTask, status: 404); return
+                }
+            }
+        default:
+            finishWithError(urlSchemeTask, status: 404)
             return
         }
 
-        guard FileManager.default.fileExists(atPath: targetURL.path),
-              let data = try? Data(contentsOf: targetURL) else {
+        guard let data = try? Data(contentsOf: targetURL) else {
             finishWithError(urlSchemeTask, status: 404)
             return
         }
@@ -82,6 +96,27 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
         // 同步本地文件直读，无需额外取消逻辑
+    }
+
+    private enum SafeFileLookup {
+        case found(URL)
+        case notFound
+        case forbidden
+    }
+
+    /// 严格防 ../ 与软链接逃逸的安全只读路径解析
+    private func resolveSafeFile(rawPath: String, in baseRoot: URL) -> SafeFileLookup {
+        let resolvedBase = baseRoot.resolvingSymlinksInPath().standardizedFileURL
+        let targetURL = baseRoot.appendingPathComponent(rawPath).resolvingSymlinksInPath().standardizedFileURL
+        let basePrefix = resolvedBase.path.hasSuffix("/") ? resolvedBase.path : (resolvedBase.path + "/")
+        guard targetURL.path.hasPrefix(basePrefix) || targetURL.path == resolvedBase.path else {
+            return .forbidden
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            return .notFound
+        }
+        return .found(targetURL)
     }
 
     private func finishWithError(_ task: WKURLSchemeTask, status: Int) {

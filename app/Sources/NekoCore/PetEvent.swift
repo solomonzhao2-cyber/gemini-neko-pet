@@ -43,7 +43,7 @@ public enum PetEventKind: String, Codable, Sendable, Equatable {
 }
 
 /// 外部输入事件解析错误
-public enum PetEventParseError: Error, Sendable, Equatable, CustomStringConvertible {
+public enum PetEventParseError: Error, LocalizedError, Sendable, Equatable, CustomStringConvertible {
     case emptyPayload
     case invalidJSON
     case missingEventKind
@@ -59,6 +59,18 @@ public enum PetEventParseError: Error, Sendable, Equatable, CustomStringConverti
             return "缺少 event / type / hookEventName 字段"
         case .unknownEventKind(let raw):
             return "无法识别的事件类型: \(raw)"
+        }
+    }
+
+    public var errorDescription: String? { description }
+
+    /// 供 events.log 与脱敏诊断报告使用的安全短枚举码（绝不包含原始用户输入）
+    public var auditCode: String {
+        switch self {
+        case .emptyPayload: return "empty_payload"
+        case .invalidJSON: return "invalid_json"
+        case .missingEventKind: return "missing_event_kind"
+        case .unknownEventKind: return "unknown_event_kind"
         }
     }
 }

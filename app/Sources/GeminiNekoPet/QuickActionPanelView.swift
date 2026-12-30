@@ -101,6 +101,8 @@ struct QuickActionPanelView: View {
         HStack(spacing: 6) {
             if is2D {
                 pill("more", "square.grid.2x2.fill", "更多", help: "玩具和换样子") { onTurnPage(.more) }
+            } else if inRoom {
+                pill("to_lite_pill", "leaf.fill", "简洁模式", help: "切到平面简洁模式，最省电") { callbacks.onSelectMode(.lite) }
             }
             pill("alerts", "bell.fill", "提醒记录", highlighted: viewModel.snapshot.hasUnreadAlert,
                  help: "看最近的提醒") { onTurnPage(.alerts) }

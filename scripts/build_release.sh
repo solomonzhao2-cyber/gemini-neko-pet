@@ -23,7 +23,7 @@ ANIMATIONS=(
   idle_loop
   Walk_Loop Jog_Fwd_Loop Crouch_Idle_Loop Crouch_Fwd_Loop Jump_Start Jump_Loop Jump_Land
   Sitting_Enter Sitting_Idle_Loop Sitting_Exit Sitting_Talking_Loop
-  Idle_FoldArms_Loop Idle_Talking_Loop Punch_Jab Yes
+  Idle_FoldArms_Loop Idle_Talking_Loop Yes
   Stretch_Yawn Wave_Hello Happy_Cheer
 )
 

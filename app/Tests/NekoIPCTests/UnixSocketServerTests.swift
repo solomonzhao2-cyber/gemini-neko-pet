@@ -411,6 +411,70 @@ struct UnixSocketServerTests {
         #expect(AntigravityReplyReader.lastReply(atPath: NSTemporaryDirectory()) == nil)
     }
 
+    @Test("400 解析异常返回中文错误并触发脱敏 onReject 回调；空 body + Header 不再误判为 Antigravity")
+    func rejectAuditAndNeutralEmptyBodyFallback() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neko-rej-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sockPath = dir.appendingPathComponent("neko.sock").path
+        let collector = EventCollector()
+        let rejectBox = RejectCodeCollector()
+        let server = UnixSocketServer(
+            socketPath: sockPath,
+            dispatchQueue: DispatchQueue(label: "test.ipc.reject"),
+            onEvent: { collector.append($0) },
+            onReject: { rejectBox.append($0) }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // 1) 脏 JSON 返回可读中文提示（绝不裸露 NekoCore.PetEventParseError）并回调 invalid_json
+        let badResp = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: 7\r\n\r\n{broken"
+        )
+        #expect(badResp.contains("HTTP/1.1 400 Bad Request"))
+        #expect(badResp.contains("合法 JSON"))
+        #expect(!badResp.contains("PetEventParseError"))
+        let codes = rejectBox.waitForCount(1, timeout: 1.5)
+        #expect(codes == ["invalid_json"])
+
+        // 2) 空 body + X-Neko-Event: Stop 正常解析为 .stop，但 agent 必须为 nil（不再误算为 antigravity）
+        let emptyResp = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Event: Stop\r\nContent-Length: 0\r\n\r\n"
+        )
+        #expect(emptyResp.contains("HTTP/1.1 200 OK"))
+        let events = collector.waitForCount(1, timeout: 1.5)
+        #expect(events.count == 1)
+        #expect(events[0].kind == .stop)
+        #expect(events[0].agent == nil)
+    }
+
+    private final class RejectCodeCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private let sem = DispatchSemaphore(value: 0)
+        private var items: [String] = []
+        func append(_ code: String) {
+            lock.lock()
+            items.append(code)
+            lock.unlock()
+            sem.signal()
+        }
+        func waitForCount(_ count: Int, timeout: TimeInterval) -> [String] {
+            let deadline = Date().addingTimeInterval(timeout)
+            while true {
+                lock.lock()
+                let snap = items
+                lock.unlock()
+                if snap.count >= count || Date() >= deadline { return snap }
+                _ = sem.wait(timeout: .now() + 0.05)
+            }
+        }
+    }
+
     private func sendRawHTTP(to socketPath: String, request: String) throws -> String {
         try sendChunkedHTTP(to: socketPath, chunks: [request])
     }

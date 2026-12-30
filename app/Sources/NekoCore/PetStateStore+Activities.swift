@@ -108,20 +108,33 @@ extension PetStateStore {
         title: String,
         body: String,
         mood: PetMood = .celebrating,
+        agent: AgentKind? = nil,
+        conversationId: String? = nil,
         duration: TimeInterval? = nil,
         now: Date = Date()
     ) -> PetSnapshot {
         let stay = duration ?? config.bubbleDisplaySeconds
-        currentBubble = BubbleMessage(
+        var bubble = BubbleMessage(
             title: title,
             body: body,
             mood: mood,
             project: nil,
             sourceApp: nil,
+            agent: agent,
             createdAt: now,
             expiresAt: now.addingTimeInterval(stay),
             isAlert: false
         )
+        bubble.conversationId = conversationId
+        currentBubble = bubble
+        lastUpdatedAt = now
+        return snapshot(now: now)
+    }
+
+    /// 按气泡 ID 精确收起（防误关刚到达的新提醒气泡）
+    public func dismissBubble(id: UUID, now: Date = Date()) -> PetSnapshot? {
+        guard currentBubble?.id == id else { return nil }
+        currentBubble = nil
         lastUpdatedAt = now
         return snapshot(now: now)
     }

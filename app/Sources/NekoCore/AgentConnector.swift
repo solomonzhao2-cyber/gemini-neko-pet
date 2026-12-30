@@ -76,7 +76,7 @@ public struct AgentConnector: Sendable {
             .compactMap { $0 as? [[String: Any]] }.joined()
             .compactMap { $0["hooks"] as? [[String: Any]] }.joined()
             .compactMap { $0["command"] as? String }
-            .filter(Self.isOurCommand)
+            .filter(isOurCommand)
         guard !ours.isEmpty else { return .disconnected }
         let allRunnable = ours.allSatisfy { FileManager.default.isExecutableFile(atPath: Self.scriptPath(in: $0)) }
         guard allRunnable else { return .broken }
@@ -86,21 +86,16 @@ public struct AgentConnector: Sendable {
     }
 
     /// 与 install_claude_hook.sh 里的 is_our_hook_command 保持一致
-    private static func isOurCommand(_ command: String) -> Bool {
-        ["gemini-neko-pet/plugin/hooks/dispatch.sh",
-         "GeminiNekoPet/connect/plugin/hooks/dispatch.sh",
-         ".app/Contents/Resources/connect/plugin/hooks/dispatch.sh"].contains { command.contains($0) }
+    private var dispatchScriptPath: String {
+        kit.appendingPathComponent("plugin/hooks/dispatch.sh").standardizedFileURL.path
     }
 
-    /// 写进去的格式通常是 `"脚本路径" 事件名`，若路径含 `$` 等特殊字符可能为单引号 `shlex.quote` 格式
+    private func isOurCommand(_ command: String) -> Bool {
+        HookConfigEditor.isOurCommand(command, dispatchScriptPath: dispatchScriptPath)
+    }
+
     private static func scriptPath(in command: String) -> String {
-        if command.hasPrefix("\""), let end = command.dropFirst().firstIndex(of: "\"") {
-            return String(command[command.index(after: command.startIndex)..<end])
-        }
-        if command.hasPrefix("'"), let end = command.dropFirst().firstIndex(of: "'") {
-            return String(command[command.index(after: command.startIndex)..<end])
-        }
-        return String(command.prefix { $0 != " " })
+        HookConfigEditor.extractScriptPath(from: command)
     }
 
     private var pluginURL: URL {
@@ -147,6 +142,10 @@ public struct AgentConnector: Sendable {
         )
         guard updated != text, (try? JSONSerialization.jsonObject(with: Data(updated.utf8))) != nil,
               !Self.isDisabled(in: Data(updated.utf8)) else { return byHand }
+        // 备份前先检只读锁，避免拒绝修改却留下备份垃圾
+        if HookConfigEditor.isReadOnlyExistingFile(atPath: pluginConfigURL.path) {
+            return .failed("Antigravity 配置文件被设为只读，请先取消只读权限，或到 Antigravity 插件页手动打开 gemini-neko-pet")
+        }
         do {
             let fm = FileManager.default
             let permissions = try fm.attributesOfItem(atPath: pluginConfigURL.path)[.posixPermissions]
@@ -163,10 +162,11 @@ public struct AgentConnector: Sendable {
     // MARK: 操作（会等脚本跑完，别在主线程调用）
 
     public func connect(_ agent: AgentKind) -> Outcome {
-        guard FileManager.default.isExecutableFile(atPath: kit.appendingPathComponent("plugin/hooks/dispatch.sh").path) else {
+        let dispatchURL = kit.appendingPathComponent("plugin/hooks/dispatch.sh")
+        guard FileManager.default.isExecutableFile(atPath: dispatchURL.path) else {
             return .failed("接入文件不完整，请退出后重新打开双子猫娘再试")
         }
-        guard agent == .antigravity else { return runScript(for: agent, argument: "--apply") }
+        guard agent == .antigravity else { return editHookConfigs(for: agent, install: true) }
         switch pluginStatus() {
         case .connected: return .done
         case .disabled: return enablePlugin() ?? .done
@@ -183,8 +183,29 @@ public struct AgentConnector: Sendable {
     }
 
     public func disconnect(_ agent: AgentKind) -> Outcome {
-        guard agent == .antigravity else { return runScript(for: agent, argument: "--uninstall") }
+        guard agent == .antigravity else { return editHookConfigs(for: agent, install: false) }
         return removePlugin() ?? .done
+    }
+
+    /// 原生 Swift 安全读写 6 家工具 JSON 配置，不再依赖苹果命令行工具或 Python
+    private func editHookConfigs(for agent: AgentKind, install: Bool) -> Outcome {
+        let targets = installedTargets(of: agent)
+        guard !targets.isEmpty else {
+            return install
+                ? .failed("没在这台电脑上找到 \(agent.displayName)，请先安装并打开一次")
+                : .done
+        }
+        let dispatchURL = kit.appendingPathComponent("plugin/hooks/dispatch.sh")
+        do {
+            try HookConfigEditor.applyBatch(
+                targets: targets.map { ($0.tool, home.appendingPathComponent($0.path)) },
+                dispatchScriptURL: dispatchURL,
+                install: install
+            )
+            return .done
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     /// 链接只删链接本身；真实文件夹要确认是我们的插件才删。成功或本来就没有时返回 nil
@@ -203,43 +224,5 @@ public struct AgentConnector: Sendable {
         } catch {
             return .failed(error.localizedDescription)
         }
-    }
-
-    private func runScript(for agent: AgentKind, argument: String) -> Outcome {
-        // 脚本要用系统自带的 python3，没装命令行工具时它只是个空壳
-        guard Self.run("/usr/bin/xcode-select", ["-p"], home: home)?.status == 0 else { return .needsCommandLineTools }
-        let targets = installedTargets(of: agent)
-        guard !targets.isEmpty else { return .failed("没在这台电脑上找到 \(agent.displayName)，请先安装并打开一次") }
-        let script = kit.appendingPathComponent("scripts/install_claude_hook.sh")
-        for target in targets {
-            guard let result = Self.run("/bin/bash", [script.path, argument], home: home, tool: target.tool) else {
-                return .failed("接入脚本没能启动")
-            }
-            guard result.status == 0 else {
-                let lastLine = result.output.split(separator: "\n").last.map(String.init) ?? "退出码 \(result.status)"
-                return .failed(lastLine.replacingOccurrences(of: #"^\[[a-z_-]+\] (错误：)?"#, with: "", options: .regularExpression))
-            }
-        }
-        return .done
-    }
-
-    private static func run(_ path: String, _ arguments: [String], home: URL, tool: String? = nil) -> (status: Int32, output: String)? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        var environment = ProcessInfo.processInfo.environment
-        environment["HOME"] = home.path
-        // 状态按 ~/.codex 判断，写入也要落在同一处
-        environment["CODEX_HOME"] = nil
-        environment["NEKO_HOOK_TOOL"] = tool
-        process.environment = environment
-        let pipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do { try process.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }

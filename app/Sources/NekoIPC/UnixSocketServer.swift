@@ -62,12 +62,14 @@ public final class UnixSocketServer: @unchecked Sendable {
     private let dispatchQueue: DispatchQueue
     private let onEvent: EventHandler
     private let onError: ErrorLogger
+    private let onReject: (@Sendable (String) -> Void)?
     private let subagentDetector = SubagentTranscriptDetector()
 
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     private var boundSocketID: (dev: dev_t, ino: ino_t)?
     private var isRunning = false
+    private var lastRejectNotifyUptimeNs: UInt64 = 0
 
     public init(
         socketPath: String = NekoIPCDefaults.socketPath,
@@ -75,6 +77,7 @@ public final class UnixSocketServer: @unchecked Sendable {
         requestReadTimeoutMs: Int = UnixSocketServer.defaultRequestReadTimeoutMs,
         dispatchQueue: DispatchQueue = .main,
         onEvent: @escaping EventHandler,
+        onReject: (@Sendable (String) -> Void)? = nil,
         onError: @escaping ErrorLogger = { message in
             fputs("[NekoIPC] \(message)\n", stderr)
         }
@@ -86,6 +89,7 @@ public final class UnixSocketServer: @unchecked Sendable {
         self.postAckQueue = DispatchQueue(label: "io.github.gemini-neko-pet.ipc.post-ack", qos: .userInteractive)
         self.dispatchQueue = dispatchQueue
         self.onEvent = onEvent
+        self.onReject = onReject
         self.onError = onError
     }
 
@@ -278,8 +282,16 @@ public final class UnixSocketServer: @unchecked Sendable {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
-        guard let request = readHTTPRequest(from: fd) else {
+        let request: HTTPRequest
+        switch readHTTPRequest(from: fd) {
+        case .ok(let parsed):
+            request = parsed
+        case .emptyEOF:
             sendHTTPResponse(fd: fd, status: "400 Bad Request", body: #"{"ok":false,"error":"invalid_http_request"}"#)
+            return
+        case .rejected(let code):
+            sendHTTPResponse(fd: fd, status: "400 Bad Request", body: #"{"ok":false,"error":"invalid_http_request"}"#)
+            notifyReject(code: code)
             return
         }
 
@@ -303,7 +315,8 @@ public final class UnixSocketServer: @unchecked Sendable {
                let rawHeaderEvent = request.headers["x-neko-event"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawHeaderEvent.isEmpty,
                rawHeaderEvent.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) {
-                effectiveBody = Data("{\"hookEventName\":\"\(rawHeaderEvent)\"}".utf8)
+                // WHY-NOT: 空 body 补壳必须用通用键 "event"，不能用驼峰 "hookEventName"，否则会被误归类为 Antigravity 事件。
+                effectiveBody = Data("{\"event\":\"\(rawHeaderEvent)\"}".utf8)
             } else {
                 effectiveBody = request.body
             }
@@ -336,7 +349,22 @@ public final class UnixSocketServer: @unchecked Sendable {
                 }
             }
         } catch {
+            let code = (error as? PetEventParseError)?.auditCode ?? "decode_error"
             sendHTTPResponse(fd: fd, status: "400 Bad Request", body: Self.makeErrorJSON(error.localizedDescription))
+            notifyReject(code: code)
+        }
+    }
+
+    /// 限频回调脱敏 400 错误码（仅在 ioQueue 调用，串行切至 dispatchQueue 防日志轮转竞态，且 1 秒限频防刷爆日志）
+    private func notifyReject(code: String) {
+        guard let handler = onReject else { return }
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        if lastRejectNotifyUptimeNs != 0, nowNs &- lastRejectNotifyUptimeNs < 1_000_000_000 {
+            return
+        }
+        lastRejectNotifyUptimeNs = nowNs
+        dispatchQueue.async {
+            handler(code)
         }
     }
 
@@ -356,7 +384,13 @@ public final class UnixSocketServer: @unchecked Sendable {
         let body: Data
     }
 
-    private func readHTTPRequest(from fd: Int32) -> HTTPRequest? {
+    private enum ReadRequestResult {
+        case ok(HTTPRequest)
+        case emptyEOF
+        case rejected(String)
+    }
+
+    private func readHTTPRequest(from fd: Int32) -> ReadRequestResult {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 8192)
         let separator = Data("\r\n\r\n".utf8)
@@ -375,13 +409,13 @@ public final class UnixSocketServer: @unchecked Sendable {
 
             let nowNs = DispatchTime.now().uptimeNanoseconds
             if nowNs >= deadlineNs {
-                return nil
+                return buffer.isEmpty ? .emptyEOF : .rejected("read_timeout")
             }
             let remainMs = Int32(max(1, min(Int64(Int32.max), Int64((deadlineNs - nowNs) / 1_000_000))))
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let pollRes = Darwin.poll(&pfd, 1, remainMs)
             if pollRes == 0 {
-                return nil
+                return buffer.isEmpty ? .emptyEOF : .rejected("read_timeout")
             } else if pollRes < 0 {
                 if errno == EINTR { continue }
                 break
@@ -402,11 +436,11 @@ public final class UnixSocketServer: @unchecked Sendable {
             if headerEndRange == nil, let range = buffer.range(of: separator) {
                 headerEndRange = range
                 guard let headerMeta = parseHeaders(buffer.subdata(in: 0..<range.lowerBound)) else {
-                    return nil
+                    return .rejected("invalid_http")
                 }
                 contentLength = headerMeta.contentLength
                 if range.upperBound + contentLength > maxRequestBytes {
-                    return nil
+                    return .rejected("payload_too_large")
                 }
                 // 兼容 curl 发送 Expect: 100-continue，立即回应避免客户端干等 1 秒
                 if !handledContinue, headerMeta.expectContinue {
@@ -416,15 +450,18 @@ public final class UnixSocketServer: @unchecked Sendable {
             }
         }
 
+        if buffer.isEmpty {
+            return .emptyEOF
+        }
         guard let range = headerEndRange,
               let headerMeta = parseHeaders(buffer.subdata(in: 0..<range.lowerBound)) else {
-            return nil
+            return buffer.count >= maxRequestBytes ? .rejected("payload_too_large") : .rejected("invalid_http")
         }
 
         let bodyStart = range.upperBound
         let availableBody = buffer.count - bodyStart
         guard availableBody >= headerMeta.contentLength else {
-            return nil
+            return .rejected("incomplete_body")
         }
 
         let bodySlice: Data
@@ -434,12 +471,12 @@ public final class UnixSocketServer: @unchecked Sendable {
             bodySlice = Data()
         }
 
-        return HTTPRequest(
+        return .ok(HTTPRequest(
             method: headerMeta.method,
             path: headerMeta.path,
             headers: headerMeta.headers,
             body: bodySlice
-        )
+        ))
     }
 
     private struct ParsedHeaderMeta {
