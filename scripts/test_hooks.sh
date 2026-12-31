@@ -210,6 +210,9 @@ assert_offline_silent_case() {
     echo "[test_hooks] plutil 诊断（-convert json -o -）：" >&2
     /usr/bin/plutil -convert json -o - "$diag_file" 2>&1 | head -c 300 >&2 || true
     echo "" >&2
+    echo "[test_hooks] plutil 诊断（extract error / fullyIdle）：" >&2
+    /usr/bin/plutil -extract error raw -o - "$diag_file" 2>&1 | head -c 200 >&2; echo " (rc=$?)" >&2
+    /usr/bin/plutil -extract fullyIdle raw -o - "$diag_file" 2>&1 | head -c 200 >&2; echo " (rc=$?)" >&2
     exit 1
   fi
 }
@@ -236,6 +239,28 @@ assert_offline_silent_case "Claude后台subagent" "Stop" '{"hook_event_name":"St
 sleep 0.6
 if [[ -f "$AFPLAY_LOG" ]]; then
   echo "[test_hooks] 失败：离线过滤边界最终兜底检查捕获到异步误响：$(cat "$AFPLAY_LOG")" >&2
+  exit 1
+fi
+
+# 3b-2) 模拟 macOS 14/15 plutil 缺键时向 stdout 打印报错并 exit 1 的回归保护：fullyIdle:false 绝不得误判 ERR_TEXT 非空而响铃
+MACOS15_PLUTIL="$TMP_DIR/mock_macos15_plutil.sh"
+cat > "$MACOS15_PLUTIL" <<'SH'
+#!/bin/sh
+out="$(/usr/bin/plutil "$@" 2>&1)"
+rc=$?
+# 模拟 macOS 14/15：失败时把错误信息输出到 stdout 而非 stderr
+printf '%s\n' "$out"
+exit $rc
+SH
+chmod +x "$MACOS15_PLUTIL"
+OUT_M15="$(printf '%s' '{"hookEventName":"Stop","conversationId":"offline-m15","terminationReason":"NO_TOOL_CALL","fullyIdle":false}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
+  NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" NEKO_PLUTIL_BIN="$MACOS15_PLUTIL" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_M15" == "{}" ]] || { echo "[test_hooks] 失败：macOS 15 plutil 模拟用例 stdout 必须为 {}" >&2; exit 1; }
+sleep 0.3
+if [[ -f "$AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：macOS 15 plutil 缺键写 stdout 报错回归触发了误响：$(cat "$AFPLAY_LOG")" >&2
   exit 1
 fi
 
