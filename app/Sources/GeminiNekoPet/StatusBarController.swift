@@ -230,8 +230,8 @@ final class StatusBarController: NSObject {
 
         menu.addItem(.separator())
 
-        // 7. 5 分栏原生偏好设置
-        let settingsItem = NSMenuItem(title: "偏好设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        // 7. 5 分栏原生设置
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 

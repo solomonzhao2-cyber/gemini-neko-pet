@@ -266,7 +266,7 @@ extension AppDelegate {
            windowController?.isEffectivelyHidden == false {
             let snap = stateStore.showCustomBubble(
                 title: "老板键冲突 ⚠",
-                body: "\(display) 已被其他应用占用，请在偏好设置中切换另一组快捷键喵～",
+                body: "\(display) 已被其他应用占用，请在设置中切换另一组快捷键喵～",
                 mood: .apologizing,
                 duration: 4.5
             )

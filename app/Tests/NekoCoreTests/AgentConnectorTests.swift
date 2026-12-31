@@ -478,4 +478,53 @@ struct AgentConnectorTests {
         let agSaved = try Data(contentsOf: agConfig)
         #expect(!agSaved.starts(with: [0xEF, 0xBB, 0xBF]))
     }
+
+    @Test("跨路径源码包（gemini-neko-pet-main / 带空格 gemini-neko-pet-main 2）升级去重与卸载清空，且不误杀第三方插件")
+    func crossRepoFolderUpgradeAndUninstall() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("neko-cross-path-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let home = root.appendingPathComponent("home")
+        let kit = root.appendingPathComponent("support/connect")
+        let claudeDir = home.appendingPathComponent(".claude")
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: kit.appendingPathComponent("plugin/hooks"), withIntermediateDirectories: true)
+        let dispatch = kit.appendingPathComponent("plugin/hooks/dispatch.sh")
+        try Data("#!/bin/sh\necho '{}'\n".utf8).write(to: dispatch)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dispatch.path)
+
+        let settingsFile = claudeDir.appendingPathComponent("settings.json")
+        let preExisting = """
+        {
+          "hooks": {
+            "Stop": [
+              {"hooks": [{"type": "command", "command": "\\"/Users/dev/Downloads/gemini-neko-pet-main/plugin/hooks/dispatch.sh\\" Stop"}]},
+              {"hooks": [{"type": "command", "command": "\\"/Users/dev/Downloads/gemini-neko-pet-main 2/plugin/hooks/dispatch.sh\\" Stop"}]},
+              {"hooks": [{"type": "command", "command": "\\"/Users/dev/Downloads/gemini-neko-pets/plugin/hooks/dispatch.sh\\" Stop"}]},
+              {"hooks": [{"type": "command", "command": "\\"/Users/dev/my-gemini-neko-pet/plugin/hooks/dispatch.sh\\" Stop"}]}
+            ]
+          }
+        }
+        """
+        try Data(preExisting.utf8).write(to: settingsFile)
+
+        let connector = AgentConnector(home: home, kit: kit)
+        #expect(connector.connect(.claudeCode) == .done)
+        let afterConnect = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsFile)) as? [String: Any]
+        let stopAfterConnect = ((afterConnect?["hooks"] as? [String: Any])?["Stop"] as? [[String: Any]]) ?? []
+        let cmdsAfterConnect = stopAfterConnect.compactMap { (($0["hooks"] as? [[String: Any]])?.first)?["command"] as? String }
+        // 旧的 main 与 main 2 均被替换去重（仅剩 1 条正式 kit dispatch），第三方 gemini-neko-pets 与 my-gemini-neko-pet 完好保留
+        #expect(cmdsAfterConnect.filter { $0.contains(dispatch.path) }.count == 1)
+        #expect(cmdsAfterConnect.filter { $0.contains("gemini-neko-pet-main") }.isEmpty)
+        #expect(cmdsAfterConnect.contains { $0.contains("gemini-neko-pets/plugin/hooks/dispatch.sh") })
+        #expect(cmdsAfterConnect.contains { $0.contains("my-gemini-neko-pet/plugin/hooks/dispatch.sh") })
+
+        #expect(connector.disconnect(.claudeCode) == .done)
+        let afterDisconnect = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsFile)) as? [String: Any]
+        let stopAfterDisconnect = ((afterDisconnect?["hooks"] as? [String: Any])?["Stop"] as? [[String: Any]]) ?? []
+        let cmdsAfterDisconnect = stopAfterDisconnect.compactMap { (($0["hooks"] as? [[String: Any]])?.first)?["command"] as? String }
+        #expect(cmdsAfterDisconnect.count == 2)
+        #expect(cmdsAfterDisconnect.contains { $0.contains("gemini-neko-pets/plugin/hooks/dispatch.sh") })
+        #expect(cmdsAfterDisconnect.contains { $0.contains("my-gemini-neko-pet/plugin/hooks/dispatch.sh") })
+    }
 }

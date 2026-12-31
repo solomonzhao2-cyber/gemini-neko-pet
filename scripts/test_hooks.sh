@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "[test_hooks] 意外中断：行号=$LINENO 退出码=$? 命令=$BASH_COMMAND" >&2' ERR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="$ROOT_DIR/plugin"
@@ -197,23 +198,70 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write(line + "\n{\"step_index\":1}\n")
 PY
 
-run_hook_expect_empty_json "PreToolUse" '{"hookEventName":"PreToolUse","conversationId":"offline-1","toolCall":{"id":"t2","name":"edit_file"}}'
-run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-bg","terminationReason":"NO_TOOL_CALL","fullyIdle":false}'
-run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-cancel","terminationReason":"USER_CANCELED","fullyIdle":true}'
-run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-compact","terminationReason":"TERMINAL_CUSTOM_HOOK","fullyIdle":true}'
-run_hook_expect_empty_json "Stop" "{\"hookEventName\":\"Stop\",\"conversationId\":\"offline-sub-t\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"transcriptPath\":\"$SUB_TRANSCRIPT\"}"
+assert_offline_silent_case() {
+  local label="$1"
+  local ev="$2"
+  local payload="$3"
+  run_hook_expect_empty_json "$ev" "$payload"
+  sleep 0.15
+  if [[ -f "$AFPLAY_LOG" ]]; then
+    echo "[test_hooks] 失败：离线过滤边界用例 [${label}] 误触发了 afplay！记录：$(cat "$AFPLAY_LOG")" >&2
+    local diag_file="$TMP_DIR/diag_payload.json"
+    printf '%s' "$payload" > "$diag_file"
+    echo "[test_hooks] plutil 诊断（-convert json -o -）：" >&2
+    /usr/bin/plutil -convert json -o - "$diag_file" 2>&1 | head -c 300 >&2 || true
+    echo "" >&2
+    echo "[test_hooks] plutil 诊断（extract error / fullyIdle）：" >&2
+    /usr/bin/plutil -extract error raw -o - "$diag_file" 2>&1 | head -c 200 >&2; echo " (rc=$?)" >&2
+    /usr/bin/plutil -extract fullyIdle raw -o - "$diag_file" 2>&1 | head -c 200 >&2; echo " (rc=$?)" >&2
+    exit 1
+  fi
+}
+
+assert_offline_silent_case "PreToolUse非Stop" "PreToolUse" '{"hookEventName":"PreToolUse","conversationId":"offline-1","toolCall":{"id":"t2","name":"edit_file"}}'
+assert_offline_silent_case "fullyIdle:false" "Stop" '{"hookEventName":"Stop","conversationId":"offline-bg","terminationReason":"NO_TOOL_CALL","fullyIdle":false}'
+assert_offline_silent_case "USER_CANCELED" "Stop" '{"hookEventName":"Stop","conversationId":"offline-cancel","terminationReason":"USER_CANCELED","fullyIdle":true}'
+assert_offline_silent_case "TERMINAL_CUSTOM_HOOK_compact" "Stop" '{"hookEventName":"Stop","conversationId":"offline-compact","terminationReason":"TERMINAL_CUSTOM_HOOK","fullyIdle":true}'
+assert_offline_silent_case "长首行SYSTEM_MESSAGE子智能体" "Stop" "{\"hookEventName\":\"Stop\",\"conversationId\":\"offline-sub-t\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"transcriptPath\":\"$SUB_TRANSCRIPT\"}"
 OUT_ENV_SUB="$(printf '%s' '{"hookEventName":"Stop","conversationId":"sub-x","terminationReason":"NO_TOOL_CALL","fullyIdle":true}' | \
   env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
   ANTIGRAVITY_CONVERSATION_ID="sub-x" ANTIGRAVITY_ROOT_CONVERSATION_ID="root-x" \
   NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" \
   "$DISPATCH" "Stop")"
 [[ "$OUT_ENV_SUB" == "{}" ]] || { echo "[test_hooks] 失败：离线子智能体 Stop stdout 必须为 {}" >&2; exit 1; }
-
-run_hook_expect_empty_json "Stop" '{"hook_event_name":"Stop","session_id":"offline-cc-sub","background_tasks":[{"id":"1","type":"subagent","status":"running"}]}'
-# 播音是后台启动的，记录会晚一点落盘；不等就检查会漏掉误响
-sleep 0.8
+sleep 0.15
 if [[ -f "$AFPLAY_LOG" ]]; then
-  echo "[test_hooks] 失败：离线过滤边界（fullyIdle:false/USER_CANCELED/compact/长首行子智能体/Claude 后台子智能体）误触发了 afplay" >&2
+  echo "[test_hooks] 失败：离线过滤边界用例 [ENV子智能体] 误触发了 afplay！记录：$(cat "$AFPLAY_LOG")" >&2
+  exit 1
+fi
+
+assert_offline_silent_case "Claude后台subagent" "Stop" '{"hook_event_name":"Stop","session_id":"offline-cc-sub","background_tasks":[{"id":"1","type":"subagent","status":"running"}]}'
+# 播音是后台启动的，最后再统一宽限等待 0.6s 防止异步漏网
+sleep 0.6
+if [[ -f "$AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：离线过滤边界最终兜底检查捕获到异步误响：$(cat "$AFPLAY_LOG")" >&2
+  exit 1
+fi
+
+# 3b-2) 模拟 macOS 14/15 plutil 缺键时向 stdout 打印报错并 exit 1 的回归保护：fullyIdle:false 绝不得误判 ERR_TEXT 非空而响铃
+MACOS15_PLUTIL="$TMP_DIR/mock_macos15_plutil.sh"
+cat > "$MACOS15_PLUTIL" <<'SH'
+#!/bin/sh
+out="$(/usr/bin/plutil "$@" 2>&1)"
+rc=$?
+# 模拟 macOS 14/15：失败时把错误信息输出到 stdout 而非 stderr
+printf '%s\n' "$out"
+exit $rc
+SH
+chmod +x "$MACOS15_PLUTIL"
+OUT_M15="$(printf '%s' '{"hookEventName":"Stop","conversationId":"offline-m15","terminationReason":"NO_TOOL_CALL","fullyIdle":false}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
+  NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" NEKO_PLUTIL_BIN="$MACOS15_PLUTIL" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_M15" == "{}" ]] || { echo "[test_hooks] 失败：macOS 15 plutil 模拟用例 stdout 必须为 {}" >&2; exit 1; }
+sleep 0.3
+if [[ -f "$AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：macOS 15 plutil 缺键写 stdout 报错回归触发了误响：$(cat "$AFPLAY_LOG")" >&2
   exit 1
 fi
 
@@ -615,10 +663,22 @@ chmod +x "$CLI_KIT/scripts/install_claude_hook.sh" "$CLI_KIT/scripts/install_cod
 
 # 4a) 极简 PATH 下用 /bin/bash 执行双脚本 --help 与 --dry-run，不得出现 command not found
 for sname in install_claude_hook.sh install_codex_hook.sh; do
-  HELP_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --help 2>&1)"
-  echo "$HELP_MIN" | grep -q "command not found" && { echo "[test_hooks] 失败：极简 PATH 下 $sname --help 报错：$HELP_MIN" >&2; exit 1; }
-  DRY_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --dry-run 2>&1)"
-  echo "$DRY_MIN" | grep -q "command not found" && { echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 报错：$DRY_MIN" >&2; exit 1; }
+  if ! HELP_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --help 2>&1)"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --help 非零退出：$HELP_MIN" >&2
+    exit 1
+  fi
+  if echo "$HELP_MIN" | grep -q "command not found"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --help 报错：$HELP_MIN" >&2
+    exit 1
+  fi
+  if ! DRY_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --dry-run 2>&1)"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 非零退出：$DRY_MIN" >&2
+    exit 1
+  fi
+  if echo "$DRY_MIN" | grep -q "command not found"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 报错：$DRY_MIN" >&2
+    exit 1
+  fi
 done
 
 # 4b) 发布包带空格路径下 install_codex_hook.sh --help 不得出现 ./scripts/ 或错写 install_claude_hook.sh --apply 对应 .codex
@@ -688,7 +748,10 @@ open(sys.argv[3], "wb").write(b'\xef\xbb\xbf{broken')
 PY
 BAD_JSON_ERR="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$CLI_FAKE_HOME/.workbuddy/bad.json" --apply 2>&1 || true)"
 echo "$BAD_JSON_ERR" | grep -q "第 1 行" || { echo "[test_hooks] 失败：坏 JSON 报错应含中文行列定位：$BAD_JSON_ERR" >&2; exit 1; }
-echo "$BAD_JSON_ERR" | grep -q "utf-8-sig" && { echo "[test_hooks] 失败：坏 JSON 报错不应暴露 utf-8-sig：$BAD_JSON_ERR" >&2; exit 1; }
+if echo "$BAD_JSON_ERR" | grep -q "utf-8-sig"; then
+  echo "[test_hooks] 失败：坏 JSON 报错不应暴露 utf-8-sig：$BAD_JSON_ERR" >&2
+  exit 1
+fi
 
 OUT_CLAUDE="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --apply)"
 echo "$OUT_CLAUDE" | grep -q "已经开着的 Claude Code 对话请重开" || { echo "[test_hooks] 失败：Claude --apply 缺重开对话提示：$OUT_CLAUDE" >&2; exit 1; }
@@ -700,5 +763,45 @@ OUT_WB="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --
 echo "$OUT_WB" | grep -q "完全退出（⌘Q）WorkBuddy" || { echo "[test_hooks] 失败：WorkBuddy --apply 缺完全退出提示：$OUT_WB" >&2; exit 1; }
 OUT_QODER="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --tool qoder --apply)"
 echo "$OUT_QODER" | grep -q "完全退出（⌘Q）Qoder" || { echo "[test_hooks] 失败：Qoder --apply 缺完全退出提示：$OUT_QODER" >&2; exit 1; }
+
+# 4g) --tool trae --help 不重复打印两条 --tool trae --apply；--create-dir 无 --settings 给出提示；跨路径源码包（含空格）升级去重且卸载清空
+TRAE_HELP_COUNT="$(printf '%s\n' "$TRAE_HELP" | grep -cF -- '--tool trae --apply')"
+[[ "$TRAE_HELP_COUNT" -eq 1 ]] || { echo "[test_hooks] 失败：--tool trae --help 重复输出了 $TRAE_HELP_COUNT 条 --tool trae --apply" >&2; exit 1; }
+CREATE_DIR_HINT="$(env HOME="$TMP_DIR/empty_home_for_hint" "$CLI_KIT/scripts/install_claude_hook.sh" --create-dir --apply 2>&1 || true)"
+echo "$CREATE_DIR_HINT" | grep -q "仅配合 --settings" || { echo "[test_hooks] 失败：--create-dir 缺少 --settings 提示：$CREATE_DIR_HINT" >&2; exit 1; }
+
+CROSS_SETTINGS="$TMP_DIR/cross_path_settings.json"
+cat > "$CROSS_SETTINGS" <<'JSON'
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "\"/Users/dev/Downloads/gemini-neko-pet-main/plugin/hooks/dispatch.sh\" Stop"}]},
+      {"hooks": [{"type": "command", "command": "\"/Users/dev/Downloads/gemini-neko-pet-main 2/plugin/hooks/dispatch.sh\" Stop"}]},
+      {"hooks": [{"type": "command", "command": "\"/Users/dev/Downloads/gemini-neko-pets/plugin/hooks/dispatch.sh\" Stop"}]},
+      {"hooks": [{"type": "command", "command": "\"/Users/dev/Downloads/my-gemini-neko-pet/plugin/hooks/dispatch.sh\" Stop"}]}
+    ]
+  }
+}
+JSON
+env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$CROSS_SETTINGS" --apply >/dev/null
+python3 - "$CROSS_SETTINGS" "$CLI_KIT/plugin/hooks/dispatch.sh" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+cmds = [h["command"] for e in data["hooks"]["Stop"] for h in e.get("hooks", [])]
+assert sum(1 for c in cmds if sys.argv[2] in c) == 1, f"正式 dispatch 应仅保留 1 条: {cmds}"
+assert not any("gemini-neko-pet-main" in c for c in cmds), f"旧源码包路径未去重: {cmds}"
+assert any("gemini-neko-pets/plugin/hooks/dispatch.sh" in c for c in cmds), f"第三方插件不应误删: {cmds}"
+assert any("my-gemini-neko-pet/plugin/hooks/dispatch.sh" in c for c in cmds), f"前缀不同的第三方插件不应误删: {cmds}"
+PY
+env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$CROSS_SETTINGS" --uninstall >/dev/null
+python3 - "$CROSS_SETTINGS" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+cmds = [h["command"] for e in data["hooks"]["Stop"] for h in e.get("hooks", [])]
+assert cmds == [
+    '"/Users/dev/Downloads/gemini-neko-pets/plugin/hooks/dispatch.sh" Stop',
+    '"/Users/dev/Downloads/my-gemini-neko-pet/plugin/hooks/dispatch.sh" Stop',
+], f"卸载后应仅剩第三方插件: {cmds}"
+PY
 
 echo "[test_hooks] 全部 Hook 端到端、离线兜底与 CLI 边界测试通过！"

@@ -119,8 +119,8 @@ struct QuickChatContentView: View {
                     )
             }
             .buttonStyle(NekoPressButtonStyle())
-            .help("在偏好设置中配置模型接口、Key、记忆与本机上下文")
-            .accessibilityLabel("打开轻聊偏好设置")
+            .help("在设置中配置模型接口、Key、记忆与本机上下文")
+            .accessibilityLabel("打开轻聊设置")
         }
         .padding(.top, 2)
     }

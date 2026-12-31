@@ -8,9 +8,9 @@
 2. 双击打开。第一次会弹窗说「Apple 无法验证」，这是因为没有办苹果的付费认证。
    在弹窗里点「完成」，有的系统上叫「取消」（不要点「移到废纸篓」），
    再打开「系统设置 → 隐私与安全性」，拉到底，点「仍要打开」。只需要做一次。
-   · 如果系统直接提示「已损坏，无法打开，应移到废纸篓」：这多半不是没下完整，而是未公证包被浏览器加了下载隔离标记。拖进「应用程序」后，打开「终端」粘贴下面这行回车，再双击打开即可：
-     xattr -dr com.apple.quarantine "/Applications/双子猫娘.app"
-3. 她会出现在桌面上，菜单栏也有图标。右键点她，就能打开功能面板。
+   · 如果系统直接提示「已损坏，无法打开，应移到废纸篓」：这多半不是没下完整，而是未公证包被浏览器加了下载隔离标记。拖进「应用程序」后，按 ⌘空格 搜「终端」回车打开，粘贴下面这行回车就会自动放行并打开（若提示 No such file，说明还没拖进「应用程序」）：
+     xattr -cr "/Applications/双子猫娘.app" && echo "✅ 放行成功，正在打开双子猫娘…" && open "/Applications/双子猫娘.app"
+3. 她会出现在桌面上，菜单栏也有图标（没有 Dock 图标，全屏看视频或写代码时会自动躲起来）。右键点她，就能打开功能面板。默认每 45 分钟会有一次轻柔久坐提醒，不想开可在「设置 → 伴侣与 AI → 休息提醒」关闭。
 
 【换角色、换样子】
 右键点她 → 设置 → 外观与模型。
@@ -45,19 +45,18 @@ Trae 重启后，到它的 设置 → Hooks 里确认新加的配置是启用的
      "$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh" --uninstall
      CODEX_HOME="$HOME/.codex" "$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh" --uninstall
      （其他工具把上面第一行加上 --tool workbuddy / trae / codebuddy / qoder / qoder-cn 再执行）
-   · 数据目录也已删掉时，可用原配置旁边的 .bak. 备份文件覆盖还原（若接入前原本没有该文件、也就没有 .bak. 备份，直接删掉它即可）：
+   · 数据目录也已删掉时，可用原配置旁边时间最早（接入前）的那份 .bak. 备份文件覆盖还原（不要误选卸载时生成的新备份；若接入前原本没有该文件、也就没有 .bak. 备份，直接删掉它即可）：
      ~/.claude/settings.json、~/.codex/hooks.json、~/.workbuddy/settings.json、
      ~/.trae-cn/hooks.json、~/.codebuddy/settings.json、~/.qoder/settings.json、~/.qoder-cn/settings.json
 
 【常见问题】
 · 找不到「仍要打开」：先双击一次 App 让弹窗出现，再马上去「隐私与安全性」拉到底。
-· 提示「已损坏，无法打开」：见上方【安装】第 2 步，拖进「应用程序」后在终端运行：
-  xattr -dr com.apple.quarantine "/Applications/双子猫娘.app"
-  回车后再双击即可。
+· 提示「已损坏，无法打开」：见上方【安装】第 2 步，拖进「应用程序」后按 ⌘空格 搜「终端」回车打开，粘贴下面这行回车就会自动放行并打开：
+  xattr -cr "/Applications/双子猫娘.app" && echo "✅ 放行成功，正在打开双子猫娘…" && open "/Applications/双子猫娘.app"
 · 她不见了：点顶部菜单栏的小图标 → 重置桌宠位置到右下角。
   别的软件全屏时她会自动躲起来，在 设置 → 桌面与互动 里可以关掉。
 · 点她没反应：点菜单栏小图标，点「解除位置穿透锁定」。
-· AI 跑完没叫你：看设置里是不是「已接上」（Antigravity 若提示插件被关掉了就点「打开」），再把 AI 对话关掉重开。Codex 要在 /hooks 或 设置 → Hooks 里点信任。
+· AI 跑完没叫你：看设置里是不是「已接上」（Antigravity 若提示插件被关掉了就点「打开」），再把 AI 对话关掉重开。Codex 要在 /hooks 或 设置 → Hooks 里点信任。不到 10 秒的快活默认只冒气泡不出声；想先试听声音可去 设置 → 声音与语音 → 高级设置 点试播。
   除 Claude Code 和 Antigravity 外，其他几家只做过模拟测试，不灵请告诉我。
 · 电脑变卡：点顶部菜单栏小图标 →「简洁模式」，或在 3D 房间右键点她 → 底栏「简洁模式」一键省电，也可在 设置 → 外观与模型 选画质「省电」/「简洁模式」。
 更详细的手册：

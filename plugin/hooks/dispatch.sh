@@ -188,11 +188,17 @@ else
   /bin/cat >/dev/null 2>&1 || true
 fi
 
-# 从文件重定向提取顶层 JSON 字段（原生 /usr/bin/plutil，零 Python/CLT 依赖、零 ARG_MAX；失败返回空串以 fail-open）
+# 从文件直接提取顶层 JSON 字段（原生 /usr/bin/plutil，零 Python/CLT 依赖、零 ARG_MAX；失败返回空串以 fail-open）
+# WHY-NOT: macOS 14/15 的 plutil 在 key 不存在时会把 "Could not extract value..." 写到 stdout 并返回非零；
+# 必须先校验退出码，仅当 rc == 0 时输出，严禁透传非零时的 stdout（否则 ERR_TEXT 会捕获报错串而跳过全部过滤）。
 extract_json_field_file() {
   _file="$1"
   _key="$2"
-  "$PLUTIL_BIN" -extract "$_key" raw -o - - < "$_file" 2>/dev/null || true
+  _val=""
+  if _val="$("$PLUTIL_BIN" -extract "$_key" raw -o - "$_file" 2>/dev/null)"; then
+    /usr/bin/printf '%s' "$_val"
+  fi
+  return 0
 }
 
 # Stop 连不上桌宠时默认静默；仅当用户显式开启离线兜底且非静音（offline_fallback_enabled == 1）时才走过滤后 afplay
@@ -200,8 +206,9 @@ if [ "$PET_ONLINE" -eq 0 ] && [ "$NEED_OFFLINE_STOP" -eq 1 ]; then
   SHOULD_RING="1"
   if [ -n "$PAYLOAD_FILE" ] && [ -s "$PAYLOAD_FILE" ] && [ -x "$PLUTIL_BIN" ]; then
     # 先校验顶层 JSON 合法性，非法 JSON 或工具异常一律 fail-open 放行不误吞
-    # WHY-NOT: 不用 plutil -lint：它在新版 macOS 上只认 plist，对合法 JSON 也报错，会让下面的过滤整段失效
-    if "$PLUTIL_BIN" -convert json -o /dev/null - < "$PAYLOAD_FILE" >/dev/null 2>&1; then
+    # WHY-NOT: 不用 plutil -lint（新版 macOS 对合法 JSON 报错），也不用 -o /dev/null（macOS 15 上会试图在 /dev 建原子临时文件而失败）；
+    # 改用直读文件 + -o - 输出到 stdout 再丢弃，跨 macOS 14/15/26/27 稳定一致。
+    if "$PLUTIL_BIN" -convert json -o - "$PAYLOAD_FILE" >/dev/null 2>&1; then
       JSON_SUB="$(extract_json_field_file "$PAYLOAD_FILE" "isSubagent")"
       [ -z "$JSON_SUB" ] && JSON_SUB="$(extract_json_field_file "$PAYLOAD_FILE" "is_subagent")"
       if [ "$JSON_SUB" = "true" ] || [ "$JSON_SUB" = "1" ]; then
@@ -253,8 +260,13 @@ if [ "$PET_ONLINE" -eq 0 ] && [ "$NEED_OFFLINE_STOP" -eq 1 ]; then
           if [ "$FULLY_IDLE" = "false" ] || [ "$FULLY_IDLE" = "0" ]; then
             SHOULD_RING="0"
           fi
-          # Claude Code 停下但后台子智能体还在跑，同样不算完成
-          BG_TASKS="$("$PLUTIL_BIN" -extract background_tasks json -o - - < "$PAYLOAD_FILE" 2>/dev/null || true)"
+          # Claude Code 停下但后台子智能体还在跑，同样不算完成（仅 rc == 0 才读取 stdout，并去空白兼容冒号空格格式）
+          _bg_raw=""
+          if _bg_raw="$("$PLUTIL_BIN" -extract background_tasks json -o - "$PAYLOAD_FILE" 2>/dev/null)"; then
+            BG_TASKS="$(/usr/bin/printf '%s' "$_bg_raw" | /usr/bin/tr -d ' \t\r\n')"
+          else
+            BG_TASKS=""
+          fi
           case "$BG_TASKS" in
             *'"type":"subagent"'*|*'"type":"workflow"'*|*'"type":"teammate"'*) SHOULD_RING="0" ;;
           esac

@@ -270,7 +270,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         )
         win.minSize = NSSize(width: 680, height: 500)
         win.maxSize = NSSize(width: 1120, height: 860)
-        win.title = "双子猫娘 · 偏好设置"
+        win.title = "双子猫娘 · 设置"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         // WHY-NOT: 偏好设置窗含 Slider 与 TextField，禁止开启 isMovableByWindowBackground 避免拖动控件时误拖整窗

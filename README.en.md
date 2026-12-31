@@ -13,7 +13,7 @@ A catgirl who lives on your Mac desktop and calls you when your AI coding agent 
 - **Tells you when your agent finishes, needs approval, or hits an error.** Works with Claude Code and Antigravity, plus beta support for Codex, WorkBuddy, Trae (China edition), CodeBuddy and Qoder (global & China editions) (simulated tests only so far). Click the bubble to go back to that conversation or window.
 - **Has her own 3D living room and bedroom.** She sits at her desk while your agent works, plays games, and changes into pajamas to sleep.
 - **Three characters, three styles.** Gemini, Claude and GPT girls, each with her own way of talking and optional local voice lines, in 3D, chibi animation or simple mode. Switch under 设置 (Settings) → 外观与模型 (Appearance).
-- **Keeps you company.** Desktop toys, a moon seat and a swing in the animated and simple modes, cozy rooms in 3D, and sedentary stretch reminders.
+- **Keeps you company.** Desktop toys, a moon seat and a swing in the animated and simple modes, cozy rooms in 3D, and gentle sedentary stretch reminders every 45 minutes by default (toggle under 设置 → 伴侣与 AI → 休息提醒).
 - **Has a low-power mode.** Switch via 设置 (Settings) → 外观与模型 (Appearance) → 简洁模式 (Simple mode), the right-click bottom bar in the 3D room, or the menu bar icon: a small still illustration that only moves when there is something to tell you.
 - **Can chat (optional)** with your own API key: Gemini, DeepSeek, OpenAI or a local model. The key stays on your Mac.
 
@@ -23,12 +23,13 @@ No charge, no ads, no account. Agent events stay on your Mac. Chat messages go o
 
 Requires macOS 14 or later.
 
-1. Download the `mac.zip` file from [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases), unzip it, and drag `双子猫娘.app` (the app bundle itself, not the outer folder) into Applications.
+1. Download the `mac.zip` file from [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases) (**do not** click the green `Code → Download ZIP` button — that is source code), unzip it, and drag `双子猫娘.app` (the app bundle itself, not the outer folder) into Applications.
 2. Open it. macOS will say Apple could not verify it, because the app is not notarized. Click **Done** (or **Cancel**), not **Move to Trash**, then go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
-   - If macOS says the app is **damaged and can't be opened**, it is usually the browser download quarantine flag on an unnotarized build rather than a corrupt download. Run `xattr -dr com.apple.quarantine "/Applications/双子猫娘.app"` in Terminal and open it again.
+   - If macOS says the app is **damaged and can't be opened**, it is usually the browser download quarantine flag on an unnotarized build rather than a corrupt download. Open Terminal and run `xattr -cr "/Applications/双子猫娘.app" && echo 'Done. Opening Gemini Neko Pet...' && open "/Applications/双子猫娘.app"` (if it says `No such file`, drag `双子猫娘.app` into `/Applications` first).
+   - She has no Dock icon and hides automatically while another app is full-screen; you can always reach her from the top menu bar.
 3. To connect an agent, right-click her → 设置 (Settings) → 伴侣与 AI (Companion & AI) → 接入 (Connect) (no Xcode Command Line Tools required), then restart the agent. In Codex, also run `/hooks` (or Settings → Hooks in Codex Desktop) and trust the new entries (and re-trust after upgrading or changing config); if you use a custom `CODEX_HOME`, run the bundled CLI script `install_codex_hook.sh --apply` under `~/Library/Application Support/GeminiNekoPet/connect/scripts/`. In Trae, check that the new entries are enabled under Settings → Hooks (if "Import hooks from CLAUDE" is enabled, connect either Claude Code or Trae, not both, to avoid duplicate alerts).
 
-Before deleting the app, run 设置 (Settings) → 关于 (About) → 卸载前一键清理 (One-click Pre-uninstall Cleanup) to disconnect all agents and disable Launch at Login (if you connected a custom `CODEX_HOME` via CLI, run `install_codex_hook.sh --uninstall` separately). If you already deleted the app, see [MANUAL.md](docs/guide/MANUAL.md) or restore the `.bak.` backup next to each agent's config file (or remove the file if no backup existed beforehand).
+Before deleting the app, run 设置 (Settings) → 关于 (About) → 卸载前一键清理 (One-click Pre-uninstall Cleanup) to disconnect all agents and disable Launch at Login (if you connected a custom `CODEX_HOME` via CLI, run `install_codex_hook.sh --uninstall` separately). If you already deleted the app, see [MANUAL.md (Chinese)](docs/guide/MANUAL.md) or restore the **earliest** `.bak.` backup (created before connecting) next to each agent's config file (or remove the file if no backup existed beforehand).
 
 Known limits: the Intel build is untested, every agent except Claude Code and Antigravity has only been tested with simulated events, and the 3D room uses a little over 600 MB of memory. If something fails, open 设置 (Settings) → 关于 (About) → 复制诊断信息 (Copy Diagnostics) to paste a redacted summary into an issue.
 

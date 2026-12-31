@@ -111,7 +111,7 @@ case "$TOOL" in
   codebuddy) TOOL_NAME="CodeBuddy"; DEFAULT_SETTINGS="$HOME/.codebuddy/settings.json" ;;
   qoder) TOOL_NAME="Qoder"; DEFAULT_SETTINGS="$HOME/.qoder/settings.json" ;;
   qoder-cn) TOOL_NAME="Qoder 国内版"; DEFAULT_SETTINGS="$HOME/.qoder-cn/settings.json" ;;
-  *) echo "[install_hook] 错误：不认识的工具 $TOOL（可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）" >&2; exit 2 ;;
+  *) echo "[install_hook] 错误：不认识的工具 ${TOOL}（可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）" >&2; exit 2 ;;
 esac
 
 if [[ "$DEFAULT_SETTINGS" == "//hooks.json" ]]; then
@@ -181,11 +181,11 @@ usage() {
   ${DISPLAY_CMD} [选项]
 
 选项：
-  --tool <工具>        指定 AI 工具（默认：$TOOL；可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
+  --tool <工具>        指定 AI 工具（默认：${TOOL}；可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
   --dry-run            仅预览将要写入或移除的 JSON 差异，不修改任何文件（默认；可与 --uninstall 组合预览卸载）
   --apply              备份现有配置并幂等写入 $TOOL_NAME Hooks（不可与 --dry-run 或 --uninstall 同时使用）
   --uninstall          备份现有配置并仅移除双子猫娘写入的 Hooks（可与 --dry-run 组合预览）
-  --settings <路径>    指定目标配置文件路径（支持 --settings=路径，默认：$DEFAULT_SETTINGS）
+  --settings <路径>    指定目标配置文件路径（支持 --settings=路径，默认：${DEFAULT_SETTINGS}）
   --create-dir         配合 --settings 使用：目标父目录不存在时允许自动创建
   -h, --help           显示本帮助信息
 
@@ -194,12 +194,23 @@ usage() {
   NEKO_HOOK_TOOL       等价于 --tool
 
 示例：
-  ${DISPLAY_CMD}${TOOL_FLAG}                     # 预览安装 diff（默认 --dry-run）
-  ${DISPLAY_CMD}${TOOL_FLAG} --apply             # 备份并安装到 $DEFAULT_SETTINGS
+  # 预览安装 diff（默认 --dry-run）
+  ${DISPLAY_CMD}${TOOL_FLAG}
+  # 备份并安装到 $DEFAULT_SETTINGS
+  ${DISPLAY_CMD}${TOOL_FLAG} --apply
+EOF
+  if [[ "$TOOL" != "trae" ]]; then
+    /bin/cat <<EOF
+  # 指定其他工具（如 Trae）
   ${CLAUDE_CMD} --tool trae --apply
+EOF
+  fi
+  /bin/cat <<EOF
+  # 自定义 Codex 配置目录
   CODEX_HOME=~/my-codex ${CODEX_CMD} --apply
+  # 预览卸载 / 备份并干净卸载
   ${DISPLAY_CMD}${TOOL_FLAG} --uninstall --dry-run
-  ${DISPLAY_CMD}${TOOL_FLAG} --uninstall         # 备份并干净卸载
+  ${DISPLAY_CMD}${TOOL_FLAG} --uninstall
 EOF
 }
 
@@ -316,13 +327,29 @@ elif tool == "trae":
     ]
 
 
+def matches_repo_dispatch_path(raw_path: str) -> bool:
+    parts = [p for p in raw_path.split("/") if p]
+    if len(parts) < 4 or parts[-3:] != ["plugin", "hooks", "dispatch.sh"]:
+        return False
+    repo_dir = parts[-4]
+    if repo_dir == "gemini-neko-pet":
+        return True
+    return repo_dir.startswith("gemini-neko-pet") and repo_dir[len("gemini-neko-pet")] in "-_ ."
+
+
 def is_our_hook_command(cmd: object) -> bool:
     if not isinstance(cmd, str):
         return False
+    candidates = [cmd]
+    try:
+        candidates.extend(shlex.split(cmd))
+    except ValueError:
+        pass
+    if any(matches_repo_dispatch_path(c) for c in candidates):
+        return True
     return (
         dispatch_script in cmd
         or shlex.quote(dispatch_script) in cmd
-        or "gemini-neko-pet/plugin/hooks/dispatch.sh" in cmd
         # 发布版：数据目录里的那份，以及早期直接指向 App 包内的写法
         or "GeminiNekoPet/connect/plugin/hooks/dispatch.sh" in cmd
         or ".app/Contents/Resources/connect/plugin/hooks/dispatch.sh" in cmd
@@ -377,6 +404,8 @@ missing_parent = not os.path.isdir(settings_parent)
 if mode == "install" and missing_parent:
     if not explicit_settings:
         msg = f"[{tag}] 没找到 {tool_name} 的配置目录：{settings_parent}。请先安装并打开一次 {tool_name}，再来接入。"
+        if create_dir:
+            msg += "（提示：--create-dir 仅配合 --settings <路径> 生效）"
         if dry_run:
             print(f"{msg}（当前仅为预览，直接加 --apply 将被拒绝）", file=sys.stderr)
         else:

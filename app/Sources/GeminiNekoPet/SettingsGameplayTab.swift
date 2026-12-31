@@ -11,14 +11,24 @@ struct GameplaySettingsTab: View {
     private var effectiveVRM: Bool { viewModel.config.renderMode == .vrm && !viewModel.isVRMFailedFallback }
     private var isDesktop3D: Bool { viewModel.config.displayMode == .desktopFloat && effectiveVRM }
 
+    private var displayModeSubtitle: String {
+        if effectiveVRM {
+            return "「星辰小房间」自带暖光书桌、沙发与昼夜飘窗，零窗口穿帮；也可随时切回经典透明桌宠"
+        }
+        if viewModel.isVRMFailedFallback {
+            return "仅 3D 模式下可用；当前缺少 3D 模型已自动退回 2D，放好模型切回 3D 后会自动恢复你选的形态"
+        }
+        return "仅 3D 模式下可用；当前为 2D 形态，切回 3D 后会自动恢复你选的形态"
+    }
+
     var body: some View {
         SettingsSectionCard(title: "桌面展示形态与小房间") {
             NekoFormRow(
                 title: "桌宠展示模式",
-                subtitle: "「星辰小房间」自带暖光书桌、沙发与昼夜飘窗，零窗口穿帮；也可随时切回经典透明桌宠"
+                subtitle: displayModeSubtitle
             ) {
                 Picker("", selection: Binding(
-                    get: { viewModel.config.displayMode },
+                    get: { effectiveVRM ? viewModel.config.displayMode : .desktopFloat },
                     set: { callbacks.onSelectDisplayMode($0) }
                 )) {
                     ForEach(PetDisplayMode.allCases, id: \.self) { mode in
@@ -28,6 +38,8 @@ struct GameplaySettingsTab: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 176)
+                .disabled(!effectiveVRM)
+                .opacity(effectiveVRM ? 1.0 : 0.55)
             }
 
             if effectiveVRM {

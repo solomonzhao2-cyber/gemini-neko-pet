@@ -106,7 +106,7 @@ struct QuickActionPanelView: View {
             }
             pill("alerts", "bell.fill", "提醒记录", highlighted: viewModel.snapshot.hasUnreadAlert,
                  help: "看最近的提醒") { onTurnPage(.alerts) }
-            pill("settings", "gearshape.fill", "设置", help: "打开偏好设置", action: callbacks.onOpenSettings)
+            pill("settings", "gearshape.fill", "设置", help: "打开设置", action: callbacks.onOpenSettings)
         }
     }
 

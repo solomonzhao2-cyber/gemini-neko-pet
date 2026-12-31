@@ -26,6 +26,24 @@ if [[ -d "$ROOT_DIR/plugin/hooks" ]]; then
     sh -n "$hook_script"
   done
 fi
+# 机械守卫：防止 bash 3.2 在非 UTF-8 locale 下把紧跟中文标点的裸 $VAR 解析为非法变量名
+python3 - "$ROOT_DIR" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+pat = re.compile(r'(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]')
+hits = []
+for p in sorted(list((root / "scripts").glob("*.sh")) + list((root / "plugin/hooks").glob("*.sh"))):
+    for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if pat.search(line):
+            hits.append(f"{p.relative_to(root)}:{i}: {line.strip()}")
+if hits:
+    print("[check] 失败：检测到裸 $VAR 紧跟中文/非 ASCII 字符（bash 3.2 必须改用 ${VAR}）：", file=sys.stderr)
+    for h in hits:
+        print(f"  {h}", file=sys.stderr)
+    sys.exit(1)
+PY
 if command -v node >/dev/null 2>&1; then
   NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
   if [[ "$NODE_MAJOR" -lt 22 ]]; then
