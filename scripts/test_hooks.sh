@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "[test_hooks] 意外中断：行号=$LINENO 退出码=$? 命令=$BASH_COMMAND" >&2' ERR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="$ROOT_DIR/plugin"
@@ -662,10 +663,22 @@ chmod +x "$CLI_KIT/scripts/install_claude_hook.sh" "$CLI_KIT/scripts/install_cod
 
 # 4a) 极简 PATH 下用 /bin/bash 执行双脚本 --help 与 --dry-run，不得出现 command not found
 for sname in install_claude_hook.sh install_codex_hook.sh; do
-  HELP_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --help 2>&1)"
-  echo "$HELP_MIN" | grep -q "command not found" && { echo "[test_hooks] 失败：极简 PATH 下 $sname --help 报错：$HELP_MIN" >&2; exit 1; }
-  DRY_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --dry-run 2>&1)"
-  echo "$DRY_MIN" | grep -q "command not found" && { echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 报错：$DRY_MIN" >&2; exit 1; }
+  if ! HELP_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --help 2>&1)"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --help 非零退出：$HELP_MIN" >&2
+    exit 1
+  fi
+  if echo "$HELP_MIN" | grep -q "command not found"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --help 报错：$HELP_MIN" >&2
+    exit 1
+  fi
+  if ! DRY_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --dry-run 2>&1)"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 非零退出：$DRY_MIN" >&2
+    exit 1
+  fi
+  if echo "$DRY_MIN" | grep -q "command not found"; then
+    echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 报错：$DRY_MIN" >&2
+    exit 1
+  fi
 done
 
 # 4b) 发布包带空格路径下 install_codex_hook.sh --help 不得出现 ./scripts/ 或错写 install_claude_hook.sh --apply 对应 .codex
@@ -735,7 +748,10 @@ open(sys.argv[3], "wb").write(b'\xef\xbb\xbf{broken')
 PY
 BAD_JSON_ERR="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$CLI_FAKE_HOME/.workbuddy/bad.json" --apply 2>&1 || true)"
 echo "$BAD_JSON_ERR" | grep -q "第 1 行" || { echo "[test_hooks] 失败：坏 JSON 报错应含中文行列定位：$BAD_JSON_ERR" >&2; exit 1; }
-echo "$BAD_JSON_ERR" | grep -q "utf-8-sig" && { echo "[test_hooks] 失败：坏 JSON 报错不应暴露 utf-8-sig：$BAD_JSON_ERR" >&2; exit 1; }
+if echo "$BAD_JSON_ERR" | grep -q "utf-8-sig"; then
+  echo "[test_hooks] 失败：坏 JSON 报错不应暴露 utf-8-sig：$BAD_JSON_ERR" >&2
+  exit 1
+fi
 
 OUT_CLAUDE="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --apply)"
 echo "$OUT_CLAUDE" | grep -q "已经开着的 Claude Code 对话请重开" || { echo "[test_hooks] 失败：Claude --apply 缺重开对话提示：$OUT_CLAUDE" >&2; exit 1; }
