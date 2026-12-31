@@ -134,7 +134,7 @@ extension PetStateStore {
             raiseHeldBubble(now: now)
             return owner
         }
-        if bubble.isAlert { systemUnreadAlerts = 0 }
+        raiseHeldBubble(now: now)
         return nil
     }
 

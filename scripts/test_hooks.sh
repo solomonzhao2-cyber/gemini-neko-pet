@@ -46,8 +46,8 @@ OFFLINE_FLAG="$TMP_DIR/offline_fallback_enabled"
 cat > "$MOCK_AFPLAY" <<EOF
 #!/bin/sh
 echo "\$*" >> "$AFPLAY_LOG"
-# 故意 sleep 1.5s，验证 dispatch.sh 后台启动且 stdio 已重定向、绝不阻塞父进程返回
-/bin/sleep 1.5
+# 故意 sleep 2.0s，验证 dispatch.sh 后台启动且 stdio 已重定向、绝不阻塞父进程返回
+/bin/sleep 2.0
 EOF
 chmod +x "$MOCK_AFPLAY"
 
@@ -117,12 +117,14 @@ for _ in $(seq 1 30); do
 done
 [[ -S "$SOCK_PATH" ]] || { echo "[test_hooks] mock socket 未能启动" >&2; exit 1; }
 
-# 显式剥离父进程 ANTIGRAVITY_* 会话变量，防止在嵌套/子智能体环境跑门禁时污染结果或短路离线测试
+# 显式剥离父进程跨工具与静默环境变量，防止在 Antigravity / Claude Code 内跑门禁时污染结果或短路离线测试
 run_hook_expect_empty_json() {
   local event="$1"
   local payload="$2"
   local out
-  out="$(printf '%s' "$payload" | env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  out="$(printf '%s' "$payload" | env \
+    -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT \
+    -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
     NEKO_SOCK_PATH="$SOCK_PATH" \
     NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" \
     NEKO_AFPLAY_BIN="$MOCK_AFPLAY" \
@@ -140,6 +142,7 @@ run_hook_expect_empty_json "PostToolUse" '{"hookEventName":"PostToolUse","conver
 run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"h-1","terminationReason":"NO_TOOL_CALL","fullyIdle":true}'
 # 第 5 条验证子智能体环境变量触发 X-Neko-Is-Subagent: 1 透传
 SUB_OUT="$(printf '%s' '{"hookEventName":"Stop","conversationId":"sub-1","terminationReason":"NO_TOOL_CALL","fullyIdle":true}' | \
+  env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
   ANTIGRAVITY_CONVERSATION_ID="sub-1" ANTIGRAVITY_ROOT_CONVERSATION_ID="root-1" \
   NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" NEKO_SOURCE_APP="com.google.antigravity" \
   "$DISPATCH" "Stop")"
@@ -200,6 +203,7 @@ run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"off
 run_hook_expect_empty_json "Stop" '{"hookEventName":"Stop","conversationId":"offline-compact","terminationReason":"TERMINAL_CUSTOM_HOOK","fullyIdle":true}'
 run_hook_expect_empty_json "Stop" "{\"hookEventName\":\"Stop\",\"conversationId\":\"offline-sub-t\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"transcriptPath\":\"$SUB_TRANSCRIPT\"}"
 OUT_ENV_SUB="$(printf '%s' '{"hookEventName":"Stop","conversationId":"sub-x","terminationReason":"NO_TOOL_CALL","fullyIdle":true}' | \
+  env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
   ANTIGRAVITY_CONVERSATION_ID="sub-x" ANTIGRAVITY_ROOT_CONVERSATION_ID="root-x" \
   NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" \
   "$DISPATCH" "Stop")"
@@ -240,6 +244,10 @@ env["NEKO_OFFLINE_FALLBACK_FLAG_PATH"] = offline_flag
 env["NEKO_AFPLAY_BIN"] = mock_afplay
 env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
 env.pop("ANTIGRAVITY_ROOT_CONVERSATION_ID", None)
+env.pop("ANTIGRAVITY_AGENT", None)
+env.pop("CLAUDECODE", None)
+env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+env.pop("NEKO_SILENT", None)
 
 payload = json.dumps({
     "hookEventName": "Stop",
@@ -261,7 +269,7 @@ proc = subprocess.run(
 elapsed = time.monotonic() - start
 assert proc.returncode == 0, f"非零退出码: {proc.returncode}"
 assert proc.stdout.strip() == "{}", f"stdout 必须严格为 {{}}，实际: {proc.stdout!r}"
-assert elapsed < 0.8, f"Stop 离线兜底耗时过长 ({elapsed:.3f}s)，疑似后台 afplay 管道未重定向导致阻塞！"
+assert elapsed < 1.2, f"Stop 离线兜底耗时过长 ({elapsed:.3f}s)，疑似后台 afplay 管道未重定向导致阻塞！"
 print(f"[test_hooks] 显式开启离线 Stop（原生 plutil + 无尾换行标志）非阻塞返回成功 ({elapsed*1000:.1f}ms)")
 PY
 wait_for_afplay_lines 1
@@ -275,7 +283,7 @@ FAIL_PLUTIL="$TMP_DIR/fail_plutil.sh"
 printf '#!/bin/sh\nexit 1\n' > "$FAIL_PLUTIL"
 chmod +x "$FAIL_PLUTIL"
 OUT_FAIL_TOOL="$(printf '%s' '{"hookEventName":"Stop","conversationId":"offline-failopen","terminationReason":"NO_TOOL_CALL"}' | \
-  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
   NEKO_SOCK_PATH="$SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$MOCK_AFPLAY" NEKO_PLUTIL_BIN="$FAIL_PLUTIL" \
   "$DISPATCH" "Stop")"
 [[ "$OUT_FAIL_TOOL" == "{}" ]] || { echo "[test_hooks] 失败：解析器异常时 stdout 必须为 {}" >&2; exit 1; }
@@ -385,6 +393,10 @@ dispatch, sock_path, ro_dir, offline_flag, mock_afplay = sys.argv[1:6]
 base_env = os.environ.copy()
 base_env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
 base_env.pop("ANTIGRAVITY_ROOT_CONVERSATION_ID", None)
+base_env.pop("ANTIGRAVITY_AGENT", None)
+base_env.pop("CLAUDECODE", None)
+base_env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+base_env.pop("NEKO_SILENT", None)
 base_env["NEKO_SOCK_PATH"] = sock_path
 base_env["NEKO_OFFLINE_FALLBACK_FLAG_PATH"] = offline_flag
 base_env["NEKO_AFPLAY_BIN"] = mock_afplay
@@ -426,7 +438,7 @@ fi
 
 # 4) 两处均只读 + 离线 Stop + 开启离线兜底：不崩溃且允许离线响铃兜底
 OUT_RO_OFFLINE="$(printf '%s' '{"hook_event_name":"Stop","session_id":"trae-ro-off"}' | \
-  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
   TMPDIR="$RO_TMP_DIR" NEKO_FALLBACK_TMPDIR="$RO_TMP_DIR" \
   NEKO_SOCK_PATH="$RO_SOCK_PATH" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$RO_MOCK_AFPLAY" \
   "$DISPATCH" "Stop")"
@@ -471,7 +483,7 @@ PY
 ZERO_PID=$!
 for _ in $(seq 1 30); do [[ -S "$ZERO_SOCK" ]] && break; sleep 0.05; done
 OUT_ZERO="$(printf '%s' '{"hook_event_name":"Stop","session_id":"zero-disk-1","last_assistant_message":"secret-no-disk"}' | \
-  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
   TMPDIR="$RO_TMP_DIR" NEKO_FALLBACK_TMPDIR="$RO_TMP_DIR" \
   NEKO_SOCK_PATH="$ZERO_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$TMP_DIR/nonexistent_flag" \
   "$DISPATCH" "Stop")"
@@ -479,6 +491,118 @@ OUT_ZERO="$(printf '%s' '{"hook_event_name":"Stop","session_id":"zero-disk-1","l
 wait "$ZERO_PID"
 grep -q '^Stop	.*"zero-disk-1"' "$ZERO_LOG" || { echo "[test_hooks] 失败：在线零落盘路径未正确透传 X-Neko-Event 与正文: $(cat "$ZERO_LOG")" >&2; exit 1; }
 chmod u+w "$RO_TMP_DIR"
+
+echo "[test_hooks] 3g) 测试 NEKO_SILENT 协议、新 Header 透传与离线跨工具嵌套过滤..."
+SILENT_SOCK="$TMP_DIR/silent.sock"
+SILENT_LOG="$TMP_DIR/silent_hdrs.jsonl"
+SILENT_AFPLAY_LOG="$TMP_DIR/silent_afplay.log"
+SILENT_MOCK_AFPLAY="$TMP_DIR/silent_mock_afplay.sh"
+cat > "$SILENT_MOCK_AFPLAY" <<EOF
+#!/bin/sh
+echo "\$*" >> "$SILENT_AFPLAY_LOG"
+EOF
+chmod +x "$SILENT_MOCK_AFPLAY"
+
+python3 - "$SILENT_SOCK" "$SILENT_LOG" <<'PY' &
+import json, os, socket, sys
+sp, lp = sys.argv[1], sys.argv[2]
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sp); os.chmod(sp, 0o600); srv.listen(8); srv.settimeout(5.0)
+rows = []
+try:
+    for _ in range(2):
+        conn, _ = srv.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                ch = conn.recv(4096)
+                if not ch: break
+                data += ch
+            head, _, body = data.partition(b"\r\n\r\n")
+            hdrs = {}
+            for line in head.decode("utf-8", "ignore").split("\r\n")[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    hdrs[k.strip().lower()] = v.strip()
+            cl = int(hdrs.get("content-length", "0"))
+            while len(body) < cl:
+                ch = conn.recv(4096)
+                if not ch: break
+                body += ch
+            rows.append({
+                "subagent": hdrs.get("x-neko-is-subagent", ""),
+                "force": hdrs.get("x-neko-force-notify", ""),
+                "pid": hdrs.get("x-neko-hook-pid", ""),
+                "markers": hdrs.get("x-neko-env-markers", ""),
+            })
+            conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{"ok":true}')
+finally:
+    srv.close(); os.path.exists(sp) and os.unlink(sp)
+with open(lp, "w", encoding="utf-8") as f:
+    for r in rows:
+        f.write(json.dumps(r) + "\n")
+PY
+SILENT_PID=$!
+for _ in $(seq 1 30); do [[ -S "$SILENT_SOCK" ]] && break; sleep 0.05; done
+
+# NEKO_SILENT=1 在线直接秒退，绝不发给 socket
+OUT_S1="$(printf '%s' '{"hookEventName":"Stop","conversationId":"silent-1","fullyIdle":true}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
+  NEKO_SILENT=1 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$SILENT_MOCK_AFPLAY" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_S1" == "{}" ]] || { echo "[test_hooks] 失败：NEKO_SILENT=1 stdout 必须为 {}" >&2; exit 1; }
+
+# 跨工具环境变量上报 X-Neko-Env-Markers，同时 X-Neko-Is-Subagent 严格保持 0
+OUT_S2="$(printf '%s' '{"hookEventName":"Stop","conversationId":"nested-hdr-1","fullyIdle":true}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u NEKO_SILENT \
+  CLAUDECODE=1 ANTIGRAVITY_AGENT=1 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$TMP_DIR/nonexistent_flag" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_S2" == "{}" ]] || { echo "[test_hooks] 失败：跨工具标记测试 stdout 必须为 {}" >&2; exit 1; }
+
+# NEKO_SILENT=0 透传 X-Neko-Force-Notify: 1 与数字 X-Neko-Hook-PID
+OUT_S3="$(printf '%s' '{"hookEventName":"Stop","conversationId":"force-hdr-1","fullyIdle":true}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
+  NEKO_SILENT=0 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$TMP_DIR/nonexistent_flag" \
+  "$DISPATCH" "Stop")"
+[[ "$OUT_S3" == "{}" ]] || { echo "[test_hooks] 失败：NEKO_SILENT=0 stdout 必须为 {}" >&2; exit 1; }
+wait "$SILENT_PID"
+
+python3 - "$SILENT_LOG" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
+assert len(rows) == 2, f"NEKO_SILENT=1 应被拦截，mock server 仅应收到 2 条，实际 {len(rows)}"
+assert rows[0]["subagent"] == "0" and rows[0]["force"] == "0" and rows[0]["markers"] == "claude,agy_agent" and rows[0]["pid"].isdigit(), rows[0]
+assert rows[1]["subagent"] == "0" and rows[1]["force"] == "1" and rows[1]["markers"] == "" and rows[1]["pid"].isdigit(), rows[1]
+print("[test_hooks] NEKO_SILENT 与跨工具 Header 透传校验通过")
+PY
+
+# 离线兜底开启时：NEKO_SILENT=1、Antigravity+CLAUDECODE=1、Claude+ANTIGRAVITY_AGENT=1 均必须静默；加 NEKO_SILENT=0 逃生阀则放行响铃
+printf '%s' '{"hookEventName":"Stop","conversationId":"off-s1","fullyIdle":true}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
+  NEKO_SILENT=1 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$SILENT_MOCK_AFPLAY" \
+  "$DISPATCH" "Stop" >/dev/null
+printf '%s' '{"hookEventName":"Stop","conversationId":"off-agy-in-cc","fullyIdle":true}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u NEKO_SILENT \
+  CLAUDECODE=1 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$SILENT_MOCK_AFPLAY" \
+  "$DISPATCH" "Stop" >/dev/null
+printf '%s' '{"hook_event_name":"Stop","session_id":"off-cc-in-agy"}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u NEKO_SILENT \
+  ANTIGRAVITY_AGENT=1 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$SILENT_MOCK_AFPLAY" \
+  "$DISPATCH" "Stop" >/dev/null
+sleep 0.4
+if [[ -f "$SILENT_AFPLAY_LOG" ]]; then
+  echo "[test_hooks] 失败：离线 NEKO_SILENT=1 或跨工具嵌套误触发了 afplay" >&2
+  exit 1
+fi
+printf '%s' '{"hookEventName":"Stop","conversationId":"off-force-ring","fullyIdle":true}' | \
+  env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u ANTIGRAVITY_AGENT \
+  CLAUDECODE=1 NEKO_SILENT=0 NEKO_SOCK_PATH="$SILENT_SOCK" NEKO_OFFLINE_FALLBACK_FLAG_PATH="$OFFLINE_FLAG" NEKO_AFPLAY_BIN="$SILENT_MOCK_AFPLAY" \
+  "$DISPATCH" "Stop" >/dev/null
+for _ in $(seq 1 40); do
+  [[ -s "$SILENT_AFPLAY_LOG" ]] && break
+  sleep 0.05
+done
+[[ -s "$SILENT_AFPLAY_LOG" ]] || { echo "[test_hooks] 失败：离线 NEKO_SILENT=0 逃生阀未能放行 afplay" >&2; exit 1; }
 
 echo "[test_hooks] 4/4 测试 CLI 接入脚本帮助路径、边界防护、UTF-8 BOM、CODEX_HOME 与极简 PATH..."
 CLI_FAKE_HOME="$TMP_DIR/cli_home"

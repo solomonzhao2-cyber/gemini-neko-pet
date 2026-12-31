@@ -64,6 +64,7 @@ public final class UnixSocketServer: @unchecked Sendable {
     private let onError: ErrorLogger
     private let onReject: (@Sendable (String) -> Void)?
     private let subagentDetector = SubagentTranscriptDetector()
+    private let processAncestryDetector: ProcessAncestryDetector
 
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
@@ -76,6 +77,7 @@ public final class UnixSocketServer: @unchecked Sendable {
         maxRequestBytes: Int = UnixSocketServer.defaultMaxRequestBytes,
         requestReadTimeoutMs: Int = UnixSocketServer.defaultRequestReadTimeoutMs,
         dispatchQueue: DispatchQueue = .main,
+        processAncestryDetector: ProcessAncestryDetector = ProcessAncestryDetector(),
         onEvent: @escaping EventHandler,
         onReject: (@Sendable (String) -> Void)? = nil,
         onError: @escaping ErrorLogger = { message in
@@ -88,6 +90,7 @@ public final class UnixSocketServer: @unchecked Sendable {
         self.ioQueue = DispatchQueue(label: "io.github.gemini-neko-pet.ipc.serial", qos: .userInteractive)
         self.postAckQueue = DispatchQueue(label: "io.github.gemini-neko-pet.ipc.post-ack", qos: .userInteractive)
         self.dispatchQueue = dispatchQueue
+        self.processAncestryDetector = processAncestryDetector
         self.onEvent = onEvent
         self.onReject = onReject
         self.onError = onError
@@ -314,6 +317,10 @@ public final class UnixSocketServer: @unchecked Sendable {
         do {
             let sourceApp = request.headers["x-neko-source-app"]
             let headerSubagent = request.headers["x-neko-is-subagent"] == "1"
+            let forceNotify = request.headers["x-neko-force-notify"] == "1"
+            let envMarkers = Self.parseEnvMarkers(request.headers["x-neko-env-markers"])
+            let hookPID = request.headers["x-neko-hook-pid"]
+                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
             let effectiveBody: Data
             if request.body.isEmpty,
                let rawHeaderEvent = request.headers["x-neko-event"]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -329,6 +336,25 @@ public final class UnixSocketServer: @unchecked Sendable {
                 sourceApp: sourceApp,
                 isSubagentHint: headerSubagent
             )
+
+            // 在回 200 OK 前完成 Layer 1（跨工具环境变量）与 Layer 2（Darwin 进程树快照）判定：
+            // 此时 Hook 仍同步阻塞在 curl 上，调用方 CLI 进程 100% 存活、杜绝短命 -p 退出竞态或 PID 复用；
+            // 长期进程通过 (pid, startTime) 缓存命中 <0.02ms，零 KERN_PROCARGS2 开销。
+            let preAckSilenceReason: PetSilenceReason?
+            if rawEvent.isSubagent || forceNotify {
+                preAckSilenceReason = nil
+            } else if let envReason = Self.resolveEnvSilence(
+                agent: rawEvent.agent,
+                transcriptPath: rawEvent.transcriptPath,
+                envMarkers: envMarkers
+            ) {
+                preAckSilenceReason = envReason
+            } else if let hookPID, hookPID > 1 {
+                preAckSilenceReason = processAncestryDetector.evaluate(hookPID: hookPID)
+            } else {
+                preAckSilenceReason = nil
+            }
+
             // 先毫秒级返回 200 OK，再在串行 postAckQueue 完成首行 transcript 判定并保序派发，绝不阻塞 Hook 也不乱序
             sendHTTPResponse(fd: fd, status: "200 OK", body: #"{"ok":true}"#)
             let detector = subagentDetector
@@ -343,8 +369,11 @@ public final class UnixSocketServer: @unchecked Sendable {
                 var finalEvent = resolvedSubagent == rawEvent.isSubagent
                     ? rawEvent
                     : rawEvent.withSubagent(resolvedSubagent)
+                if !resolvedSubagent, let silenceReason = preAckSilenceReason {
+                    finalEvent = finalEvent.withSilenceReason(silenceReason)
+                }
                 if finalEvent.kind == .stop, finalEvent.reply == nil, finalEvent.agent == .antigravity,
-                   !resolvedSubagent, let path = finalEvent.transcriptPath {
+                   !resolvedSubagent, finalEvent.silenceReason == nil, let path = finalEvent.transcriptPath {
                     finalEvent.reply = AntigravityReplyReader.lastReply(atPath: path)
                 }
                 let event = finalEvent
@@ -379,6 +408,37 @@ public final class UnixSocketServer: @unchecked Sendable {
             return #"{"ok":false,"error":"decode_failed"}"#
         }
         return text
+    }
+
+    static func parseEnvMarkers(_ raw: String?) -> Set<String> {
+        guard let raw, !raw.isEmpty else { return [] }
+        return Set(
+            raw.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    /// 跨工具环境变量互认：严格要求 agent 已精确识别，绝不对 agent == nil 盲判（防空 body 补壳误杀 Antigravity 自身）
+    static func resolveEnvSilence(
+        agent: AgentKind?,
+        transcriptPath: String?,
+        envMarkers: Set<String>
+    ) -> PetSilenceReason? {
+        guard !envMarkers.isEmpty else { return nil }
+        if agent == .antigravity {
+            return envMarkers.contains("claude") ? .envNested : nil
+        }
+        if let agent, agent != .antigravity {
+            return envMarkers.contains("agy_agent") ? .envNested : nil
+        }
+        // Gemini CLI 在 AgentKind.detect 返回 nil，仅凭其 /.gemini/ 非 antigravity 转录路径放行跨工具静默
+        if let path = transcriptPath,
+           path.contains("/.gemini/"),
+           !path.contains("/.gemini/antigravity") {
+            return envMarkers.contains("agy_agent") ? .envNested : nil
+        }
+        return nil
     }
 
     private struct HTTPRequest {

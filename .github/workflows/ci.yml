@@ -1,0 +1,48 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Build, Test & Verify (.app)
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 22 (ESM syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Print toolchain info
+        run: |
+          sw_vers
+          xcode-select -p
+          swift --version
+          node --version
+
+      - name: Run full verification gate (./scripts/check.sh)
+        run: ./scripts/check.sh
+
+      - name: Verify Intel (x86_64) Release cross-compilation
+        run: |
+          swift build --package-path app -c release --arch x86_64 --scratch-path app/.build/x86_64 --product GeminiNekoPet
+          BIN="$(swift build --package-path app -c release --arch x86_64 --scratch-path app/.build/x86_64 --show-bin-path)/GeminiNekoPet"
+          lipo -archs "$BIN" | grep -qw x86_64

@@ -114,6 +114,12 @@ extension AppDelegate {
             handleWakeFromSecondaryLaunch()
             return
         }
+        // 单次静默调用（跨工具嵌套 / 无头 CLI）：仅写审计日志并原样早退，绝不取消同 ID 既有交互会话的延迟完成音或打断房间动画
+        if !event.isSubagent, let silenceReason = event.silenceReason {
+            let effect = stateStore.handle(event)
+            appendEventAuditLog(event: event, effect: effect, gate: silenceReason.auditGateLabel)
+            return
+        }
         if let agent = event.agent {
             let current = agentEventStats[agent]?.count ?? 0
             agentEventStats[agent] = (count: current + 1, lastAt: event.timestamp)

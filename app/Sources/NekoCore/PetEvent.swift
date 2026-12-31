@@ -75,7 +75,17 @@ public enum PetEventParseError: Error, LocalizedError, Sendable, Equatable, Cust
     }
 }
 
-/// 标准化的桌宠事件模型（兼容手动调试扁平 JSON 与 Antigravity 原生 Hook stdin 载荷）
+/// 跨工具嵌套或无头 CLI 调用的单次静默原因（与原生子智能体解耦，不写入永久黑名单）
+public enum PetSilenceReason: String, Codable, Sendable, Equatable {
+    case envNested = "silenced_env_nested"
+    case procHeadless = "silenced_proc_headless"
+    case procNested = "silenced_proc_nested"
+
+    /// 供 events.log 与 DiagnosticsReport 白名单使用的短标识符（≤32 字符）
+    public var auditGateLabel: String { rawValue }
+}
+
+/// 标准化的桌宠事件模型（兼容手动调试扁平 JSON 与 Antigravity Hook 原始 stdin）
 public struct PetEvent: Sendable, Equatable {
     public let kind: PetEventKind
     public let conversationId: String
@@ -94,6 +104,8 @@ public struct PetEvent: Sendable, Equatable {
     public let transcriptPath: String?
     /// 是否已判定为子智能体/后台 worker 会话（全生命周期静默，避免放大通知次数）
     public private(set) var isSubagent: Bool
+    /// 单次调用静默原因（跨工具嵌套/无头脚本调用；仅静默本次事件，不污染同 ID 交互会话）
+    public private(set) var silenceReason: PetSilenceReason?
     /// 来自哪个 AI 工具；认不出时为 nil
     public let agent: AgentKind?
     /// Claude Code 停下时还有后台命令没跑完，或给自己定了闹钟：之后会自己醒来接着干，不算完成
@@ -131,6 +143,7 @@ public struct PetEvent: Sendable, Equatable {
         sourceApp: String? = nil,
         transcriptPath: String? = nil,
         isSubagent: Bool = false,
+        silenceReason: PetSilenceReason? = nil,
         agent: AgentKind? = nil,
         timestamp: Date = Date()
     ) {
@@ -148,6 +161,7 @@ public struct PetEvent: Sendable, Equatable {
         self.sourceApp = sourceApp?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         self.transcriptPath = transcriptPath?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         self.isSubagent = isSubagent
+        self.silenceReason = silenceReason
         self.agent = agent
         self.timestamp = timestamp
     }
@@ -156,6 +170,13 @@ public struct PetEvent: Sendable, Equatable {
     public func withSubagent(_ flag: Bool) -> PetEvent {
         var copy = self
         copy.isSubagent = flag
+        return copy
+    }
+
+    /// 返回携带单次调用静默原因的事件副本（供 IPC 跨工具/无头探测后附加）
+    public func withSilenceReason(_ reason: PetSilenceReason?) -> PetEvent {
+        var copy = self
+        copy.silenceReason = reason
         return copy
     }
 

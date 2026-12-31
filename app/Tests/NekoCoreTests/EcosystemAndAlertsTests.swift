@@ -52,11 +52,15 @@ struct EcosystemAndAlertsTests {
         #expect(recallSnap.bubble?.conversationId == "c-20")
         #expect(recallSnap.unreadCount == unreadBefore)
 
-        // 久坐提醒也入队并顶替最老一条，总数维持 20
-        _ = store.triggerSedentaryReminderNow(now: base.addingTimeInterval(50))
+        // 久坐提醒作为轻提示：只播声弹临时气泡后自动消散，不占未读角标也不顶替关键提醒历史
+        let sedentary = store.triggerSedentaryReminderNow(now: base.addingTimeInterval(50))
+        #expect(sedentary.soundCue == .attention)
+        #expect(sedentary.voicePhraseKey == .sedentary)
+        #expect(sedentary.bubble?.isAlert == false)
         let afterSedentary = store.snapshot(now: base.addingTimeInterval(51))
+        #expect(afterSedentary.unreadCount == unreadBefore)
         #expect(afterSedentary.recentAlerts.count == 20)
-        #expect(afterSedentary.recentAlerts.first?.title.contains("久坐提醒") == true)
+        #expect(afterSedentary.recentAlerts.first?.body.contains("完成任务 #25") == true)
 
         // 清空提醒历史
         let cleared = store.clearAlertHistory(now: base.addingTimeInterval(52))
@@ -437,5 +441,58 @@ struct EcosystemAndAlertsTests {
         let ev2 = try PetEvent.decode(from: fallbackPayload)
         #expect(ev2.agent == .trae)
         #expect(ev2.project == "fallback-repo")
+    }
+
+    @Test("单次静默调用（silenceReason）不写永久子智能体黑名单、不干扰同 conversationId 交互会话，且审计 gate 完整通过脱敏白名单")
+    func singleInvocationSilenceDoesNotPoisonConversationOrDiagnostics() {
+        let base = Date(timeIntervalSince1970: 1_700_005_000)
+        let store = PetStateStore(config: .default, now: base)
+
+        // 1) 桌面端先正常交互进入工作态
+        let active = store.handle(PetEvent(
+            kind: .preInvocation,
+            conversationId: "conv-shared",
+            project: "demo",
+            agent: .antigravity,
+            timestamp: base
+        ), now: base)
+        #expect(active.snapshot.mood == .thinking)
+        #expect(store.sessionState(for: "conv-shared") != nil)
+
+        // 2) 中途被脚本以 --conversation conv-shared -p 续跑并静默 Stop：绝不能删除既有交互 session，也不加未读/不发声
+        let silenced = store.handle(PetEvent(
+            kind: .stop,
+            conversationId: "conv-shared",
+            status: "ok",
+            fullyIdle: true,
+            silenceReason: .procHeadless,
+            agent: .antigravity,
+            timestamp: base.addingTimeInterval(5)
+        ), now: base.addingTimeInterval(5))
+        #expect(silenced.soundCue == nil)
+        #expect(silenced.bubble == nil)
+        #expect(silenced.snapshot.unreadCount == 0)
+        #expect(store.sessionState(for: "conv-shared")?.mood == .thinking)
+
+        // 3) 用户切回桌面端（或带 NEKO_SILENT=0）正常结束 conv-shared：必须照常响铃与弹气泡
+        let realDone = store.handle(PetEvent(
+            kind: .stop,
+            conversationId: "conv-shared",
+            status: "ok",
+            fullyIdle: true,
+            agent: .antigravity,
+            timestamp: base.addingTimeInterval(15)
+        ), now: base.addingTimeInterval(15))
+        #expect(realDone.soundCue == .completion)
+        #expect(realDone.snapshot.unreadCount == 1)
+        #expect(realDone.bubble?.isAlert == true)
+
+        // 4) 三种静默 gate 标签全部严格兼容 DiagnosticsReport 白名单（不被截断也不被脱敏成 <redacted>）
+        for reason in [PetSilenceReason.envNested, .procHeadless, .procNested] {
+            let line = "2026-12-31T03:00:00Z kind=stop agent=antigravity type=- bg=false conv=conv-sha subagent=false fullyIdle=true reason=NO_TOOL_CALL tool=- debounced=false cue=none gate=\(reason.auditGateLabel) unread=0"
+            let sanitized = DiagnosticsReportBuilder.sanitizeAuditLines(from: Data(line.utf8)).first
+            #expect(sanitized?.contains("gate=\(reason.auditGateLabel)") == true)
+            #expect(sanitized?.contains("<redacted>") == false)
+        }
     }
 }

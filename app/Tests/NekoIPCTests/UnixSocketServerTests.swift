@@ -496,6 +496,99 @@ struct UnixSocketServerTests {
         #expect(healthResp.contains("HTTP/1.1 200 OK"))
     }
 
+    @Test("跨工具环境变量标记、进程树无头探测与 NEKO_SILENT=0 逃生阀协同（绝不误杀 agent=nil 且保留原生子智能体）")
+    func envMarkersProcessAncestryAndForceNotifyEscapeHatch() throws {
+        struct MockInspector: ProcessInspecting {
+            func basicInfo(pid: Int32) -> (identity: ProcessIdentity, ppid: Int32, executablePath: String)? {
+                switch pid {
+                case 9001: return (.init(pid: 9001, startTimeSec: 1, startTimeUsec: 0), 9000, "/bin/sh")
+                case 9000: return (.init(pid: 9000, startTimeSec: 1, startTimeUsec: 0), 1, "/Users/dev/.local/bin/agy")
+                default: return nil
+                }
+            }
+            func parsedArgs(pid: Int32) -> (argv0Base: String?, tokens: [SafeArgToken])? {
+                if pid == 9000 {
+                    return ("agy", [.flagWithValue("--print", nil)])
+                }
+                return nil
+            }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neko-ipc-silent-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let sockPath = tempDir.appendingPathComponent("neko.sock").path
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let collector = EventCollector()
+        let deliverQueue = DispatchQueue(label: "test.ipc.silent")
+        let server = UnixSocketServer(
+            socketPath: sockPath,
+            dispatchQueue: deliverQueue,
+            processAncestryDetector: ProcessAncestryDetector(inspector: MockInspector()),
+            onEvent: { collector.append($0) }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // 1) Antigravity + X-Neko-Env-Markers: claude -> envNested
+        let p1 = #"{"hookEventName":"Stop","conversationId":"s-env-1","fullyIdle":true}"#
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Env-Markers: claude,agy_agent\r\nContent-Length: \(p1.utf8.count)\r\n\r\n\(p1)"
+        )
+
+        // 2) Claude Code + X-Neko-Env-Markers: agy_agent -> envNested
+        let p2 = #"{"hook_event_name":"Stop","session_id":"s-env-2","transcript_path":"/Users/dev/.claude/projects/x/t.jsonl"}"#
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Env-Markers: agy_agent\r\nContent-Length: \(p2.utf8.count)\r\n\r\n\(p2)"
+        )
+
+        // 3) 空 body + X-Neko-Event（agent == nil）+ agy_agent 标记 -> 绝不误杀 Antigravity 自身
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Event: Stop\r\nX-Neko-Env-Markers: agy_agent\r\nContent-Length: 0\r\n\r\n"
+        )
+
+        // 4) 无 env 标记，仅凭 X-Neko-Hook-PID: 9001 命中 agy --print -> procHeadless
+        let p4 = #"{"hookEventName":"Stop","conversationId":"s-proc-1","fullyIdle":true}"#
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Hook-PID: 9001\r\nContent-Length: \(p4.utf8.count)\r\n\r\n\(p4)"
+        )
+
+        // 5) NEKO_SILENT=0（X-Neko-Force-Notify: 1）跳过自动静默，但仍保留原生子智能体（X-Neko-Is-Subagent: 1）
+        let p5 = #"{"hookEventName":"Stop","conversationId":"s-force-1","fullyIdle":true}"#
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Force-Notify: 1\r\nX-Neko-Env-Markers: claude\r\nX-Neko-Hook-PID: 9001\r\nContent-Length: \(p5.utf8.count)\r\n\r\n\(p5)"
+        )
+
+        let p6 = #"{"hookEventName":"Stop","conversationId":"s-force-sub","fullyIdle":true}"#
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Force-Notify: 1\r\nX-Neko-Is-Subagent: 1\r\nContent-Length: \(p6.utf8.count)\r\n\r\n\(p6)"
+        )
+
+        // 6) 不存在的异常 PID -> fail-open 不静默
+        let p7 = #"{"hookEventName":"Stop","conversationId":"s-bad-pid","fullyIdle":true}"#
+        _ = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nX-Neko-Hook-PID: 999999\r\nContent-Length: \(p7.utf8.count)\r\n\r\n\(p7)"
+        )
+
+        let events = collector.waitForCount(7, timeout: 2.0)
+        #expect(events.count == 7)
+        #expect(events.first(where: { $0.conversationId == "s-env-1" })?.silenceReason == .envNested)
+        #expect(events.first(where: { $0.conversationId == "s-env-2" })?.silenceReason == .envNested)
+        #expect(events.first(where: { $0.conversationId == "default" })?.silenceReason == nil)
+        #expect(events.first(where: { $0.conversationId == "s-proc-1" })?.silenceReason == .procHeadless)
+        #expect(events.first(where: { $0.conversationId == "s-force-1" })?.silenceReason == nil)
+        #expect(events.first(where: { $0.conversationId == "s-force-1" })?.isSubagent == false)
+        #expect(events.first(where: { $0.conversationId == "s-force-sub" })?.isSubagent == true)
+        #expect(events.first(where: { $0.conversationId == "s-bad-pid" })?.silenceReason == nil)
+    }
+
     private final class RejectCodeCollector: @unchecked Sendable {
         private let lock = NSLock()
         private let sem = DispatchSemaphore(value: 0)

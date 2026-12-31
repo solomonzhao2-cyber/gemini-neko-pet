@@ -9,6 +9,23 @@
 #    过滤非终态/取消/子智能体后后台 afplay 兜底，且彻底重定向 stdin/stdout/stderr 防管道阻塞主循环。
 
 EVENT_ARG="${1:-}"
+
+# Layer 0：显式静默协议（零子进程开销）
+# NEKO_SILENT=1/true：彻底静默，排空 stdin 后 0ms 返回 {}；
+# NEKO_SILENT=0/false：逃生阀，跳过跨工具/无头自动静默（仍保留原生子智能体过滤）。
+FORCE_NOTIFY="0"
+case "${NEKO_SILENT:-}" in
+  1|true|TRUE|yes|YES)
+    /bin/cat >/dev/null 2>&1 || true
+    /usr/bin/printf '{}\n'
+    exit 0
+    ;;
+  0|false|FALSE|no|NO)
+    FORCE_NOTIFY="1"
+    ;;
+esac
+
+HOOK_PID="$$"
 APP_SUPPORT_DIR="$HOME/Library/Application Support/GeminiNekoPet"
 SOCK_PATH="${NEKO_SOCK_PATH:-$APP_SUPPORT_DIR/neko.sock}"
 OFFLINE_FLAG_PATH="${NEKO_OFFLINE_FALLBACK_FLAG_PATH:-$APP_SUPPORT_DIR/offline_fallback_enabled}"
@@ -18,11 +35,72 @@ FALLBACK_SOUND="${NEKO_FALLBACK_SOUND:-/System/Library/Sounds/Glass.aiff}"
 # 零子进程透传来源 IDE / 终端标识，供点击气泡切回及前台静音门控使用
 SOURCE_APP="${NEKO_SOURCE_APP:-${__CFBundleIdentifier:-${TERM_PROGRAM:-}}}"
 
-# 零子进程判断 Antigravity 子智能体（若环境同时提供当前/根会话 ID 且不相等）
+# 零子进程判断 Antigravity 原生子智能体（严格仅表示原生子智能体，绝不与跨工具静默混用）
 IS_SUBAGENT="0"
 if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] && [ -n "${ANTIGRAVITY_ROOT_CONVERSATION_ID:-}" ] && [ "$ANTIGRAVITY_CONVERSATION_ID" != "$ANTIGRAVITY_ROOT_CONVERSATION_ID" ]; then
   IS_SUBAGENT="1"
 fi
+
+# Layer 1：零子进程采集跨工具运行期环境变量标记（由桌宠侧结合精确 agent 做交叉判定，绝不误杀自身）
+HAS_CLAUDE_ENV="0"
+if [ -n "${CLAUDECODE:-}" ] || [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]; then
+  HAS_CLAUDE_ENV="1"
+fi
+HAS_AGY_AGENT_ENV="0"
+if [ -n "${ANTIGRAVITY_AGENT:-}" ] || [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+  HAS_AGY_AGENT_ENV="1"
+fi
+ENV_MARKERS=""
+if [ "$HAS_CLAUDE_ENV" = "1" ]; then
+  ENV_MARKERS="claude"
+fi
+if [ "$HAS_AGY_AGENT_ENV" = "1" ]; then
+  if [ -n "$ENV_MARKERS" ]; then
+    ENV_MARKERS="${ENV_MARKERS},agy_agent"
+  else
+    ENV_MARKERS="agy_agent"
+  fi
+fi
+
+# 统一推送到桌宠 Unix Socket，避免多分支漏透传 Header（$1: silent|code，$2: curl --data-binary 参数）
+post_event_to_pet() {
+  _mode="$1"
+  _data_arg="$2"
+  if [ "$_mode" = "code" ]; then
+    /usr/bin/curl -sS \
+      --unix-socket "$SOCK_PATH" \
+      --connect-timeout 0.15 \
+      --max-time 0.65 \
+      -H "Content-Type: application/json" \
+      -H "Expect:" \
+      -H "X-Neko-Event: $EVENT_ARG" \
+      -H "X-Neko-Source-App: $SOURCE_APP" \
+      -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
+      -H "X-Neko-Force-Notify: $FORCE_NOTIFY" \
+      -H "X-Neko-Hook-PID: $HOOK_PID" \
+      -H "X-Neko-Env-Markers: $ENV_MARKERS" \
+      -o /dev/null \
+      -w '%{http_code}' \
+      --data-binary "$_data_arg" \
+      http://x/event 2>/dev/null || echo "000"
+  else
+    /usr/bin/curl -sS \
+      --unix-socket "$SOCK_PATH" \
+      --connect-timeout 0.15 \
+      --max-time 0.65 \
+      -H "Content-Type: application/json" \
+      -H "Expect:" \
+      -H "X-Neko-Event: $EVENT_ARG" \
+      -H "X-Neko-Source-App: $SOURCE_APP" \
+      -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
+      -H "X-Neko-Force-Notify: $FORCE_NOTIFY" \
+      -H "X-Neko-Hook-PID: $HOOK_PID" \
+      -H "X-Neko-Env-Markers: $ENV_MARKERS" \
+      -o /dev/null \
+      --data-binary "$_data_arg" \
+      http://x/event >/dev/null 2>&1 || true
+  fi
+}
 
 # 零子进程检查离线兜底开关（兼容无尾随换行符的标志文件，如手工 printf '1'）
 OFFLINE_ENABLED="0"
@@ -53,18 +131,7 @@ fi
 # 在线零落盘快路径：桌宠在线且无需离线 Stop 兜底（99% 默认场景）直接管道直传 curl，彻底不把回复原文写到磁盘；
 # 若 curl 连接失败或服务端提前拒收，再排空剩余 stdin 防上游 SIGPIPE。
 if [ "$SOCK_EXISTS" -eq 1 ] && [ "$NEED_OFFLINE_STOP" -eq 0 ]; then
-  /usr/bin/curl -sS \
-    --unix-socket "$SOCK_PATH" \
-    --connect-timeout 0.15 \
-    --max-time 0.65 \
-    -H "Content-Type: application/json" \
-    -H "Expect:" \
-    -H "X-Neko-Event: $EVENT_ARG" \
-    -H "X-Neko-Source-App: $SOURCE_APP" \
-    -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
-    -o /dev/null \
-    --data-binary @- \
-    http://x/event >/dev/null 2>&1 || true
+  post_event_to_pet "silent" "@-"
   /bin/cat >/dev/null 2>&1 || true
   /usr/bin/printf '{}\n'
   exit 0
@@ -100,33 +167,9 @@ if [ -n "$PAYLOAD_FILE" ]; then
   if [ "$SOCK_EXISTS" -eq 1 ]; then
     HTTP_CODE="000"
     if [ -s "$PAYLOAD_FILE" ]; then
-      HTTP_CODE="$(/usr/bin/curl -sS \
-        --unix-socket "$SOCK_PATH" \
-        --connect-timeout 0.15 \
-        --max-time 0.65 \
-        -H "Content-Type: application/json" \
-        -H "Expect:" \
-        -H "X-Neko-Event: $EVENT_ARG" \
-        -H "X-Neko-Source-App: $SOURCE_APP" \
-        -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
-        -o /dev/null \
-        -w '%{http_code}' \
-        --data-binary @"$PAYLOAD_FILE" \
-        http://x/event 2>/dev/null || echo "000")"
+      HTTP_CODE="$(post_event_to_pet "code" "@$PAYLOAD_FILE")"
     elif [ -n "$EVENT_ARG" ]; then
-      HTTP_CODE="$(/usr/bin/printf '{"event":"%s"}' "$EVENT_ARG" | /usr/bin/curl -sS \
-        --unix-socket "$SOCK_PATH" \
-        --connect-timeout 0.15 \
-        --max-time 0.65 \
-        -H "Content-Type: application/json" \
-        -H "Expect:" \
-        -H "X-Neko-Event: $EVENT_ARG" \
-        -H "X-Neko-Source-App: $SOURCE_APP" \
-        -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
-        -o /dev/null \
-        -w '%{http_code}' \
-        --data-binary @- \
-        http://x/event 2>/dev/null || echo "000")"
+      HTTP_CODE="$(/usr/bin/printf '{"event":"%s"}' "$EVENT_ARG" | post_event_to_pet "code" "@-")"
     fi
     if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then
       PET_ONLINE=1
@@ -136,19 +179,7 @@ elif [ "$SOCK_EXISTS" -eq 1 ]; then
   # WHY-NOT: TMPDIR 与 /tmp 均不可写（只读沙盒）时，绝不能丢掉 stdin 改发驼峰空壳 {"hookEventName":...}，
   # 否则会被 AgentKind.detect 错认成 Antigravity 且全塌缩到 "default"；
   # 在线分支改由 curl --data-binary @- 管道直传，若连接失败或服务端提前拒收再排空剩余 stdin 防上游 SIGPIPE。
-  HTTP_CODE="$(/usr/bin/curl -sS \
-    --unix-socket "$SOCK_PATH" \
-    --connect-timeout 0.15 \
-    --max-time 0.65 \
-    -H "Content-Type: application/json" \
-    -H "Expect:" \
-    -H "X-Neko-Event: $EVENT_ARG" \
-    -H "X-Neko-Source-App: $SOURCE_APP" \
-    -H "X-Neko-Is-Subagent: $IS_SUBAGENT" \
-    -o /dev/null \
-    -w '%{http_code}' \
-    --data-binary @- \
-    http://x/event 2>/dev/null || echo "000")"
+  HTTP_CODE="$(post_event_to_pet "code" "@-")"
   /bin/cat >/dev/null 2>&1 || true
   if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then
     PET_ONLINE=1
@@ -178,12 +209,23 @@ if [ "$PET_ONLINE" -eq 0 ] && [ "$NEED_OFFLINE_STOP" -eq 1 ]; then
       fi
 
       if [ "$SHOULD_RING" = "1" ]; then
-        RAW_EVT="$(extract_json_field_file "$PAYLOAD_FILE" "hookEventName")"
-        [ -z "$RAW_EVT" ] && RAW_EVT="$(extract_json_field_file "$PAYLOAD_FILE" "hook_event_name")"
+        AGY_EVT="$(extract_json_field_file "$PAYLOAD_FILE" "hookEventName")"
+        SNAKE_EVT="$(extract_json_field_file "$PAYLOAD_FILE" "hook_event_name")"
+        RAW_EVT="$AGY_EVT"
+        [ -z "$RAW_EVT" ] && RAW_EVT="$SNAKE_EVT"
         [ -z "$RAW_EVT" ] && RAW_EVT="$(extract_json_field_file "$PAYLOAD_FILE" "event")"
         case "$RAW_EVT" in
           SubagentStop|subagentstop|subagent_stop|subagent-stop) SHOULD_RING="0" ;;
         esac
+
+        # 与在线 Layer 1 一致：未显式强制放行（NEKO_SILENT=0）时，离线兜底也静默跨工具嵌套调用
+        if [ "$SHOULD_RING" = "1" ] && [ "$FORCE_NOTIFY" != "1" ]; then
+          if [ -n "$AGY_EVT" ] && [ "$HAS_CLAUDE_ENV" = "1" ]; then
+            SHOULD_RING="0"
+          elif [ -z "$AGY_EVT" ] && [ -n "$SNAKE_EVT" ] && [ "$HAS_AGY_AGENT_ENV" = "1" ]; then
+            SHOULD_RING="0"
+          fi
+        fi
       fi
 
       if [ "$SHOULD_RING" = "1" ]; then

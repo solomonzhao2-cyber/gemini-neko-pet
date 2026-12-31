@@ -284,7 +284,7 @@ final class StatusBarController: NSObject {
         recentAlertsSubmenu.removeAllItems()
 
         if alerts.isEmpty {
-            let emptyItem = NSMenuItem(title: "暂无历史提醒（完成/报错/审批/久坐会记在这里）", action: nil, keyEquivalent: "")
+            let emptyItem = NSMenuItem(title: "暂无历史提醒（完成/报错/审批会记在这里）", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
             recentAlertsSubmenu.addItem(emptyItem)
             return

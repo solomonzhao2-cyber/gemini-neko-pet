@@ -30,7 +30,6 @@ public final class PetStateStore {
     var currentBubble: BubbleMessage?
     var previewOverride: PreviewOverride?
     var alertHistory: [AlertHistoryItem] = []
-    var systemUnreadAlerts: Int = 0
     var careEngine: GrowthCareEngine
     var isDragged: Bool = false
     var isSittingOnWindow: Bool = false
@@ -73,7 +72,7 @@ public final class PetStateStore {
     }
 
     private var totalUnreadCount: Int {
-        systemUnreadAlerts + sessions.values.reduce(0) { $0 + $1.unreadAlerts }
+        sessions.values.reduce(0) { $0 + $1.unreadAlerts }
     }
 
     private func resolvedActivity(now: Date) -> PetActivity {
@@ -287,6 +286,18 @@ public final class PetStateStore {
         if event.isSubagent || (canCacheSubagentId && subagentConversationIds.contains(event.conversationId)) {
             sessions.removeValue(forKey: event.conversationId)
             lastUpdatedAt = timestamp
+            return EventEffect(
+                debounced: false,
+                soundCue: nil,
+                bubble: nil,
+                snapshot: snapshot(now: timestamp)
+            )
+        }
+
+        // WHY-NOT: 跨工具嵌套或无头 CLI 属于“单次调用静默”，绝不可写入 subagentConversationIds 永久黑名单，
+        // 也不可删除同 conversationId 既有的交互会话，否则 --conversation/--resume 续调后切回桌面端会永久失声，
+        // 且 NEKO_SILENT=0 逃生阀也无法即时生效。
+        if event.silenceReason != nil {
             return EventEffect(
                 debounced: false,
                 soundCue: nil,
@@ -620,12 +631,11 @@ public final class PetStateStore {
         return triggerSedentaryReminderNow(now: now)
     }
 
-    /// 立即触发久坐提醒
+    /// 立即触发久坐提醒（轻提示：播报提示音与语音、展示临时气泡后自动消散，不加未读红点/右上角角标、不入提醒历史）
     @discardableResult
     public func triggerSedentaryReminderNow(now: Date = Date()) -> EventEffect {
         careEngine.resetSedentaryTimer(now: now)
         lastUpdatedAt = now
-        systemUnreadAlerts += 1
         let body = "主人已经坐很久啦，快站起来喝口水、伸个懒腰活动一下喵～"
         let bubble = makeBubble(
             title: "久坐提醒 ☕",
@@ -634,10 +644,9 @@ public final class PetStateStore {
             project: nil,
             sourceApp: nil,
             now: now,
-            isAlert: true
+            isAlert: false
         )
         currentBubble = bubble
-        recordAlertIfNeeded(bubble)
         return EventEffect(
             debounced: false,
             soundCue: .attention,
@@ -692,7 +701,6 @@ public final class PetStateStore {
     @discardableResult
     public func acknowledgeAlerts(now: Date = Date()) -> PetSnapshot {
         previewOverride = nil
-        systemUnreadAlerts = 0
         currentBubble = nil
         for (id, var session) in sessions {
             session.unreadAlerts = 0

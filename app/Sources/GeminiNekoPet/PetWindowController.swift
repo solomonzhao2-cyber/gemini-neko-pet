@@ -7,49 +7,49 @@ import SwiftUI
 /// 运动物理与追踪节流分别委派给 PetMotionController 与 PetTrackingCoordinator。
 @MainActor
 final class PetWindowController {
-    private var config: AppConfig
-    private let viewModel: PetViewModel
-    private let assetLoader: PetAssetLoader
-    private let vrmCatalog: VRMModelCatalog
-    private let onTapPet: (Double, Double, Bool) -> Void
-    private let onRightClickPet: () -> Void
-    private let onPokeRegion: (String) -> Void
+    var config: AppConfig
+    let viewModel: PetViewModel
+    let assetLoader: PetAssetLoader
+    let vrmCatalog: VRMModelCatalog
+    let onTapPet: (Double, Double, Bool) -> Void
+    let onRightClickPet: () -> Void
+    let onPokeRegion: (String) -> Void
     private let onContinuousPetting: () -> Void
     private let onWindowSittingChanged: (Bool, String?) -> Void
     private let onDragStateChanged: (Bool) -> Void
     private let onToyModeChanged: (PetToyMode) -> Void
     private let onToyCaught: (String) -> Void
-    private let onTapBubble: () -> Void
-    private let onBubbleExpired: () -> Void
-    private let onRenderStatusChanged: (String) -> Void
+    let onTapBubble: () -> Void
+    let onBubbleExpired: () -> Void
+    let onRenderStatusChanged: (String) -> Void
 
-    private let petPanel: NonActivatingPanel
-    private let bubblePanel: NonActivatingPanel
-    private let live2DHostView: Live2DHostView
-    private let motionController: PetMotionController
-    private let trackingCoordinator: PetTrackingCoordinator
-    private let toyController = PetToyController()
-    private let roomEdgeDockController = RoomEdgeDockController()
-    private var roomDirector: PetRoomDirector
-    private var roomTimer: Timer?
-    private weak var roomHudHostingView: NSHostingView<RoomHudOverlayView>?
-    private var bubbleExpireTimer: Timer?
+    let petPanel: NonActivatingPanel
+    let bubblePanel: NonActivatingPanel
+    let live2DHostView: Live2DHostView
+    let motionController: PetMotionController
+    let trackingCoordinator: PetTrackingCoordinator
+    let toyController = PetToyController()
+    let roomEdgeDockController = RoomEdgeDockController()
+    var roomDirector: PetRoomDirector
+    var roomTimer: Timer?
+    weak var roomHudHostingView: NSHostingView<RoomHudOverlayView>?
+    var bubbleExpireTimer: Timer?
     private var lastSyncedActivity: PetActivity = .none
     private var lastSyncedPreviewSleepy: Bool = false
     private var lastWasActivelyWorking: Bool = false
     private var lastUnreadCount: Int = 0
-    private var isRoomEdgeDocked: Bool = false
+    var isRoomEdgeDocked: Bool = false
     private var screenParamObserver: NSObjectProtocol?
 
-    private var activeVRMRelativePath: String?
+    var activeVRMRelativePath: String?
     /// 最近一次 3D VRM 回退为 Q 版精灵的原始原因（仅内存，供诊断报告分类枚举）
-    private(set) var lastVRMFallbackReason: String?
-    private weak var interactiveOverlay: PetInteractiveOverlayView?
+    var lastVRMFallbackReason: String?
+    weak var interactiveOverlay: PetInteractiveOverlayView?
     private var isSystemDarkAppearance: Bool = true
-    private var scrollZoomCommitWorkItem: DispatchWorkItem?
+    var scrollZoomCommitWorkItem: DispatchWorkItem?
     private var alertPulseClearWorkItem: DispatchWorkItem?
     private var hasPendingScaleCommit: Bool = false
-    private(set) var visibilityState = PetVisibilityState()
+    var visibilityState = PetVisibilityState()
     var onEffectiveVisibilityChanged: ((Bool) -> Void)?
     var onOrbitPreviewStudio: ((VRMStudioConfig) -> Void)?
     var onOrbitCommitStudio: ((VRMStudioConfig) -> Void)?
@@ -69,10 +69,10 @@ final class PetWindowController {
 
     var isCozyRoomActive: Bool { config.displayMode == .cozyRoom && config.renderMode == .vrm && !viewModel.isVRMFailedFallback }
     var isVRMFailedFallback: Bool { viewModel.isVRMFailedFallback }
-    private var isPetPanelShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && !isRoomEdgeDocked }
-    private var isEdgeDockShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && isCozyRoomActive && isRoomEdgeDocked }
+    var isPetPanelShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && !isRoomEdgeDocked }
+    var isEdgeDockShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && isCozyRoomActive && isRoomEdgeDocked }
 
-    private static let bubblePanelSize = NSSize(width: 288, height: 148)
+    static let bubblePanelSize = NSSize(width: 288, height: 148)
 
     var currentPetFrame: NSRect { petPanel.frame }
     var activeToyMode: PetToyMode { toyController.mode }
@@ -432,332 +432,12 @@ final class PetWindowController {
         return motionController.wakeFromLoungeNapIfNeeded()
     }
 
-    /// 小房间一次性任务完成事件（按持续时长分级庆祝，不因 mood 自动回落被截断）
-    func notifyRoomTaskCompleted(durationSeconds: TimeInterval) {
-        guard isCozyRoomActive else { return }
-        if roomDirector.triggerCelebration(taskDurationSeconds: durationSeconds) {
-            pushRoomSnapshot()
-        }
-    }
-
-    /// 小房间一次性任务异常关切事件
-    func notifyRoomTaskFailed() {
-        guard isCozyRoomActive else { return }
-        if roomDirector.triggerApology() {
-            pushRoomSnapshot()
-        }
-    }
-
-    func triggerRoomGoToDesk() {
-        guard isCozyRoomActive else { return }
-        if roomDirector.commandGoToDesk() { pushRoomSnapshot() }
-    }
-
-    /// 「看脸」开关：房间里推近镜头，桌面上切换影棚焦距
-    var isCloseUp: Bool {
-        isCozyRoomActive ? viewModel.isRoomCloseUp : config.vrmStudio.isCloseUp
-    }
-
-    func toggleCloseUp() {
-        guard config.renderMode == .vrm else { return }
-        if isCozyRoomActive {
-            viewModel.isRoomCloseUp.toggle()
-            live2DHostView.setRoomCloseUp(viewModel.isRoomCloseUp)
-        } else {
-            let next = config.vrmStudio.togglingCloseUp()
-            applyLiveVRMStudio(next)
-            onOrbitCommitStudio?(next)
-        }
-    }
-
-    func cycleRoomCameraPreset() {
-        guard isCozyRoomActive else { return }
-        viewModel.isRoomCloseUp = false
-        let next = roomDirector.cameraPreset.next
-        if roomDirector.setCameraPreset(next) {
-            pushRoomSnapshot()
-            onRoomPreferencesChanged?(roomDirector.weather, roomDirector.cameraPreset, roomDirector.lampOn)
-        }
-    }
-
-    func cycleRoomWeatherMode() {
-        guard isCozyRoomActive else { return }
-        if roomDirector.cycleWeather() {
-            pushRoomSnapshot()
-            onRoomPreferencesChanged?(roomDirector.weather, roomDirector.cameraPreset, roomDirector.lampOn)
-        }
-    }
-
-    func toggleRoomLamp() {
-        guard isCozyRoomActive else { return }
-        if roomDirector.toggleLamp() {
-            pushRoomSnapshot()
-            onRoomPreferencesChanged?(roomDirector.weather, roomDirector.cameraPreset, roomDirector.lampOn)
-        }
-    }
-
-    @discardableResult
-    func toggleRoomScene() -> RoomSceneKind? {
-        guard isCozyRoomActive else { return nil }
-        let target = roomDirector.roomScene.toggled
-        guard roomDirector.setRoomScene(target) else { return nil }
-        config.roomScene = target
-        pushRoomSnapshot()
-        onRoomSceneChanged?(target)
-        return target
-    }
-
-    func cycleRoomWindowSizePreset() {
-        guard isCozyRoomActive else { return }
-        let next = config.roomWindowSizePreset.next
-        config.roomWindowSizePreset = next
-        viewModel.roomWindowSizePreset = next
-        motionController.updateConfig(config)
-        motionController.resizePanelForCurrentMode(animated: true)
-        repositionBubbleRelativeToPet()
-        motionController.saveCurrentPositionIfStable()
-        onRoomWindowSizePresetChanged?(next)
-    }
-
-    func toggleRoomReadingDodge() {
-        guard isCozyRoomActive else { return }
-        let next = !config.roomReadingDodgeEnabled
-        config.roomReadingDodgeEnabled = next
-        viewModel.roomReadingDodgeEnabled = next
-        trackingCoordinator.readingDodgeEnabled = next
-        if !next {
-            trackingCoordinator.resetReadingDodgeIfNeeded()
-        }
-        onRoomReadingDodgeChanged?(next)
-    }
-
-    /// 点击 HUD 一键贴边收纳成猫耳小耳签（自动选择无相邻显示器的外侧边，0fps 真省电）
-    func dockRoomToNearestOuterEdge() {
-        guard isCozyRoomActive, !isRoomEdgeDocked else { return }
-        let screen = PetPositionStore.screenContaining(petFrame: petPanel.frame)
-            ?? NSScreen.screens.first
-        guard let screen else { return }
-        let allFrames = NSScreen.screens.map { Self.rect2D(from: $0.frame) }
-        let side = RoomOuterEdgeHelper.preferredOuterSide(
-            windowFrame: Self.rect2D(from: petPanel.frame),
-            currentScreenFrame: Self.rect2D(from: screen.frame),
-            allScreenFrames: allFrames
-        )
-        enterRoomEdgeDock(side: side, screen: screen)
-    }
-
-    /// 拖拽松手时检查是否主动推挤出当前屏幕外侧边 >= 28pt（双屏内侧拼接边永不误收纳）
-    private func tryDockRoomAfterDrag() -> Bool {
-        guard isCozyRoomActive, !isRoomEdgeDocked else { return false }
-        let screen = PetPositionStore.screenContaining(petFrame: petPanel.frame)
-            ?? PetPositionStore.screenContainingMouse()
-            ?? NSScreen.screens.first
-        guard let screen else { return false }
-        let allFrames = NSScreen.screens.map { Self.rect2D(from: $0.frame) }
-        guard let side = RoomOuterEdgeHelper.detectOuterDockSide(
-            windowFrame: Self.rect2D(from: petPanel.frame),
-            currentScreenFrame: Self.rect2D(from: screen.visibleFrame),
-            allScreenFrames: allFrames,
-            pushOutThreshold: 28.0
-        ) else {
-            return false
-        }
-        enterRoomEdgeDock(side: side, screen: screen)
-        return true
-    }
-
-    private func enterRoomEdgeDock(side: RoomEdgeDockSide, screen: NSScreen) {
-        isRoomEdgeDocked = true
-        viewModel.isRoomHudVisible = false
-        roomEdgeDockController.updateStatus(
-            mood: viewModel.snapshot.mood,
-            unreadCount: viewModel.snapshot.unreadCount
-        )
-        roomEdgeDockController.configureDock(side: side, anchorMidY: petPanel.frame.midY, screen: screen)
-        syncPanelAndDockVisibility(notifyVisibilityChanged: false)
-    }
-
-    func expandRoomFromEdgeDock() {
-        guard isRoomEdgeDocked else { return }
-        isRoomEdgeDocked = false
-        let targetOrigin = roomEdgeDockController.expandedOrigin(
-            for: petPanel.frame.size,
-            edgeMargin: CGFloat(config.screenEdgeMargin)
-        )
-        petPanel.setFrameOrigin(targetOrigin)
-        trackingCoordinator.resetReadingDodgeIfNeeded()
-        syncPanelAndDockVisibility(notifyVisibilityChanged: false)
-        motionController.saveCurrentPositionIfStable()
-    }
-
-    private func handleScreenParametersChanged() {
-        if isRoomEdgeDocked {
-            roomEdgeDockController.repositionOnAvailableScreen()
-        }
-    }
-
-    private static func rect2D(from rect: NSRect) -> ScreenRect2D {
-        ScreenRect2D(
-            minX: Double(rect.minX),
-            minY: Double(rect.minY),
-            width: Double(rect.width),
-            height: Double(rect.height)
-        )
-    }
-
-    private func pushRoomSnapshot() {
-        let snap = roomDirector.currentSnapshot()
-        viewModel.roomSnapshot = snap
-        live2DHostView.setRoomSnapshotJSON(snap.toBridgeJSONString())
-    }
-
-    private func startRoomTimerIfNeeded() {
-        roomTimer?.invalidate()
-        roomTimer = nil
-        guard isCozyRoomActive, isPetPanelShouldBeVisible else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.stepRoomDirector()
-            }
-        }
-        timer.tolerance = 0.2
-        roomTimer = timer
-    }
-
-    private func stepRoomDirector() {
-        guard isCozyRoomActive, isPetPanelShouldBeVisible else { return }
-        if roomDirector.step(
-            dt: 1.0,
-            autonomyEnabled: config.locomotionFeel.autonomyEnabled,
-            frequencyScale: config.locomotionFeel.autonomyFrequencyScale,
-            randomRoll: Double.random(in: 0..<1)
-        ) {
-            pushRoomSnapshot()
-        }
-    }
-
-    /// 双模式硬互斥协调器：切换 cozyRoom ↔ desktopFloat 时彻底停用对侧控制器并切换原生圆角与阴影
-    private func applyDisplayModeState(resizePanel: Bool) {
-        let cozy = isCozyRoomActive
-        if !cozy && isRoomEdgeDocked {
-            isRoomEdgeDocked = false
-        }
-        trackingCoordinator.isCozyRoomMode = cozy
-        interactiveOverlay?.isCozyRoomMode = cozy
-        roomHudHostingView?.isHidden = !cozy
-        if cozy {
-            toyController.stop()
-            if motionController.isSittingOnWindow {
-                motionController.detachFromWindowAndDrop()
-            }
-            motionController.exitEdgePeekIfNeeded()
-            petPanel.hasShadow = true
-            petPanel.contentView?.layer?.cornerRadius = 18.0
-            petPanel.contentView?.layer?.masksToBounds = true
-            live2DHostView.setDisplayMode(.cozyRoom)
-            pushRoomSnapshot()
-            startRoomTimerIfNeeded()
-        } else {
-            roomTimer?.invalidate()
-            roomTimer = nil
-            viewModel.isRoomHudVisible = false
-            trackingCoordinator.resetReadingDodgeIfNeeded()
-            petPanel.hasShadow = false
-            petPanel.contentView?.layer?.cornerRadius = 0.0
-            petPanel.contentView?.layer?.masksToBounds = false
-            live2DHostView.setDisplayMode(.desktopFloat)
-        }
-        syncPanelAndDockVisibility(notifyVisibilityChanged: false, dropIfAirborne: false)
-        if resizePanel {
-            motionController.resizePanelForCurrentMode(animated: true)
-        }
-    }
-
     /// 轻聊情绪反应（仅 3D 形象；其余形象由调用方沿用摸头反应）
     func playChatEmotion(_ emotion: QuickChatEmotion, duration: TimeInterval) {
         guard isPetPanelShouldBeVisible, config.renderMode == .vrm, viewModel.isLive2DActive else { return }
         _ = wakeFromLoungeNapIfNeeded()
         motionController.pauseWanderingBriefly(seconds: duration)
         live2DHostView.playChatEmotion(emotion, duration: duration)
-    }
-
-    func show() {
-        syncPanelAndDockVisibility(notifyVisibilityChanged: false)
-    }
-
-    /// 切换用户手动隐藏态（由菜单栏或 Carbon 老板键触发）
-    func toggleHiddenByUser() {
-        let changed = visibilityState.toggleUserHidden()
-        applyEffectiveVisibility(changed: changed)
-    }
-
-    /// 显式设置用户手动隐藏态
-    func setHiddenByUser(_ hidden: Bool) {
-        let changed = visibilityState.setUserHidden(hidden)
-        applyEffectiveVisibility(changed: changed)
-    }
-
-    /// 显式设置全屏自动隐藏态（批次 2.2 全屏检测接入）
-    func setHiddenByFullscreen(_ hidden: Bool) {
-        let changed = visibilityState.setFullscreenHidden(hidden)
-        applyEffectiveVisibility(changed: changed)
-    }
-
-    private func applyFullscreenOverlayBehavior(autoHideInFullscreen: Bool) {
-        let allowOverlay = !autoHideInFullscreen
-        petPanel.setAllowFullscreenOverlay(allowOverlay)
-        bubblePanel.setAllowFullscreenOverlay(allowOverlay)
-        roomEdgeDockController.setAllowFullscreenOverlay(allowOverlay)
-    }
-
-    /// 二次启动或主动互动时解除用户手动隐藏（并自动展开贴边耳签，但不破坏全屏自动隐藏）
-    func wakeFromUser() {
-        let changed = visibilityState.wakeFromUser()
-        if isRoomEdgeDocked {
-            expandRoomFromEdgeDock()
-        }
-        applyEffectiveVisibility(changed: changed)
-        if isPetPanelShouldBeVisible {
-            petPanel.orderFrontRegardless()
-            syncBubbleVisibility()
-        }
-    }
-
-    private func applyEffectiveVisibility(changed: Bool) {
-        guard changed else { return }
-        syncPanelAndDockVisibility(notifyVisibilityChanged: true)
-    }
-
-    /// 统一显隐与 WebGL 挂起收口：严禁绕过此方法单独 orderFront/setSuspendReason，彻底杜绝全屏/老板键/耳签双窗重叠
-    private func syncPanelAndDockVisibility(notifyVisibilityChanged: Bool, dropIfAirborne: Bool = true) {
-        trackingCoordinator.setSuspendReason(.userOrFullscreenHidden, active: visibilityState.isEffectivelyHidden)
-        trackingCoordinator.setSuspendReason(.edgeDocked, active: isRoomEdgeDocked)
-
-        if isPetPanelShouldBeVisible {
-            petPanel.orderFrontRegardless()
-            motionController.setPaused(false, dropIfAirborne: dropIfAirborne)
-            startRoomTimerIfNeeded()
-            if isCozyRoomActive {
-                pushRoomSnapshot()
-            }
-            syncBubbleVisibility()
-        } else {
-            toyController.stop()
-            roomTimer?.invalidate()
-            roomTimer = nil
-            motionController.setPaused(true)
-            if bubblePanel.parent === petPanel {
-                petPanel.removeChildWindow(bubblePanel)
-            }
-            bubblePanel.orderOut(nil)
-            petPanel.orderOut(nil)
-        }
-
-        roomEdgeDockController.setVisible(isEdgeDockShouldBeVisible)
-
-        if notifyVisibilityChanged {
-            onEffectiveVisibilityChanged?(visibilityState.isEffectivelyHidden)
-        }
     }
 
     func update(
@@ -921,335 +601,5 @@ final class PetWindowController {
         }
         bubblePanel.orderOut(nil)
         petPanel.orderOut(nil)
-    }
-
-    private func setupWebEngineBridge() {
-        live2DHostView.onVRMReady = { [weak self] model, ver, tris in
-            guard let self else { return }
-            self.activeVRMRelativePath = model.relativePath
-            self.lastVRMFallbackReason = nil
-            self.viewModel.isRoomCloseUp = false
-            let wasFallback = self.viewModel.isVRMFailedFallback
-            self.viewModel.isVRMFailedFallback = false
-            self.viewModel.isLive2DActive = true
-            self.syncLiteMode()
-            if wasFallback || self.trackingCoordinator.isCozyRoomMode != self.isCozyRoomActive {
-                self.applyDisplayModeState(resizePanel: true)
-            } else {
-                self.syncPanelAndDockVisibility(notifyVisibilityChanged: false, dropIfAirborne: false)
-            }
-            self.interactiveOverlay?.isOrbitInteractionAvailable = true
-            self.live2DHostView.isHidden = false
-            self.live2DHostView.setActivity(self.viewModel.snapshot.effectivePose.visualActivity)
-            self.assetLoader.releaseCache()
-            self.viewModel.spritePack = PetAssetLoader.emptyPack
-            let kTris = String(format: "%.1fk", Double(tris) / 1000.0)
-            self.onRenderStatusChanged("3D VRM: \(model.displayName) (v\(ver) · \(kTris)面)")
-            self.onActiveVRMModelChanged?(model.relativePath)
-        }
-        live2DHostView.onVRMFailed = { [weak self] reason in
-            guard let self else { return }
-            fputs("[PetWindowController] 3D VRM 加载回退 Q 版精灵: \(reason)\n", stderr)
-            self.activeVRMRelativePath = nil
-            self.lastVRMFallbackReason = reason
-            self.viewModel.isVRMFailedFallback = true
-            self.viewModel.isLive2DActive = false
-            self.interactiveOverlay?.isOrbitInteractionAvailable = false
-            self.trackingCoordinator.isOrbitingCamera = false
-            self.live2DHostView.unload()
-            self.live2DHostView.isHidden = true
-            self.trackingCoordinator.webAlphaMask = nil
-            self.viewModel.spritePack = self.assetLoader.spritePack()
-            self.syncLiteMode()
-            self.applyDisplayModeState(resizePanel: true)
-            self.trackingCoordinator.kickLite()
-            self.onRenderStatusChanged("Q 版图片（VRM 回退）")
-        }
-        live2DHostView.onAlphaMaskUpdated = { [weak self] mask in
-            self?.trackingCoordinator.webAlphaMask = mask
-        }
-        live2DHostView.onPokeResult = { [weak self] region, _ in
-            self?.onPokeRegion(region)
-        }
-        live2DHostView.onRoomInteract = { [weak self] target in
-            self?.handleRoomObjectInteract(target)
-        }
-    }
-
-    /// 房间内直接点击 3D 物件的自然互动（台灯开关 / 窗切天气 / 沙发唤坐 / 书桌干活 / 发光信封消未读）
-    private func handleRoomObjectInteract(_ target: String) {
-        guard isCozyRoomActive else { return }
-        switch target {
-        case "lamp":
-            toggleRoomLamp()
-        case "window":
-            cycleRoomWeatherMode()
-        case "sofa":
-            if roomDirector.currentActivity == .sofaNap {
-                _ = wakeFromLoungeNapIfNeeded()
-            } else if roomDirector.roomScene == .bedroom && roomDirector.currentActivity == .sofaSit {
-                triggerLoungeNap()
-                onRoomBedNapClicked?()
-            } else {
-                triggerLoungeSit()
-            }
-        case "desk":
-            triggerRoomGoToDesk()
-        case "vanity_mirror":
-            if roomDirector.commandBedroomMirror() {
-                pushRoomSnapshot()
-                onRoomBedroomMirrorClicked?()
-            }
-        case "bedroom_door":
-            onRoomBedroomDoorClicked?()
-        default:
-            break
-        }
-    }
-
-    private func applyRenderMode(forceReload: Bool) {
-        vrmCatalog.ensureDirectoriesExist()
-
-        switch config.renderMode {
-        case .vrm:
-            guard let activeVRM = vrmCatalog.resolveActiveModel(preferredRelativePath: config.selectedVRMModel) else {
-                fallbackToSprite(status: "Q 版图片（未放 .vrm 模型）")
-                return
-            }
-            activeVRMRelativePath = activeVRM.relativePath
-            viewModel.isVRMFailedFallback = false
-            live2DHostView.isHidden = false
-            if forceReload {
-                live2DHostView.reloadPageAndVRM(
-                    model: activeVRM,
-                    facingLeft: viewModel.facingLeft,
-                    qualityMode: config.vrmQualityMode
-                )
-            } else {
-                live2DHostView.loadVRM(
-                    model: activeVRM,
-                    facingLeft: viewModel.facingLeft,
-                    qualityMode: config.vrmQualityMode
-                )
-            }
-
-        case .sprite:
-            fallbackToSprite(status: "Q 版图片")
-
-        case .lite:
-            fallbackToSprite(status: viewModel.animatesChibi ? "Q 版动画" : "简洁模式")
-        }
-    }
-
-    /// 换图和换计时方式都要赶在重新渲染之前（3D 加载失败临时回退 2D 时同样改由事件驱动的 LitePetDirector 接管）
-    private func syncLiteMode() {
-        assetLoader.litePersona = config.personaVoice
-        if !viewModel.chaseFrames.isEmpty || toyController.mode != .none {
-            viewModel.chaseFrames = toyController.mode == .none ? [:] : PetAssetLoader.chaseFrames(for: config.personaVoice)
-        }
-        trackingCoordinator.setLiteMode(config.renderMode == .lite || viewModel.isVRMFailedFallback)
-    }
-
-    private func fallbackToSprite(status: String) {
-        activeVRMRelativePath = nil
-        viewModel.isVRMFailedFallback = (config.renderMode == .vrm)
-        viewModel.isLive2DActive = false
-        interactiveOverlay?.isOrbitInteractionAvailable = false
-        trackingCoordinator.isOrbitingCamera = false
-        live2DHostView.isHidden = true
-        live2DHostView.unload()
-        trackingCoordinator.webAlphaMask = nil
-        viewModel.spritePack = assetLoader.spritePack()
-        syncLiteMode()
-        if trackingCoordinator.isCozyRoomMode != isCozyRoomActive {
-            applyDisplayModeState(resizePanel: true)
-        } else {
-            syncPanelAndDockVisibility(notifyVisibilityChanged: false, dropIfAirborne: false)
-        }
-        trackingCoordinator.kickLite()
-        onRenderStatusChanged(status)
-    }
-
-    private func setupPetPanel(size: NSSize) {
-        let root = NSView(frame: NSRect(origin: .zero, size: size))
-        root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor.clear.cgColor
-
-        live2DHostView.frame = root.bounds
-        live2DHostView.autoresizingMask = [.width, .height]
-        live2DHostView.isHidden = true
-        root.addSubview(live2DHostView)
-
-        let hosting = NSHostingView(rootView: PetRendererView(viewModel: viewModel))
-        hosting.frame = root.bounds
-        hosting.autoresizingMask = [.width, .height]
-        root.addSubview(hosting)
-
-        let overlay = PetInteractiveOverlayView(frame: root.bounds)
-        overlay.autoresizingMask = [.width, .height]
-        overlay.onTap = { [weak self] nx, nyTopDown in
-            self?.handleOverlayClick(nx: nx, nyTopDown: nyTopDown, isDoubleClick: false)
-        }
-        overlay.onDoubleTap = { [weak self] nx, nyTopDown in
-            self?.handleOverlayClick(nx: nx, nyTopDown: nyTopDown, isDoubleClick: true)
-        }
-        overlay.onDragMoved = { [weak self] tilt in
-            self?.motionController.handleDragMoved(tilt: tilt)
-            self?.trackingCoordinator.kickLite()
-        }
-        overlay.onDragEnded = { [weak self] releaseVelocity in
-            self?.motionController.handleDragEnded(releaseVelocity: releaseVelocity)
-            self?.trackingCoordinator.kickLite()
-        }
-        overlay.onRightClick = { [weak self] in
-            self?.onRightClickPet()
-        }
-        overlay.isOrbitInteractionAvailable = (config.renderMode == .vrm && viewModel.isLive2DActive)
-        overlay.onOrbitDragBegan = { [weak self] in
-            guard let self else { return }
-            self.trackingCoordinator.isOrbitingCamera = true
-            self.motionController.pauseWanderingBriefly(seconds: 6.0)
-        }
-        overlay.onOrbitDragMoved = { [weak self] dx, dy in
-            guard let self else { return }
-            if self.isCozyRoomActive {
-                self.live2DHostView.roomOrbitDelta(dx: dx, dy: dy)
-                return
-            }
-            // 水平拖拽 1pt ≈ 0.85°，垂直拖拽 1pt ≈ 0.35°（符合 3D 轨道球手势直觉）
-            let next = self.config.vrmStudio.orbiting(deltaYawDeg: dx * 0.85, deltaPitchDeg: -dy * 0.35)
-            self.applyLiveVRMStudio(next)
-            self.onOrbitPreviewStudio?(next)
-        }
-        overlay.onOrbitDragEnded = { [weak self] in
-            guard let self else { return }
-            self.trackingCoordinator.isOrbitingCamera = false
-            if !self.isCozyRoomActive {
-                self.onOrbitCommitStudio?(self.config.vrmStudio)
-            }
-        }
-        overlay.onOrbitScrollZoom = { [weak self] delta in
-            guard let self else { return }
-            if self.isCozyRoomActive {
-                self.live2DHostView.roomZoomDelta(delta)
-                return
-            }
-            let next = self.config.vrmStudio.zooming(delta: delta)
-            self.applyLiveVRMStudio(next)
-            self.onOrbitPreviewStudio?(next)
-            self.scrollZoomCommitWorkItem?.cancel()
-            let commitItem = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.onOrbitCommitStudio?(self.config.vrmStudio)
-            }
-            self.scrollZoomCommitWorkItem = commitItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: commitItem)
-        }
-        self.interactiveOverlay = overlay
-        root.addSubview(overlay)
-
-        // 治愈小房间底部 46pt 极简悬停 HUD（物理置于 interactiveOverlay 之上，绝不吞按钮点击）
-        let hudCallbacks = RoomHudCallbacks(
-            onCycleSizePreset: { [weak self] in self?.cycleRoomWindowSizePreset() },
-            onToggleReadingDodge: { [weak self] in self?.toggleRoomReadingDodge() },
-            onRestoreInteraction: { [weak self] in self?.onRestoreRoomInteraction?() },
-            onDockToEdge: { [weak self] in self?.dockRoomToNearestOuterEdge() },
-            onToggleCloseUp: { [weak self] in self?.toggleCloseUp() },
-            onCycleCamera: { [weak self] in self?.cycleRoomCameraPreset() },
-            onCycleWeather: { [weak self] in self?.cycleRoomWeatherMode() },
-            onToggleLamp: { [weak self] in self?.toggleRoomLamp() },
-            onGoToDesk: { [weak self] in self?.triggerRoomGoToDesk() },
-            onSitSofa: { [weak self] in self?.triggerLoungeSit() },
-            onNapSofa: { [weak self] in self?.triggerLoungeNap() },
-            onToggleRoomScene: { [weak self] in self?.onRoomBedroomDoorClicked?() },
-            onSwitchToFloat: { [weak self] in self?.onRequestDisplayModeChange?(.desktopFloat) }
-        )
-        let hudHost = NSHostingView(rootView: RoomHudOverlayView(viewModel: viewModel, callbacks: hudCallbacks))
-        hudHost.frame = NSRect(x: 0, y: 0, width: size.width, height: 46)
-        hudHost.autoresizingMask = [.width, .maxYMargin]
-        hudHost.isHidden = !isCozyRoomActive
-        self.roomHudHostingView = hudHost
-        root.addSubview(hudHost)
-
-        petPanel.contentView = root
-    }
-
-    private func handleOverlayClick(nx: Double, nyTopDown: Double, isDoubleClick: Bool) {
-        if viewModel.isOnUnreadBadge(nx: nx, nyTopDown: nyTopDown, size: petPanel.frame.size) {
-            onUnreadBadgeClicked?()
-            return
-        }
-        if isCozyRoomActive && viewModel.isLive2DActive {
-            // 小房间模式下走精准 3D 命中测试：点中猫娘走 pokeResult，点中家具走 roomInteract，点中墙壁静默
-            live2DHostView.roomTap(nx: nx, nyTopDown: nyTopDown)
-            return
-        }
-        if viewModel.isLive2DActive && !viewModel.snapshot.hasUnreadAlert {
-            live2DHostView.poke(nx: nx, nyTopDown: nyTopDown)
-            return
-        }
-        onTapPet(nx, nyTopDown, isDoubleClick)
-    }
-
-    private func setupBubblePanel() {
-        let container = BubbleInteractiveContainerView(frame: NSRect(origin: .zero, size: Self.bubblePanelSize))
-        container.onTap = { [weak self] in
-            self?.onTapBubble()
-        }
-        let hosting = NSHostingView(rootView: BubbleContentView(viewModel: viewModel))
-        hosting.frame = container.bounds
-        hosting.autoresizingMask = [.width, .height]
-        container.addSubview(hosting)
-        bubblePanel.contentView = container
-    }
-
-    private func syncBubbleVisibility() {
-        if isPetPanelShouldBeVisible && viewModel.snapshot.bubble != nil {
-            repositionBubbleRelativeToPet()
-            if bubblePanel.parent !== petPanel {
-                petPanel.addChildWindow(bubblePanel, ordered: .above)
-            }
-            bubblePanel.orderFrontRegardless()
-        } else {
-            if bubblePanel.parent === petPanel {
-                petPanel.removeChildWindow(bubblePanel)
-            }
-            bubblePanel.orderOut(nil)
-        }
-    }
-
-    private func repositionBubbleRelativeToPet() {
-        let petFrame = petPanel.frame
-        let bubbleSize = bubblePanel.frame.size
-        let topOverlap: CGFloat = isCozyRoomActive
-            ? 8.0
-            : PetPositionGeometry.bubbleVerticalOverlap(forScale: config.petScale, invertedBelow: false)
-        let bottomOverlap: CGFloat = isCozyRoomActive
-            ? 8.0
-            : PetPositionGeometry.bubbleVerticalOverlap(forScale: config.petScale, invertedBelow: true)
-        var x = petFrame.midX - bubbleSize.width / 2.0
-        var y = petFrame.maxY - topOverlap
-
-        if let visible = (PetPositionStore.screenContaining(petFrame: petFrame) ?? NSScreen.screens.first)?.visibleFrame {
-            x = max(visible.minX + 8.0, min(x, visible.maxX - bubbleSize.width - 8.0))
-            if y + bubbleSize.height > visible.maxY - 8.0 {
-                y = max(visible.minY + 8.0, petFrame.minY - bubbleSize.height + bottomOverlap)
-            }
-        }
-
-        bubblePanel.setFrameOrigin(NSPoint(x: x, y: y))
-    }
-
-    private func scheduleBubbleExpiration(for bubble: BubbleMessage?) {
-        bubbleExpireTimer?.invalidate()
-        bubbleExpireTimer = nil
-        guard let bubble else { return }
-
-        let delay = max(0.1, bubble.expiresAt.timeIntervalSinceNow)
-        bubbleExpireTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                self?.onBubbleExpired()
-            }
-        }
     }
 }

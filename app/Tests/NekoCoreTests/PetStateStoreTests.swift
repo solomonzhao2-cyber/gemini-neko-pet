@@ -358,10 +358,17 @@ struct PetStateStoreTests {
         #expect(stateStore.evaluateSedentaryReminder(now: t0.addingTimeInterval(119)) == nil)
         let alert = stateStore.evaluateSedentaryReminder(now: t0.addingTimeInterval(120))
         #expect(alert != nil)
+        #expect(alert?.soundCue == .attention)
         #expect(alert?.voicePhraseKey == .sedentary)
         #expect(alert?.bubble?.title == "久坐提醒 ☕")
-        #expect(alert?.snapshot.unreadCount == 1)
+        #expect(alert?.bubble?.isAlert == false)
+        // 久坐为轻提示：不加未读红点/右上角角标、不进历史，气泡到期后自动消散
+        #expect(alert?.snapshot.unreadCount == 0)
+        #expect(alert?.snapshot.recentAlerts.isEmpty == true)
         #expect(stateStore.evaluateSedentaryReminder(now: t0.addingTimeInterval(121)) == nil)
+        let afterExpire = stateStore.expireBubbleIfNeeded(now: t0.addingTimeInterval(120 + loaded.bubbleDisplaySeconds + 1))
+        #expect(afterExpire.bubble == nil)
+        #expect(afterExpire.unreadCount == 0)
     }
 
     @Test("多部位点戳反应与旧版 Live2D 配置兼容解码")
@@ -942,10 +949,13 @@ struct PetStateStoreTests {
         #expect(afterDismiss.previewNeedsYou == false)
         #expect(afterDismiss.unreadCount == 1)
 
-        // 试播久坐提醒未重置真实 45 分钟计时器：第 45 分钟仍准时触发真实久坐提醒
+        // 试播久坐提醒未重置真实 45 分钟计时器：第 45 分钟仍准时触发真实久坐提醒，且作为轻提示不额外增加未读角标
         let sedentaryDue = store.evaluateSedentaryReminder(now: t0.addingTimeInterval(45 * 60 + 1))
         #expect(sedentaryDue != nil)
-        #expect(sedentaryDue?.snapshot.unreadCount == 2)
+        #expect(sedentaryDue?.voicePhraseKey == .sedentary)
+        #expect(sedentaryDue?.bubble?.title == "久坐提醒 ☕")
+        #expect(sedentaryDue?.bubble?.isAlert == false)
+        #expect(sedentaryDue?.snapshot.unreadCount == 1)
     }
 
     @Test("预录角色语音轮播、旧系统音迁移与等你确认语音键")
