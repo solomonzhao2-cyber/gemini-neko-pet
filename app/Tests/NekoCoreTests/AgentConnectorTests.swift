@@ -352,4 +352,130 @@ struct AgentConnectorTests {
             #expect(swiftObj == shellObj, "工具 \(tool) 的 Swift 与 Shell 产出不一致")
         }
     }
+
+    @Test("一键清理覆盖 Qoder 半接入态、单版坏配置不连坐健康版，以及 Antigravity 卸载残链")
+    func uninstallCleanupCoversPartialQoderBrokenSiblingAndOrphanAntigravityLink() throws {
+        let fm = FileManager.default
+        let (home, kit, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+
+        // 1) Qoder 半接入态：.qoder 已接入、.qoder-cn 存在但未接入
+        let qoderDir = home.appendingPathComponent(".qoder")
+        let qoderCNDir = home.appendingPathComponent(".qoder-cn")
+        try fm.createDirectory(at: qoderDir, withIntermediateDirectories: true)
+        #expect(connector.connect(.qoder) == .done)
+        try fm.createDirectory(at: qoderCNDir, withIntermediateDirectories: true)
+        // status(of:) 保持既有语义返回 .disconnected（让设置页显示“接入”补齐另一版），但一键清理必须识别
+        #expect(connector.status(of: .qoder) == .disconnected)
+        #expect(connector.hasAnyConfiguredEntry(of: .qoder) == true)
+        #expect(connector.disconnect(.qoder) == .done)
+        #expect(connector.hasAnyConfiguredEntry(of: .qoder) == false)
+        // 未接入的 .qoder-cn 不应被平白新建文件或备份
+        #expect(try fm.contentsOfDirectory(atPath: qoderCNDir.path).isEmpty)
+
+        // 2) Qoder 卸载防连坐：.qoder 健康已接入，.qoder-cn 含损坏 JSON；卸载应如实报错但仍把健康版清干净
+        let qoderSettings = qoderDir.appendingPathComponent("settings.json")
+        let qoderCNSettings = qoderCNDir.appendingPathComponent("settings.json")
+        try fm.removeItem(at: qoderCNDir)
+        #expect(connector.connect(.qoder) == .done)
+        try fm.createDirectory(at: qoderCNDir, withIntermediateDirectories: true)
+        try Data("{broken json".utf8).write(to: qoderCNSettings)
+        #expect(connector.hasAnyConfiguredEntry(of: .qoder) == true)
+        guard case .failed(let partialErr) = connector.disconnect(.qoder) else {
+            Issue.record("含坏配置的子目标应当返回失败详情")
+            return
+        }
+        #expect(partialErr.contains("合法 JSON"))
+        #expect(connector.hasAnyConfiguredEntry(of: .qoder) == false)
+        let cleanedText = try String(contentsOf: qoderSettings, encoding: .utf8)
+        #expect(!cleanedText.contains("dispatch.sh"))
+        #expect(try String(contentsOf: qoderCNSettings, encoding: .utf8) == "{broken json")
+
+        // 3) Antigravity 本体目录已删，但残余插件软链仍在：一键清理应识别并删除残链
+        let plugin = home.appendingPathComponent(".gemini/config/plugins/gemini-neko-pet")
+        try fm.createDirectory(at: plugin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: plugin, withDestinationURL: kit.appendingPathComponent("plugin"))
+        #expect(connector.status(of: .antigravity) == .toolMissing)
+        #expect(connector.hasAnyConfiguredEntry(of: .antigravity) == true)
+        #expect(connector.disconnect(.antigravity) == .done)
+        #expect(connector.hasAnyConfiguredEntry(of: .antigravity) == false)
+
+        // 4) 本体目录不存在且同名目录并非双子猫娘插件：绝不纳入清理、不碰他人目录
+        try fm.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: plugin.appendingPathComponent("note.txt"))
+        #expect(connector.hasAnyConfiguredEntry(of: .antigravity) == false)
+    }
+
+    @Test("UTF-8 BOM 与纯 3 字节 BOM 空文件在 Swift 与 Shell 两端一致兼容，Antigravity 带 BOM 禁用配置可自动打开")
+    func utf8BOMParityAndAntigravityEnable() throws {
+        let fm = FileManager.default
+        let (home, kit, connector) = try makeSandbox()
+        defer { try? fm.removeItem(at: home) }
+        let bom = Data([0xEF, 0xBB, 0xBF])
+
+        // 1) 带 BOM 的合法 JSON：Swift 接入、状态识别、幂等、卸载及与 Shell 产出对拍
+        let claudeSettings = home.appendingPathComponent(".claude/settings.json")
+        try fm.createDirectory(at: claudeSettings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var bomPayload = bom
+        bomPayload.append(Data(#"{"keep":"中文配置"}"#.utf8))
+        try bomPayload.write(to: claudeSettings)
+        #expect(connector.status(of: .claudeCode) == .disconnected)
+        #expect(connector.connect(.claudeCode) == .done)
+        #expect(connector.status(of: .claudeCode) == .connected)
+
+        let shellCopy = home.appendingPathComponent(".claude/shell_bom.json")
+        try bomPayload.write(to: shellCopy)
+        let scriptPath = kit.appendingPathComponent("scripts/install_claude_hook.sh").path
+        let proc1 = Process()
+        proc1.executableURL = URL(fileURLWithPath: "/bin/bash")
+        proc1.arguments = [scriptPath, "--tool", "claude", "--settings", shellCopy.path, "--apply"]
+        proc1.standardInput = FileHandle.nullDevice
+        proc1.standardOutput = FileHandle.nullDevice
+        proc1.standardError = FileHandle.nullDevice
+        try proc1.run()
+        proc1.waitUntilExit()
+        #expect(proc1.terminationStatus == 0)
+        let swiftObj = try JSONSerialization.jsonObject(with: Data(contentsOf: claudeSettings)) as? NSDictionary
+        let shellObj = try JSONSerialization.jsonObject(with: Data(contentsOf: shellCopy)) as? NSDictionary
+        #expect(swiftObj == shellObj)
+        #expect(connector.disconnect(.claudeCode) == .done)
+        #expect(connector.status(of: .claudeCode) == .disconnected)
+
+        // 2) 纯 3 字节 BOM 空文件：Swift 与 Shell 均按空对象 {} 接入成功且产出一致
+        let codexSettings = home.appendingPathComponent(".codex/hooks.json")
+        let codexShell = home.appendingPathComponent(".codex/hooks_shell.json")
+        try fm.createDirectory(at: codexSettings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try bom.write(to: codexSettings)
+        try bom.write(to: codexShell)
+        #expect(connector.connect(.codex) == .done)
+        #expect(connector.status(of: .codex) == .connected)
+
+        let proc2 = Process()
+        proc2.executableURL = URL(fileURLWithPath: "/bin/bash")
+        proc2.arguments = [scriptPath, "--tool", "codex", "--settings", codexShell.path, "--apply"]
+        proc2.standardInput = FileHandle.nullDevice
+        proc2.standardOutput = FileHandle.nullDevice
+        proc2.standardError = FileHandle.nullDevice
+        try proc2.run()
+        proc2.waitUntilExit()
+        #expect(proc2.terminationStatus == 0)
+        let codexSwiftObj = try JSONSerialization.jsonObject(with: Data(contentsOf: codexSettings)) as? NSDictionary
+        let codexShellObj = try JSONSerialization.jsonObject(with: Data(contentsOf: codexShell)) as? NSDictionary
+        #expect(codexSwiftObj == codexShellObj)
+
+        // 3) Antigravity 带 BOM 的 config.json 被禁用时可准确识别并自动打开，同时保留 0600 权限与备份
+        try fm.createDirectory(at: home.appendingPathComponent(".gemini/antigravity"), withIntermediateDirectories: true)
+        #expect(connector.connect(.antigravity) == .done)
+        let agConfig = home.appendingPathComponent(".gemini/config/config.json")
+        var agBom = bom
+        agBom.append(Data(#"{"plugins":{"gemini-neko-pet":{"enabled":false}}}"#.utf8))
+        try agBom.write(to: agConfig)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: agConfig.path)
+        #expect(connector.status(of: .antigravity) == .disabled)
+        #expect(connector.connect(.antigravity) == .done)
+        #expect(connector.status(of: .antigravity) == .connected)
+        #expect(try fm.attributesOfItem(atPath: agConfig.path)[.posixPermissions] as? Int == 0o600)
+        let agSaved = try Data(contentsOf: agConfig)
+        #expect(!agSaved.starts(with: [0xEF, 0xBB, 0xBF]))
+    }
 }

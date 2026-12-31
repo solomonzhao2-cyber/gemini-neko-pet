@@ -101,8 +101,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var soundMode: SoundMode
     /// 是否开启角色语音（默认关闭；关着时只响提示音、点桌宠不出声）
     public var voiceEnabled: Bool
-    /// 保留旧字段兼容历史 config.json 解码（现已改为纯本地预录角色语音，不再联网合成）
-    public var edgeTTSTimeoutSeconds: TimeInterval
     /// 提示音与语音音量（0.0 ~ 1.0）
     public var soundVolume: Float
     /// 自定义任务完成提示音路径（留空或旧默认 Glass.aiff 时使用内置共用提示音）
@@ -218,7 +216,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         bluetoothLeadSilenceMs: Int = 250,
         soundMode: SoundMode = .all,
         voiceEnabled: Bool = false,
-        edgeTTSTimeoutSeconds: TimeInterval = 3.0,
         soundVolume: Float = 0.85,
         completionSoundPath: String = "",
         alertSoundPath: String = "",
@@ -284,7 +281,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.bluetoothLeadSilenceMs = max(0, min(2000, bluetoothLeadSilenceMs))
         self.soundMode = soundMode
         self.voiceEnabled = voiceEnabled
-        self.edgeTTSTimeoutSeconds = edgeTTSTimeoutSeconds
         self.soundVolume = soundVolume.isFinite ? max(0.0, min(1.0, soundVolume)) : 0.85
         self.completionSoundPath = completionSoundPath
         self.alertSoundPath = alertSoundPath
@@ -395,8 +391,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.bluetoothLeadSilenceMs = max(0, min(2000, rawSilenceMs))
         self.soundMode = (try? c.decodeIfPresent(SoundMode.self, forKey: .soundMode)) ?? d.soundMode
         self.voiceEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .voiceEnabled)) ?? d.voiceEnabled
-        let rawEdgeTimeout = (try? c.decodeIfPresent(TimeInterval.self, forKey: .edgeTTSTimeoutSeconds)) ?? d.edgeTTSTimeoutSeconds
-        self.edgeTTSTimeoutSeconds = rawEdgeTimeout.isFinite ? max(0.5, min(60.0, rawEdgeTimeout)) : d.edgeTTSTimeoutSeconds
         let rawVol = (try? c.decodeIfPresent(Float.self, forKey: .soundVolume)) ?? d.soundVolume
         self.soundVolume = rawVol.isFinite ? max(0.0, min(1.0, rawVol)) : d.soundVolume
         self.completionSoundPath = (try? c.decodeIfPresent(String.self, forKey: .completionSoundPath)) ?? d.completionSoundPath

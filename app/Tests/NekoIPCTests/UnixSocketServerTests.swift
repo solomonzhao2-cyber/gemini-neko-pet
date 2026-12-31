@@ -144,13 +144,13 @@ struct UnixSocketServerTests {
         try server.start()
         defer { server.stop() }
 
-        // 1) 超限 1.1MB 报文必须被拒绝（400），且不能打挂服务
+        // 1) 超限 1.1MB 报文必须被拒绝（413），且不能打挂服务
         let hugeBody = "{\"event\":\"Stop\",\"message\":\"" + String(repeating: "A", count: 1_100_000) + "\"}"
         let hugeResp = try sendRawHTTP(
             to: sockPath,
             request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: \(hugeBody.utf8.count)\r\n\r\n\(hugeBody)"
         )
-        #expect(hugeResp.contains("HTTP/1.1 400 Bad Request") || hugeResp.isEmpty)
+        #expect(hugeResp.contains("HTTP/1.1 413 Payload Too Large") || hugeResp.isEmpty)
 
         // 1b) 200KB 长回复 Stop 载荷（真实长对话场景）必须被完整接收解析，绝不再被 64KB 误杀
         let longReply = String(repeating: "很长的代码报告。", count: 10_000) // ~240KB UTF-8
@@ -227,13 +227,13 @@ struct UnixSocketServerTests {
         let got = collector.waitForCount(1, timeout: 1.5)
         #expect(got.first?.kind == .stop)
 
-        // 2) 显式 64KB 限额下，70KB 载荷仍被 400 拒绝
+        // 2) 显式 64KB 限额下，70KB 载荷仍被 413 拒绝
         let over64K = "{\"event\":\"Stop\",\"message\":\"" + String(repeating: "B", count: 70_000) + "\"}"
         let overResp = try sendRawHTTP(
             to: sockPath,
             request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: \(over64K.utf8.count)\r\n\r\n\(over64K)"
         )
-        #expect(overResp.contains("HTTP/1.1 400 Bad Request") || overResp.isEmpty)
+        #expect(overResp.contains("HTTP/1.1 413 Payload Too Large") || overResp.isEmpty)
 
         // 3) 恶意慢连接只发半截头不发体：受 180ms 总时限快速断开，不长时间阻塞后续请求
         let slowFD = connectSocket(path: sockPath)
@@ -451,6 +451,49 @@ struct UnixSocketServerTests {
         #expect(events.count == 1)
         #expect(events[0].kind == .stop)
         #expect(events[0].agent == nil)
+    }
+
+    @Test("超限 Content-Length（含接近 Int.max 防溢出）稳定返回 413 并触发 payload_too_large 审计，服务持续可用")
+    func oversizedContentLengthReturns413AndPreventsOverflow() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neko-413-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sockPath = dir.appendingPathComponent("neko.sock").path
+        let rejectBox = RejectCodeCollector()
+        let server = UnixSocketServer(
+            socketPath: sockPath,
+            dispatchQueue: DispatchQueue(label: "test.ipc.413"),
+            onEvent: { _ in },
+            onReject: { rejectBox.append($0) }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // 1) 常规超限 Content-Length：小报文头无写端 BrokenPipe 竞态，稳定收到 413 与审计回调
+        let resp413 = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n"
+        )
+        #expect(resp413.contains("HTTP/1.1 413 Payload Too Large"))
+        #expect(resp413.contains(#"{"ok":false,"error":"payload_too_large"}"#))
+        let codes = rejectBox.waitForCount(1, timeout: 1.5)
+        #expect(codes == ["payload_too_large"])
+
+        // 2) 接近 Int.max 的恶意 Content-Length：绝不触发加法整数溢出崩溃，返回 413 且服务保持健康
+        let overflowResp = try sendRawHTTP(
+            to: sockPath,
+            request: "POST /event HTTP/1.1\r\nHost: x\r\nContent-Length: 9223372036854775800\r\n\r\n"
+        )
+        #expect(overflowResp.contains("HTTP/1.1 413 Payload Too Large"))
+        #expect(overflowResp.contains(#"{"ok":false,"error":"payload_too_large"}"#))
+
+        let healthResp = try sendRawHTTP(
+            to: sockPath,
+            request: "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        )
+        #expect(healthResp.contains("HTTP/1.1 200 OK"))
     }
 
     private final class RejectCodeCollector: @unchecked Sendable {

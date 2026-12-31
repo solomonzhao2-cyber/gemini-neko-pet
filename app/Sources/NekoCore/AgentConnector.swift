@@ -42,6 +42,24 @@ public struct AgentConnector: Sendable {
         return statuses.contains(.disconnected) ? .disconnected : .connected
     }
 
+    /// 只要任意一个已装配置目标仍残留猫娘 Hook，或 Antigravity 插件软链/自有目录仍存在，就应纳入「卸载前一键清理」
+    public func hasAnyConfiguredEntry(of agent: AgentKind) -> Bool {
+        if agent == .antigravity {
+            let st = pluginStatus()
+            if st != .toolMissing && st != .disconnected { return true }
+            // Antigravity 本体目录已被删但我们留下的插件软链/自有目录仍在时，同样纳入清理（绝不误删他人同名目录）
+            guard let type = pluginFileType else { return false }
+            if type == .typeSymbolicLink { return true }
+            return isOurPluginDirectory()
+        }
+        return installedTargets(of: agent).contains { target in
+            hookStatus(
+                file: home.appendingPathComponent(target.path),
+                requires: target.tool == "claude" ? "PermissionRequest" : nil
+            ) != .disconnected
+        }
+    }
+
     /// 接入脚本认的工具名，和它要改的设置文件（相对用户目录，与 install_claude_hook.sh 保持一致）
     struct HookTarget: Equatable {
         let tool: String
@@ -69,8 +87,8 @@ public struct AgentConnector: Sendable {
     }
 
     private func hookStatus(file: URL, requires event: String?) -> Status {
-        guard let data = try? Data(contentsOf: file),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        guard let rawData = try? Data(contentsOf: file),
+              let root = (try? JSONSerialization.jsonObject(with: HookConfigEditor.strippingUTF8BOM(rawData))) as? [String: Any],
               let hooks = root["hooks"] as? [String: Any] else { return .disconnected }
         let ours = hooks.values
             .compactMap { $0 as? [[String: Any]] }.joined()
@@ -122,7 +140,8 @@ public struct AgentConnector: Sendable {
     }
 
     private static func isDisabled(in config: Data) -> Bool {
-        let root = (try? JSONSerialization.jsonObject(with: config)) as? [String: Any]
+        let normalized = HookConfigEditor.strippingUTF8BOM(config)
+        let root = (try? JSONSerialization.jsonObject(with: normalized)) as? [String: Any]
         let entry = (root?["plugins"] as? [String: Any])?["gemini-neko-pet"] as? [String: Any]
         return entry?["enabled"] as? Bool == false
     }
@@ -136,12 +155,14 @@ public struct AgentConnector: Sendable {
     private func enablePlugin() -> Outcome? {
         guard isPluginDisabled else { return nil }
         let byHand = Outcome.failed("没能自动打开，请到 Antigravity 的插件页里手动打开 gemini-neko-pet")
-        guard let text = try? String(contentsOf: pluginConfigURL, encoding: .utf8) else { return byHand }
+        guard let rawData = try? Data(contentsOf: pluginConfigURL),
+              let text = String(data: HookConfigEditor.strippingUTF8BOM(rawData), encoding: .utf8) else { return byHand }
         let updated = text.replacingOccurrences(
             of: #"("gemini-neko-pet"\s*:\s*\{[^{}]*"enabled"\s*:\s*)false"#, with: "$1true", options: .regularExpression
         )
-        guard updated != text, (try? JSONSerialization.jsonObject(with: Data(updated.utf8))) != nil,
-              !Self.isDisabled(in: Data(updated.utf8)) else { return byHand }
+        let updatedData = Data(updated.utf8)
+        guard updated != text, (try? JSONSerialization.jsonObject(with: updatedData)) != nil,
+              !Self.isDisabled(in: updatedData) else { return byHand }
         // 备份前先检只读锁，避免拒绝修改却留下备份垃圾
         if HookConfigEditor.isReadOnlyExistingFile(atPath: pluginConfigURL.path) {
             return .failed("Antigravity 配置文件被设为只读，请先取消只读权限，或到 Antigravity 插件页手动打开 gemini-neko-pet")
@@ -151,7 +172,7 @@ public struct AgentConnector: Sendable {
             let permissions = try fm.attributesOfItem(atPath: pluginConfigURL.path)[.posixPermissions]
             let backup = pluginConfigURL.appendingPathExtension("bak.neko.\(Int(Date().timeIntervalSince1970))")
             if !fm.fileExists(atPath: backup.path) { try fm.copyItem(at: pluginConfigURL, to: backup) }
-            try Data(updated.utf8).write(to: pluginConfigURL, options: .atomic)
+            try updatedData.write(to: pluginConfigURL, options: .atomic)
             if let permissions { try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: pluginConfigURL.path) }
             return nil
         } catch {
@@ -208,13 +229,20 @@ public struct AgentConnector: Sendable {
         }
     }
 
+    /// 核验非软链目录是否为双子猫娘自有插件目录（兼容 UTF-8 BOM）
+    private func isOurPluginDirectory() -> Bool {
+        guard let raw = try? Data(contentsOf: pluginURL.appendingPathComponent("plugin.json")),
+              let manifest = (try? JSONSerialization.jsonObject(with: HookConfigEditor.strippingUTF8BOM(raw))) as? [String: Any] else {
+            return false
+        }
+        return manifest["name"] as? String == "gemini-neko-pet"
+    }
+
     /// 链接只删链接本身；真实文件夹要确认是我们的插件才删。成功或本来就没有时返回 nil
     private func removePlugin() -> Outcome? {
         guard let type = pluginFileType else { return nil }
         if type != .typeSymbolicLink {
-            let manifest = (try? Data(contentsOf: pluginURL.appendingPathComponent("plugin.json")))
-                .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-            guard manifest?["name"] as? String == "gemini-neko-pet" else {
+            guard isOurPluginDirectory() else {
                 return .failed("插件目录里已经有一个同名但不认识的文件夹，没有动它：\(pluginURL.path)")
             }
         }

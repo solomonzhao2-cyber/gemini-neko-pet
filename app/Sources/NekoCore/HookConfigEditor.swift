@@ -184,26 +184,59 @@ enum HookConfigEditor {
         return access(path, W_OK) != 0
     }
 
-    /// 两阶段安全修改多个配置文件（全部预检通过后再依次备份原子落盘，避免 Qoder 双目录半完成态）
+    /// 剥离可选的 3 字节 UTF-8 BOM，确保带 BOM 的配置文件与纯 BOM 空文件能与 Python utf-8-sig 对拍
+    static func strippingUTF8BOM(_ data: Data) -> Data {
+        if data.count >= 3,
+           data[data.startIndex] == 0xEF,
+           data[data.index(after: data.startIndex)] == 0xBB,
+           data[data.index(data.startIndex, offsetBy: 2)] == 0xBF {
+            return Data(data.dropFirst(3))
+        }
+        return data
+    }
+
+    /// 批量修改多个配置文件：安装阶段两阶段全预检再提交（防半完成态）；卸载阶段逐目标 best-effort 清理（防单版坏配置连坐卡死健康版）
     static func applyBatch(
         targets: [(tool: String, settingsURL: URL)],
         dispatchScriptURL: URL,
         install: Bool
     ) throws {
         let dispatchPath = dispatchScriptURL.standardizedFileURL.path
-        var plans: [TargetPlan] = []
-        plans.reserveCapacity(targets.count)
-        for item in targets {
-            let plan = try preparePlan(
-                tool: item.tool,
-                settingsURL: item.settingsURL,
-                dispatchScriptPath: dispatchPath,
-                install: install
-            )
-            plans.append(plan)
-        }
-        for plan in plans where plan.changed {
-            try commit(plan)
+        if install {
+            var plans: [TargetPlan] = []
+            plans.reserveCapacity(targets.count)
+            for item in targets {
+                let plan = try preparePlan(
+                    tool: item.tool,
+                    settingsURL: item.settingsURL,
+                    dispatchScriptPath: dispatchPath,
+                    install: true
+                )
+                plans.append(plan)
+            }
+            for plan in plans where plan.changed {
+                try commit(plan)
+            }
+        } else {
+            var failures: [String] = []
+            for item in targets {
+                do {
+                    let plan = try preparePlan(
+                        tool: item.tool,
+                        settingsURL: item.settingsURL,
+                        dispatchScriptPath: dispatchPath,
+                        install: false
+                    )
+                    if plan.changed {
+                        try commit(plan)
+                    }
+                } catch {
+                    failures.append(error.localizedDescription)
+                }
+            }
+            if !failures.isEmpty {
+                throw EditorError.message(failures.joined(separator: "；"))
+            }
         }
     }
 
@@ -247,13 +280,14 @@ enum HookConfigEditor {
             } catch {
                 throw EditorError.message("读取配置文件失败：\(error.localizedDescription)")
             }
-            guard let rawText = String(data: rawData, encoding: .utf8) else {
+            let normalizedData = strippingUTF8BOM(rawData)
+            guard let rawText = String(data: normalizedData, encoding: .utf8) else {
                 throw EditorError.message("配置文件不是有效的 UTF-8 文本，已拒绝修改（\(settingsPath)）")
             }
             if !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let parsed: Any
                 do {
-                    parsed = try JSONSerialization.jsonObject(with: rawData)
+                    parsed = try JSONSerialization.jsonObject(with: normalizedData)
                 } catch {
                     throw EditorError.message("目标文件不是合法 JSON，已拒绝修改（如包含 // 注释请先去掉）")
                 }

@@ -121,9 +121,26 @@ if [[ "$LEAK_FOUND" != 0 ]]; then
   exit 1
 fi
 
-cp "$ROOT_DIR/assets/RELEASE_README.txt" "$OUT_DIR/先看我.txt"
-cp "$ROOT_DIR/assets/CREDITS.txt" "$OUT_DIR/致谢与许可.txt"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+if [[ -z "$VERSION" ]]; then
+  echo "[build_release] 失败：未能从 Info.plist 读取版本号" >&2
+  exit 1
+fi
+IFS= read -r README_FIRST_LINE < "$ROOT_DIR/assets/RELEASE_README.txt"
+if [[ "$README_FIRST_LINE" != 双子猫娘* ]]; then
+  echo "[build_release] 失败：assets/RELEASE_README.txt 首行格式异常（$README_FIRST_LINE）" >&2
+  exit 1
+fi
+{
+  printf '双子猫娘 v%s（测试版）\n' "$VERSION"
+  /usr/bin/tail -n +2 "$ROOT_DIR/assets/RELEASE_README.txt"
+} > "$OUT_DIR/先看我.txt"
+IFS= read -r OUT_FIRST_LINE < "$OUT_DIR/先看我.txt"
+if [[ "$OUT_FIRST_LINE" != "双子猫娘 v${VERSION}（测试版）" ]]; then
+  echo "[build_release] 失败：先看我.txt 版本号注入校验失败（$OUT_FIRST_LINE）" >&2
+  exit 1
+fi
+cp "$ROOT_DIR/assets/CREDITS.txt" "$OUT_DIR/致谢与许可.txt"
 ZIP="$OUT_DIR/双子猫娘-$VERSION-mac.zip"
 STAGE_ROOT="$(mktemp -d)"
 STAGE="$STAGE_ROOT/双子猫娘"

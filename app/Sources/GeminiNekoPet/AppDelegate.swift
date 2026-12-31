@@ -47,8 +47,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var ipcStartError: String?
     /// 本次启动以来各 AI 工具收到的提醒事件计数（仅内存，供「复制诊断信息」排查是否收到过 Hook）
     var agentEventStats: [AgentKind: (count: Int, lastAt: Date)] = [:]
-    /// 切回无法直达对话的应用（如 Antigravity）后，挂在头顶帮助 1 秒定位左侧列表的临时引导目标；点中使查看时间变新后即自动收起
-    var guidedLocatorTarget: (bubbleId: UUID, conversationId: String, baselineViewedAt: Date?)?
     var appearanceObservation: NSKeyValueObservation?
     var lastSignatureLineAt: Date = .distantPast
     static let signatureLineCooldown: TimeInterval = 600

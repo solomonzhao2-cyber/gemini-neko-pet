@@ -8,8 +8,12 @@
 
 1. **下载。** 打开 [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases)，点最上面那个版本里名字带 `mac.zip` 的文件。别点「Source code」，那是源代码，打不开。
 2. **解压。** 双击下载好的 zip，会出来一个「双子猫娘」文件夹，里面是 `双子猫娘.app`（如果你自己从源码编译，包名叫 `GeminiNekoPet.app`）。
-3. **放好。** 把里面的「双子猫娘」拖进「应用程序」文件夹。
+3. **放好。** 把里面的 `双子猫娘.app`（带猫娘图标的程序，不是外层「双子猫娘」文件夹）拖进「应用程序」文件夹。
 4. **打开。** 双击它。系统会弹窗说「Apple 无法验证」，点「完成」或「取消」，**别点「移到废纸篓」**。
+   - 如果双击直接提示**「已损坏，无法打开，应移到废纸篓」**：这多半不是没下完整，而是未公证包被浏览器加了下载隔离标记。打开「终端」粘贴下面这行回车，再双击即可：
+     ```bash
+     xattr -dr com.apple.quarantine "/Applications/双子猫娘.app"
+     ```
 5. **放行。** 打开「系统设置 → 隐私与安全性」，拉到最下面，点「仍要打开」，按提示输入开机密码。只需要做一次。
 6. **完成。** 她会出现在屏幕上，顶部菜单栏也会多一个小图标。
 
@@ -24,7 +28,7 @@
 ## 让她在 AI 跑完时叫你
 
 1. 右键点她 → 设置 → 伴侣与 AI。
-2. 在你用的工具旁边点「接入」（设置页一键接入已不依赖苹果命令行工具）。支持 Claude Code、Antigravity，以及 Codex、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder（后 5 家为**测试中**，暂仅过模拟测试）；没装的不会单独列出来。
+2. 在你用的工具旁边点「接入」（设置页一键接入已不依赖苹果命令行工具）。支持 Claude Code、Antigravity，以及 Codex、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder（含国内版）（后 5 家为**测试中**，暂仅过模拟测试）；没装的不会单独列出来。
 3. 有两家还差一步：
    - Codex：输入 `/hooks`，把新加的几条设为信任（桌面版在「设置 → Hooks」；升级或改过配置后也要重新信任一次）。
    - Trae：重启后到「设置 → Hooks」，确认新加的配置是启用的。
@@ -107,9 +111,9 @@ WorkBuddy、Trae、CodeBuddy、Qoder 和 Codex 只做过模拟测试，真不叫
 
 ### 怎么换角色、换样子
 
-设置 → 外观与模型。角色有 **Gemini、Claude、GPT**，在「选角色」里点一下就换；当某个角色有多套衣服时，下方会出现「选皮肤」。每个角色都有三种样子：
+设置 → 外观与模型。角色有 **Gemini、Claude、GPT**，在「选角色」里点一下就换；当某个角色有多套衣服时，下方会出现「选皮肤」。角色语音默认关闭（免得在办公室突然出声），想听她开口说话可在「设置 → 声音与语音」里打开。每个角色都有三种样子：
 
-- **3D**（默认）：有房间，动作最多，也最占电脑；在 3D 房间里右键点她，底栏可以直接点「简洁模式」一键省电。
+- **3D**（默认）：有房间，动作最多，也最占电脑；在 3D 房间里右键点她底栏点「简洁模式」，或点顶部菜单栏小图标 →「简洁模式」，都能一键省电。
 - **动画版**：Q 版小人动画，安静待着、不自己乱走，跟着 AI 的状态换动作；闲着时每人有三个自己的小动作。右键点她能玩逗猫棒、毛线球，坐月亮，荡秋千。
 - **简洁模式**：平面的她，安静待着，只在有消息时叫你，最省电；右键点她一样能玩逗猫棒、毛线球，坐月亮，荡秋千。
 
@@ -118,7 +122,7 @@ WorkBuddy、Trae、CodeBuddy、Qoder 和 Codex 只做过模拟测试，真不叫
 房间开着时大约占 600 多 MB 内存。想省一点：
 
 - 设置 → 外观与模型 → 3D 画质与功耗档位，选「省电」。
-- 还嫌多，直接在 3D 房间右键点她 → 底栏「简洁模式」（或在「设置 → 外观与模型 → 简洁模式」）。她变成一张安静的小图，待机几乎不占 CPU，内存约 22 MB（刚从 3D 切过来时约 80 MB，重开一次就降下来）。想换回来，右键点她 → 「设置 → 外观与模型」或「更多 → 换个样子」都能切回。
+- 还嫌多，点顶部菜单栏小图标 →「简洁模式」，或在 3D 房间右键点她 → 底栏「简洁模式」（也可在「设置 → 外观与模型 → 简洁模式」切换）。她变成一张安静的小图，待机几乎不占 CPU，内存约 22 MB（刚从 3D 切过来时约 80 MB，重开一次就降下来）。想换回来，右键点她 → 「设置 → 外观与模型」或「更多 → 换个样子」都能切回。
 
 ### 房间空白，或者只有人没有房间
 
@@ -146,7 +150,17 @@ WorkBuddy、Trae、CodeBuddy、Qoder 和 Codex 只做过模拟测试，真不叫
 
 已经先删了 App（不用重装也能手工清干净）：
 - 关开机自启：打开「系统设置 → 通用 → 登录项与扩展」，关闭或移除「双子猫娘」。
-- 取消 AI 工具接入：若之前接过 Antigravity，在访达按 `⇧⌘G` 进入 `~/.gemini/config/plugins` 删掉 `gemini-neko-pet`；接过其他工具，可直接用上文「接入后，AI 工具不正常了」里列出的 `.bak.` 备份文件还原，或在 `~/Library/Application Support/GeminiNekoPet/connect/scripts/` 里执行 `--uninstall`。
+- 取消 AI 工具接入：若之前接过 Antigravity，在访达按 `⇧⌘G` 进入 `~/.gemini/config/plugins` 删掉 `gemini-neko-pet`；接过其他工具时：
+  - **如果数据目录 `~/Library/Application Support/GeminiNekoPet` 还没删**，先在终端运行卸载命令再删数据目录（注意用 `"$HOME/..."`，不要在双引号里写 `~`）：
+    ```bash
+    # Claude Code
+    "$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh" --uninstall
+    # Codex（自定义目录请把 CODEX_HOME 改成你的目录）
+    CODEX_HOME="$HOME/.codex" "$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh" --uninstall
+    # 其他工具：把 <工具> 换成 workbuddy / trae / codebuddy / qoder / qoder-cn
+    "$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh" --tool <工具> --uninstall
+    ```
+  - **如果数据目录也已经删掉**，直接用上文「接入后，AI 工具不正常了」里列出的 `.bak.` 备份文件覆盖还原（若接入前原本没有该文件、也就没有 `.bak.` 备份，直接删掉它即可）。
 
 ## 怎么反馈
 

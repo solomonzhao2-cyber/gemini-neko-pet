@@ -416,7 +416,7 @@ struct PetStateStoreTests {
         #expect(loaded.selectedVRMModel == "neko/maiden.vrm")
         #expect(loaded.vrmQualityMode == .high)
 
-        // 老版本 config.json 含已移除的 vrmChibiHeadScaleEnabled / pomodoro / bongoCat / persona 字段仍无损解码
+        // 老版本 config.json 含已移除的 vrmChibiHeadScaleEnabled / pomodoro / bongoCat / persona / edgeTTSTimeoutSeconds 字段仍无损解码
         let legacyJSON = """
         {
           "renderMode": "vrm",
@@ -425,6 +425,7 @@ struct PetStateStoreTests {
           "bongoCatTypingEnabled": true,
           "personaInjectionEnabled": true,
           "pomodoroFocusMinutes": 30,
+          "edgeTTSTimeoutSeconds": 3,
           "growthXP": 888,
           "petScale": 1.15
         }
@@ -433,6 +434,8 @@ struct PetStateStoreTests {
         #expect(legacyDecoded.renderMode == .vrm)
         #expect(legacyDecoded.selectedVRMModel == "neko/maiden.vrm")
         #expect(abs(legacyDecoded.petScale - 1.15) < 0.001)
+        let reencoded = try String(decoding: JSONEncoder().encode(legacyDecoded), as: UTF8.self)
+        #expect(!reencoded.contains("edgeTTSTimeoutSeconds"))
     }
 
     @Test("没选模型时用 Gemini 娘，停用的旧猫娘不再出现")

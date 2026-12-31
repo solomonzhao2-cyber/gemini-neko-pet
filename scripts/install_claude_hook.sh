@@ -8,9 +8,11 @@ set -euo pipefail
 # 2) --apply / --uninstall 实际落盘前校验合法 JSON、拒绝只读锁与失效软链、带时间戳备份原文件并 0600 原子替换；
 # 3) 精准按本仓库 dispatch.sh 路径识别幂等更新/卸载，完整保留用户其他 hooks 与设置。
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(/usr/bin/dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DISPATCH_SCRIPT="$ROOT_DIR/plugin/hooks/dispatch.sh"
-SCRIPT_NAME="$(basename "$0")"
+INVOKED_PATH="${NEKO_INVOKED_AS:-$0}"
+SCRIPT_NAME="$(/usr/bin/basename "$INVOKED_PATH")"
 TOOL="${NEKO_HOOK_TOOL:-claude}"
 SETTINGS_PATH=""
 EXPLICIT_SETTINGS=0
@@ -86,6 +88,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# 清洗 CODEX_HOME 首尾空白与尾随斜杠（置于 case "$TOOL" in 之前，保持下方单行表格式供单测静态校验）
+if [[ -n "${CODEX_HOME+x}" ]]; then
+  _ch="$CODEX_HOME"
+  _lead="${_ch%%[![:space:]]*}"; _ch="${_ch#"$_lead"}"
+  _trail="${_ch##*[![:space:]]}"; _ch="${_ch%"$_trail"}"
+  if [[ -z "$_ch" ]]; then
+    unset CODEX_HOME
+  else
+    while [[ "$_ch" != "/" && "$_ch" == */ ]]; do _ch="${_ch%/}"; done
+    CODEX_HOME="$_ch"
+  fi
+fi
+
 TAG="install_${TOOL}_hook"
 # WHY-NOT: 保持以下 case "$TOOL" in ... DEFAULT_SETTINGS="..." 单行格式，单测 AgentConnectorTests 会逐行校验前后端路径一致。
 case "$TOOL" in
@@ -99,14 +114,71 @@ case "$TOOL" in
   *) echo "[install_hook] 错误：不认识的工具 $TOOL（可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）" >&2; exit 2 ;;
 esac
 
+if [[ "$DEFAULT_SETTINGS" == "//hooks.json" ]]; then
+  DEFAULT_SETTINGS="/hooks.json"
+fi
+
 if [[ "$EXPLICIT_SETTINGS" -eq 0 ]]; then
   SETTINGS_PATH="$DEFAULT_SETTINGS"
 fi
 
+format_cmd_path() {
+  local p="$1"
+  case "$p" in
+    *'$'*|*'`'*|*'\'*|*'"'*|*'!'*|*$'\n'*)
+      local sq="'"
+      local esc="'\"'\"'"
+      printf "'%s'" "${p//$sq/$esc}"
+      ;;
+    *[!A-Za-z0-9/._+:@-]*)
+      printf '"%s"' "$p"
+      ;;
+    *)
+      printf '%s' "$p"
+      ;;
+  esac
+}
+
+resolve_sibling_path() {
+  local base_dir="$1"
+  local target_name="$2"
+  local candidate
+  if [[ "$base_dir" == "/" ]]; then
+    candidate="/$target_name"
+  else
+    candidate="$base_dir/$target_name"
+  fi
+  if [[ -e "$candidate" ]]; then
+    printf '%s' "$candidate"
+  else
+    printf '%s' "$SCRIPT_DIR/$target_name"
+  fi
+}
+
+if [[ "$INVOKED_PATH" != */* ]]; then
+  if [[ -e "./$SCRIPT_NAME" ]]; then
+    NORMALIZED_INVOKED="./$SCRIPT_NAME"
+  else
+    NORMALIZED_INVOKED="$SCRIPT_DIR/$SCRIPT_NAME"
+  fi
+else
+  NORMALIZED_INVOKED="$INVOKED_PATH"
+fi
+INVOKED_DIR="$(/usr/bin/dirname "$NORMALIZED_INVOKED")"
+DISPLAY_CMD="$(format_cmd_path "$NORMALIZED_INVOKED")"
+CLAUDE_CMD="$(format_cmd_path "$(resolve_sibling_path "$INVOKED_DIR" "install_claude_hook.sh")")"
+CODEX_CMD="$(format_cmd_path "$(resolve_sibling_path "$INVOKED_DIR" "install_codex_hook.sh")")"
+
+if [[ ( "$SCRIPT_NAME" == "install_codex_hook.sh" && "$TOOL" == "codex" ) || ( "$SCRIPT_NAME" == "install_claude_hook.sh" && "$TOOL" == "claude" ) ]]; then
+  TOOL_FLAG=""
+else
+  TOOL_FLAG=" --tool $TOOL"
+fi
+
 usage() {
-  cat <<EOF
+  /bin/cat <<EOF
 用法：
-  ./scripts/$SCRIPT_NAME [选项]
+  ${DISPLAY_CMD} [选项]
 
 选项：
   --tool <工具>        指定 AI 工具（默认：$TOOL；可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
@@ -118,16 +190,16 @@ usage() {
   -h, --help           显示本帮助信息
 
 环境变量：
-  CODEX_HOME           接 Codex 时若自定义了配置目录，可传 CODEX_HOME=/自定义路径 ./scripts/install_codex_hook.sh --apply
+  CODEX_HOME           接 Codex 时若自定义了配置目录，可传 CODEX_HOME=/自定义路径 ${CODEX_CMD} --apply
   NEKO_HOOK_TOOL       等价于 --tool
 
 示例：
-  ./scripts/$SCRIPT_NAME                     # 预览安装 diff（默认 --dry-run）
-  ./scripts/$SCRIPT_NAME --apply             # 备份并安装到 $DEFAULT_SETTINGS
-  ./scripts/install_claude_hook.sh --tool trae --apply
-  CODEX_HOME=~/my-codex ./scripts/install_codex_hook.sh --apply
-  ./scripts/$SCRIPT_NAME --uninstall --dry-run
-  ./scripts/$SCRIPT_NAME --uninstall         # 备份并干净卸载
+  ${DISPLAY_CMD}${TOOL_FLAG}                     # 预览安装 diff（默认 --dry-run）
+  ${DISPLAY_CMD}${TOOL_FLAG} --apply             # 备份并安装到 $DEFAULT_SETTINGS
+  ${CLAUDE_CMD} --tool trae --apply
+  CODEX_HOME=~/my-codex ${CODEX_CMD} --apply
+  ${DISPLAY_CMD}${TOOL_FLAG} --uninstall --dry-run
+  ${DISPLAY_CMD}${TOOL_FLAG} --uninstall         # 备份并干净卸载
 EOF
 }
 
@@ -186,6 +258,11 @@ tool_name = sys.argv[6]
 explicit_settings = (sys.argv[7] == "1")
 create_dir = (sys.argv[8] == "1")
 tag = f"install_{tool}_hook"
+
+# 在 abspath 抹平末尾斜杠之前拦截文件夹路径（含 /、/.、/..），防止静默建成无后缀普通文件
+if settings_path.endswith("/") or (os.sep and settings_path.endswith(os.sep)) or os.path.basename(settings_path) in (".", ".."):
+    print(f"[{tag}] 错误：传入的路径是一个文件夹路径而非配置文件，请指定具体 JSON 文件（例如 .../settings.json）：{settings_path}", file=sys.stderr)
+    sys.exit(1)
 
 # 需接入的 Claude Code Hook 事件及其 matcher（None 表示不写）
 # Notification 只接真正要人处理的几类；idle_prompt 会在完成 60 秒后再催一次，与完成提醒重复
@@ -282,6 +359,20 @@ if os.path.islink(settings_path) and not os.path.exists(settings_path):
     sys.exit(1)
 
 settings_parent = os.path.dirname(os.path.abspath(settings_path))
+# 向上追溯至首个存在的祖先节点，提前拦截单级/多级嵌套的同名普通文件占用与失效软链父路径
+cur_ancestor = settings_parent
+while cur_ancestor and not os.path.lexists(cur_ancestor):
+    nxt_ancestor = os.path.dirname(cur_ancestor)
+    if nxt_ancestor == cur_ancestor:
+        break
+    cur_ancestor = nxt_ancestor
+if os.path.islink(cur_ancestor) and not os.path.exists(cur_ancestor):
+    print(f"[{tag}] 错误：配置目录路径包含失效的软链接，已拒绝修改（{cur_ancestor}）", file=sys.stderr)
+    sys.exit(1)
+if os.path.lexists(cur_ancestor) and not os.path.isdir(cur_ancestor):
+    print(f"[{tag}] 错误：无法使用配置目录，路径中存在同名普通文件占用（{cur_ancestor}）", file=sys.stderr)
+    sys.exit(1)
+
 missing_parent = not os.path.isdir(settings_parent)
 if mode == "install" and missing_parent:
     if not explicit_settings:
@@ -307,7 +398,7 @@ if existed:
         print(f"[{tag}] 错误：传入的路径是一个文件夹而不是配置文件，已拒绝修改（{settings_path}）", file=sys.stderr)
         sys.exit(1)
     try:
-        with open(settings_path, "r", encoding="utf-8") as f:
+        with open(settings_path, "r", encoding="utf-8-sig") as f:
             raw_before = f.read()
     except PermissionError:
         print(f"[{tag}] 错误：没有权限读取配置文件，请检查文件权限后再试（{settings_path}）", file=sys.stderr)
@@ -321,7 +412,7 @@ if existed:
     try:
         data = json.loads(raw_before) if raw_before.strip() else {}
     except json.JSONDecodeError as exc:
-        print(f"[{tag}] 错误：目标文件不是合法 JSON，已拒绝修改（如包含 // 注释请先去掉；{settings_path}）：{exc}", file=sys.stderr)
+        print(f"[{tag}] 错误：目标文件不是合法 JSON，已拒绝修改（如包含 // 注释请先去掉；位置：第 {exc.lineno} 行第 {exc.colno} 列；{settings_path}）", file=sys.stderr)
         sys.exit(1)
     if not isinstance(data, dict):
         print(f"[{tag}] 错误：目标文件根节点必须是 JSON 对象（{settings_path}）", file=sys.stderr)
@@ -395,7 +486,7 @@ if dry_run:
     sys.stdout.writelines(diff)
     if mode == "install":
         if missing_parent:
-            print(f"\n[{tag}] 提示：上述配置目录尚未存在，直接执行 --apply 会被拦截。")
+            print(f"\n[{tag}] 提示：上述配置目录尚未存在，直接执行 --apply 会被拦截。如需切换其他 AI 工具或查看全部参数，请加 --help。")
         else:
             print(f"\n[{tag}] 如确认无误，请加 --apply 执行备份并落盘。")
     else:
@@ -420,8 +511,14 @@ if existed:
 parent_dir = os.path.dirname(real_path)
 try:
     os.makedirs(parent_dir, exist_ok=True)
+except (FileExistsError, NotADirectoryError):
+    print(f"[{tag}] 错误：无法创建配置目录，路径中存在同名普通文件占用（{parent_dir}）", file=sys.stderr)
+    sys.exit(1)
+except PermissionError:
+    print(f"[{tag}] 错误：没有权限创建配置目录，请检查文件夹读写权限（{parent_dir}）", file=sys.stderr)
+    sys.exit(1)
 except OSError as exc:
-    print(f"[{tag}] 错误：没有权限创建或访问配置目录（{parent_dir}）：{exc.strerror or exc}", file=sys.stderr)
+    print(f"[{tag}] 错误：无法创建或访问配置目录（{parent_dir}）：{exc.strerror or exc}", file=sys.stderr)
     sys.exit(1)
 
 if not os.access(parent_dir, os.W_OK):
@@ -467,6 +564,13 @@ action_done = "安装完成" if mode == "install" else "卸载完成"
 print(f"[{tag}] {action_done}：{settings_path}")
 if backup_path:
     print(f"[{tag}] 原配置已备份至：{backup_path}")
-if tool == "codex" and mode == "install":
-    print(f"[{tag}] 还差一步：打开 Codex，输入 /hooks，把这几条设为信任（桌面版在 设置 → Hooks）。不点信任不会生效。")
+if mode == "install":
+    if tool == "codex":
+        print(f"[{tag}] 还差一步：打开 Codex，输入 /hooks，把这几条设为信任（桌面版在 设置 → Hooks）。不点信任不会生效；升级或改过配置后也要重新信任一次。")
+    elif tool == "trae":
+        print(f"[{tag}] 还差一步：重启 Trae，再到「设置 → Hooks」确认新加的配置是启用的（如开启了「导入 CLAUDE 中的 Hooks 配置」，Claude Code 与 Trae 只接一个即可，避免重复提醒）。")
+    elif tool in ("workbuddy", "codebuddy", "qoder", "qoder-cn"):
+        print(f"[{tag}] 还差一步：请完全退出（⌘Q）{tool_name} 再重新打开，接入才会生效。")
+    elif tool == "claude":
+        print(f"[{tag}] 提示：已经开着的 Claude Code 对话请重开后再试。")
 PY

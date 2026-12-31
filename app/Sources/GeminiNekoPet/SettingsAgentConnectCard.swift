@@ -49,10 +49,7 @@ final class AgentConnectModel {
             refresh()
         }
         let connector = connector
-        let activeAgents = AgentKind.allCases.filter { agent in
-            let st = connector.status(of: agent)
-            return st != .toolMissing && st != .disconnected
-        }
+        let activeAgents = AgentKind.allCases.filter { connector.hasAnyConfiguredEntry(of: $0) }
         guard !activeAgents.isEmpty else { return ([], []) }
         return await Task.detached {
             var disconnected: [AgentKind] = []

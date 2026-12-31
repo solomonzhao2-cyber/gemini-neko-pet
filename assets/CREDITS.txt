@@ -120,11 +120,11 @@ SOFTWARE.
 
 四、角色语音与提示音
 ------------------------------------
-角色预录语音（assets/voice/{gemini,claude,gpt}/*.mp3，共 30 条）：
+角色预录语音（Gemini / Claude / GPT 各 10 条，共 30 条）：
   使用开源模型 Qwen3-TTS（Qwen3-TTS-12Hz-1.7B-VoiceDesign 与 1.7B-Base，Apache License 2.0）
   纯文字描述原创生成并锁定角色声线，未模仿任何真人或已有角色。
   项目主页：https://github.com/QwenLM/Qwen3-TTS
   许可协议：https://www.apache.org/licenses/LICENSE-2.0
 
-共用提示音（assets/voice/cues/{done,error}.wav）：
+共用提示音（完成音与提醒音，共 2 条）：
   由本项目通过数学波形公式直接合成，未使用第三方采样。

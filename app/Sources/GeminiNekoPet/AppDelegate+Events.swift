@@ -62,7 +62,6 @@ extension AppDelegate {
             appendAuditLine("\(Self.auditDateFormatter.string(from: Date())) kind=alert_seen unread=\(seen.unreadCount)\n")
             refreshUI(with: seen)
         }
-        checkGuidedLocatorDismissal(currentSnapshot: current)
         if let approvalEffect = stateStore.evaluatePendingApprovals() {
             appendPeriodicAuditLog(source: "approval_timeout", effect: approvalEffect)
             applyEffect(approvalEffect)
@@ -398,140 +397,39 @@ extension AppDelegate {
 
     func handleBubbleTap() {
         let snap = stateStore.snapshot()
-        // 点到定位引导气泡本身：直接收起，不重复抢切窗
-        if let bubble = snap.bubble, let target = guidedLocatorTarget, bubble.id == target.bubbleId {
-            guidedLocatorTarget = nil
-            if let dismissed = stateStore.dismissBubble(id: bubble.id) {
-                refreshUI(with: dismissed)
-            }
-            return
-        }
-
-        let tappedBubble = snap.bubble
-        let targetSource = tappedBubble?.sourceApp ?? (snap.hasUnreadAlert ? snap.lastSourceApp : nil)
-        var switchOutcome: (usedDirectLink: Bool, records: [String: ConversationRecord]) = (false, [:])
+        let targetSource = snap.bubble?.sourceApp ?? (snap.hasUnreadAlert ? snap.lastSourceApp : nil)
         if let sourceApp = targetSource {
-            switchOutcome = switchToConversation(tappedBubble?.conversationId, agent: tappedBubble?.agent, sourceApp: sourceApp)
+            switchToConversation(snap.bubble?.conversationId, agent: snap.bubble?.agent, sourceApp: sourceApp)
         }
         if let owner = stateStore.acknowledgeCurrentBubble() {
             cancelPendingCompletionSound(for: owner, reason: "acknowledged")
         }
-        var updated = stateStore.snapshot()
-        if !switchOutcome.usedDirectLink,
-           let convId = tappedBubble?.conversationId,
-           updated.bubble == nil {
-            updated = showConversationLocatorIfHelpful(
-                conversationId: convId,
-                agent: tappedBubble?.agent,
-                fallbackTitle: tappedBubble?.project,
-                records: switchOutcome.records,
-                currentSnapshot: updated
-            )
-        }
-        refreshUI(with: updated)
+        refreshUI(with: stateStore.snapshot())
     }
 
     /// 点了一条历史提醒：重新弹出完整内容，并切回那个软件
     func openRecentAlert(_ item: AlertHistoryItem) {
-        guidedLocatorTarget = nil
         refreshUI(with: stateStore.recallAlert(id: item.id).snapshot)
         if let source = item.sourceApp {
-            _ = switchToConversation(item.conversationId, agent: item.agent, sourceApp: source)
+            switchToConversation(item.conversationId, agent: item.agent, sourceApp: source)
         }
     }
 
     /// 切回来源软件；它支持的话直接打开那个对话
-    @discardableResult
-    private func switchToConversation(
-        _ id: String?,
-        agent: AgentKind?,
-        sourceApp: String
-    ) -> (usedDirectLink: Bool, records: [String: ConversationRecord]) {
-        let records = id != nil ? readConversationRecords() : [:]
-        let record = id.flatMap { records[$0] }
-        let url = id.flatMap { agent?.conversationURL(id: $0) ?? record?.openURL }
+    private func switchToConversation(_ id: String?, agent: AgentKind?, sourceApp: String) {
+        let url = id.flatMap { agent?.conversationURL(id: $0) ?? readConversationRecords()[$0]?.openURL }
         IDEFocusSwitcher.switchToApplication(sourceApp: sourceApp, conversationURL: url) { [weak self] result in
             self?.appendAuditLine("\(Self.auditDateFormatter.string(from: Date())) kind=switch_app link=\(url != nil) result=\(result)\n")
         }
-        return (url != nil, records)
     }
 
     /// 点了对话列表里的一行：切回那个软件，并只把这一个标为看过
     func openConversation(_ conversation: ConversationSummary) {
-        var switchOutcome: (usedDirectLink: Bool, records: [String: ConversationRecord]) = (false, [:])
         if let sourceApp = conversation.sourceApp {
-            switchOutcome = switchToConversation(conversation.id, agent: conversation.agent, sourceApp: sourceApp)
+            switchToConversation(conversation.id, agent: conversation.agent, sourceApp: sourceApp)
         }
         cancelPendingCompletionSound(for: conversation.id, reason: "acknowledged")
-        var updated = stateStore.acknowledgeConversation(conversation.id)
-        if !switchOutcome.usedDirectLink, updated.bubble == nil {
-            updated = showConversationLocatorIfHelpful(
-                conversationId: conversation.id,
-                agent: conversation.agent,
-                fallbackTitle: conversation.name,
-                records: switchOutcome.records,
-                currentSnapshot: updated
-            )
-        }
-        refreshUI(with: updated)
-    }
-
-    /// 当来源软件暂不支持直达指定对话（如 Antigravity）且目标并非唯一停留对话时，
-    /// 在桌宠头顶短暂保留 10 秒静音定位提示，帮用户 1 秒对号左侧对话列表；点中使查看时间变新即自动收起。
-    private func showConversationLocatorIfHelpful(
-        conversationId: String,
-        agent: AgentKind?,
-        fallbackTitle: String?,
-        records: [String: ConversationRecord],
-        currentSnapshot: PetSnapshot
-    ) -> PetSnapshot {
-        let views = records.compactMapValues(\.view)
-        guard ConversationLocatorPolicy.shouldShowLocator(targetId: conversationId, views: views) else {
-            guidedLocatorTarget = nil
-            return currentSnapshot
-        }
-        let record = records[conversationId]
-        let rawTitle = (record?.title ?? fallbackTitle)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !rawTitle.isEmpty else {
-            guidedLocatorTarget = nil
-            return currentSnapshot
-        }
-        let next = stateStore.showCustomBubble(
-            title: "请到左侧点开",
-            body: "「\(rawTitle)」",
-            mood: .idle,
-            agent: agent,
-            conversationId: conversationId,
-            duration: 10.0
-        )
-        if let bubbleId = next.bubble?.id {
-            guidedLocatorTarget = (
-                bubbleId: bubbleId,
-                conversationId: conversationId,
-                baselineViewedAt: record?.view?.viewedAt
-            )
-        }
-        return next
-    }
-
-    /// 定位引导气泡挂着时每 1 秒核对一次：只有检测到用户把目标对话的查看时间推进到比弹出时更新，才立即自动收起
-    private func checkGuidedLocatorDismissal(currentSnapshot: PetSnapshot) {
-        guard let target = guidedLocatorTarget else { return }
-        guard currentSnapshot.bubble?.id == target.bubbleId else {
-            guidedLocatorTarget = nil
-            return
-        }
-        let views = readConversationRecords().compactMapValues(\.view)
-        if ConversationLocatorPolicy.hasUserOpenedTarget(
-            targetId: target.conversationId,
-            baselineViewedAt: target.baselineViewedAt,
-            views: views
-        ) {
-            guidedLocatorTarget = nil
-            if let dismissed = stateStore.dismissBubble(id: target.bubbleId) {
-                refreshUI(with: dismissed)
-            }
-        }
+        refreshUI(with: stateStore.acknowledgeConversation(conversation.id))
     }
 
     func handleContinuousPetting() {

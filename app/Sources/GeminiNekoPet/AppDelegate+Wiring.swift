@@ -397,7 +397,7 @@ extension AppDelegate {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "准备卸载双子猫娘？"
-        alert.informativeText = "这会自动取消所有已接入 AI 工具的配置，并关闭开机自动启动（不会删除你的配置与聊天记忆）。之后直接退出并把 App 拖进废纸篓即可。"
+        alert.informativeText = "这会自动取消所有已接入 AI 工具的配置，并关闭开机自动启动（不会删除你的配置与聊天记忆）。若曾通过命令行自定义 CODEX_HOME 接入，需单独运行 --uninstall 取消。之后直接退出并把 App 拖进废纸篓即可。"
         alert.addButton(withTitle: "开始清理")
         alert.addButton(withTitle: "取消")
 

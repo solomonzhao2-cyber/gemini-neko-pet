@@ -10,7 +10,7 @@
 
 ## 她会做什么
 
-**AI 跑完来叫你。** 支持 Claude Code、Antigravity，以及 Codex、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder（后 5 家目前为**测试中**，暂仅过模拟测试）。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
+**AI 跑完来叫你。** 支持 Claude Code、Antigravity，以及 Codex、WorkBuddy、Trae（国内版）、CodeBuddy、Qoder（含国内版）（后 5 家目前为**测试中**，暂仅过模拟测试）。任务完成、等你确认、出错，提醒各不一样；点一下气泡，就回到对应的对话或窗口。
 
 <img src="docs/images/alert.png" width="420" alt="完成提醒气泡">
 
@@ -26,7 +26,7 @@
 
 <img src="docs/images/panel.png" width="560" alt="右键面板">
 
-**也可以很安静。** 嫌 3D 占地方、费电，右键点她底栏就能一键切「简洁模式」（或在「设置 → 外观与模型」切换）：桌面上只留一张 Q 版小图，平时不动，有消息才蹦一下叫你，待机几乎不占 CPU；右键点她也能玩逗猫棒、毛线球，坐月亮，荡秋千。
+**也可以很安静。** 嫌 3D 占地方、费电，点顶部菜单栏小图标 →「简洁模式」，或在 3D 房间右键点她底栏一键切「简洁模式」（也可在「设置 → 外观与模型」切换）：桌面上只留一张 Q 版小图，平时不动，有消息才蹦一下叫你，待机几乎不占 CPU；右键点她也能玩逗猫棒、毛线球，坐月亮，荡秋千。
 
 **能聊天（可选）。** 用你自己的 AI 密钥，支持 Gemini、DeepSeek、OpenAI 和本地模型。密钥只存在你电脑上。
 
@@ -36,7 +36,7 @@
 
 需要 macOS 14 或更新。
 
-1. 到 [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases) 下载 `双子猫娘-版本号-mac.zip`，解压后把里面的「双子猫娘.app」拖进「应用程序」。
+1. 到 [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases) 下载 `双子猫娘-版本号-mac.zip`，解压后把里面的「双子猫娘.app」（带猫娘图标的程序，不是外层文件夹）拖进「应用程序」。
 2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」（有的系统上叫「取消」，总之别点「移到废纸篓」），再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
    - 如果系统直接弹「已损坏，无法打开，应移到废纸篓」：这同样是因为未公证包被浏览器加了下载隔离标记，不是没下完整。打开「终端」粘贴下面这行回车再双击即可：
      ```bash
@@ -58,7 +58,7 @@
 - **卸载 App 前**：到「设置 → 关于」点「卸载前一键清理」，自动取消全部接入并关闭开机自启。
 
 <details>
-<summary>想用命令行接入（支持全部工具与自定义 CODEX_HOME，需苹果命令行工具）</summary>
+<summary>想用命令行接入（支持 Claude Code / Codex / WorkBuddy / Trae / CodeBuddy / Qoder（含国内版）与自定义 CODEX_HOME，需苹果命令行工具；Antigravity 请在设置页一键接入）</summary>
 
 先打开一次双子猫娘，再运行（取消接入：把 `--apply` 换成 `--uninstall`；加 `--dry-run` 仅预览）：
 

@@ -290,7 +290,11 @@ public final class UnixSocketServer: @unchecked Sendable {
             sendHTTPResponse(fd: fd, status: "400 Bad Request", body: #"{"ok":false,"error":"invalid_http_request"}"#)
             return
         case .rejected(let code):
-            sendHTTPResponse(fd: fd, status: "400 Bad Request", body: #"{"ok":false,"error":"invalid_http_request"}"#)
+            if code == "payload_too_large" {
+                sendHTTPResponse(fd: fd, status: "413 Payload Too Large", body: #"{"ok":false,"error":"payload_too_large"}"#)
+            } else {
+                sendHTTPResponse(fd: fd, status: "400 Bad Request", body: #"{"ok":false,"error":"invalid_http_request"}"#)
+            }
             notifyReject(code: code)
             return
         }
@@ -439,7 +443,7 @@ public final class UnixSocketServer: @unchecked Sendable {
                     return .rejected("invalid_http")
                 }
                 contentLength = headerMeta.contentLength
-                if range.upperBound + contentLength > maxRequestBytes {
+                if contentLength > maxRequestBytes - range.upperBound {
                     return .rejected("payload_too_large")
                 }
                 // 兼容 curl 发送 Expect: 100-continue，立即回应避免客户端干等 1 秒

@@ -480,4 +480,101 @@ wait "$ZERO_PID"
 grep -q '^Stop	.*"zero-disk-1"' "$ZERO_LOG" || { echo "[test_hooks] 失败：在线零落盘路径未正确透传 X-Neko-Event 与正文: $(cat "$ZERO_LOG")" >&2; exit 1; }
 chmod u+w "$RO_TMP_DIR"
 
-echo "[test_hooks] 全部 Hook 端到端与离线兜底测试通过！"
+echo "[test_hooks] 4/4 测试 CLI 接入脚本帮助路径、边界防护、UTF-8 BOM、CODEX_HOME 与极简 PATH..."
+CLI_FAKE_HOME="$TMP_DIR/cli_home"
+CLI_KIT="$TMP_DIR/Application Support/GeminiNekoPet/connect"
+EMPTY_BIN="$TMP_DIR/empty_bin"
+mkdir -p "$CLI_FAKE_HOME" "$CLI_KIT/scripts" "$EMPTY_BIN"
+cp -R "$ROOT_DIR/plugin" "$CLI_KIT/plugin"
+cp "$ROOT_DIR/scripts/install_claude_hook.sh" "$ROOT_DIR/scripts/install_codex_hook.sh" "$CLI_KIT/scripts/"
+chmod +x "$CLI_KIT/scripts/install_claude_hook.sh" "$CLI_KIT/scripts/install_codex_hook.sh" "$CLI_KIT/plugin/hooks/dispatch.sh"
+
+# 4a) 极简 PATH 下用 /bin/bash 执行双脚本 --help 与 --dry-run，不得出现 command not found
+for sname in install_claude_hook.sh install_codex_hook.sh; do
+  HELP_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --help 2>&1)"
+  echo "$HELP_MIN" | grep -q "command not found" && { echo "[test_hooks] 失败：极简 PATH 下 $sname --help 报错：$HELP_MIN" >&2; exit 1; }
+  DRY_MIN="$(env HOME="$CLI_FAKE_HOME" PATH="$EMPTY_BIN" /bin/bash "$CLI_KIT/scripts/$sname" --dry-run 2>&1)"
+  echo "$DRY_MIN" | grep -q "command not found" && { echo "[test_hooks] 失败：极简 PATH 下 $sname --dry-run 报错：$DRY_MIN" >&2; exit 1; }
+done
+
+# 4b) 发布包带空格路径下 install_codex_hook.sh --help 不得出现 ./scripts/ 或错写 install_claude_hook.sh --apply 对应 .codex
+CODEX_HELP="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_codex_hook.sh" --help)"
+if echo "$CODEX_HELP" | grep -qF "./scripts/"; then
+  echo "[test_hooks] 失败：install_codex_hook.sh --help 仍残留 ./scripts/ 路径：$CODEX_HELP" >&2
+  exit 1
+fi
+if ! echo "$CODEX_HELP" | grep -Fq "\"$CLI_KIT/scripts/install_codex_hook.sh\" --apply"; then
+  echo "[test_hooks] 失败：install_codex_hook.sh --help 未显示带引号的自身调用示例：$CODEX_HELP" >&2
+  exit 1
+fi
+if ! echo "$CODEX_HELP" | grep -Fq "CODEX_HOME=/自定义路径 \"$CLI_KIT/scripts/install_codex_hook.sh\" --apply"; then
+  echo "[test_hooks] 失败：install_codex_hook.sh --help 环境变量行未动态替换脚本路径：$CODEX_HELP" >&2
+  exit 1
+fi
+
+# 4c) install_claude_hook.sh --tool trae --help 示例必含 --tool trae --apply；含 $ 与单引号目录使用单引号安全转义
+TRAE_HELP="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --tool trae --help)"
+echo "$TRAE_HELP" | grep -Fq "\"$CLI_KIT/scripts/install_claude_hook.sh\" --tool trae --apply" || { echo "[test_hooks] 失败：--tool trae --help 示例漏掉 --tool trae：$TRAE_HELP" >&2; exit 1; }
+
+TRICKY_KIT="$TMP_DIR/O'Brien\$1/connect"
+mkdir -p "$TRICKY_KIT/scripts"
+cp -R "$ROOT_DIR/plugin" "$TRICKY_KIT/plugin"
+cp "$ROOT_DIR/scripts/install_claude_hook.sh" "$ROOT_DIR/scripts/install_codex_hook.sh" "$TRICKY_KIT/scripts/"
+TRICKY_HELP="$(env HOME="$CLI_FAKE_HOME" "$TRICKY_KIT/scripts/install_codex_hook.sh" --help)"
+echo "$TRICKY_HELP" | grep -Fq "'$TMP_DIR/O'\"'\"'Brien\$1/connect/scripts/install_codex_hook.sh'" || { echo "[test_hooks] 失败：含单引号与 \$ 路径未按 Bash 3.2 安全单引号转义：$TRICKY_HELP" >&2; exit 1; }
+
+# 4d) --settings 传入尾斜杠 / /. / /.. 目录路径，以及单级/两级父路径文件占用和失效软链父路径，均必须以非零拒绝且不落盘
+for bad_path in "$TMP_DIR/nodir/" "$TMP_DIR/nodir/." "$TMP_DIR/nodir/.."; do
+  if env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$bad_path" --create-dir --apply >/dev/null 2>&1; then
+    echo "[test_hooks] 失败：文件夹路径 $bad_path 应被拒绝" >&2
+    exit 1
+  fi
+done
+[[ ! -e "$TMP_DIR/nodir" ]] || { echo "[test_hooks] 失败：被拒文件夹路径不应创建文件 $TMP_DIR/nodir" >&2; exit 1; }
+
+BLOCKER_FILE="$TMP_DIR/parent_blocker"
+printf 'x' > "$BLOCKER_FILE"
+for blocked in "$BLOCKER_FILE/settings.json" "$BLOCKER_FILE/sub/settings.json"; do
+  BLOCK_ERR="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$blocked" --dry-run 2>&1 || true)"
+  echo "$BLOCK_ERR" | grep -q "同名普通文件占用" || { echo "[test_hooks] 失败：父路径文件占用 $blocked 报错不准确：$BLOCK_ERR" >&2; exit 1; }
+  if env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$blocked" --create-dir --apply >/dev/null 2>&1; then
+    echo "[test_hooks] 失败：父路径文件占用 $blocked 应拒绝 --apply" >&2
+    exit 1
+  fi
+done
+BROKEN_PARENT_LINK="$TMP_DIR/broken_parent_link"
+ln -s "$TMP_DIR/no_such_target" "$BROKEN_PARENT_LINK"
+BROKEN_LINK_ERR="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$BROKEN_PARENT_LINK/settings.json" --dry-run 2>&1 || true)"
+echo "$BROKEN_LINK_ERR" | grep -q "失效的软链接" || { echo "[test_hooks] 失败：失效软链父路径未拦截：$BROKEN_LINK_ERR" >&2; exit 1; }
+
+# 4e) CODEX_HOME 空白回退与末尾斜杠归一化；无目录预览附 --help 提示
+BLANK_CODEX="$(env HOME="$CLI_FAKE_HOME" CODEX_HOME="   " "$CLI_KIT/scripts/install_codex_hook.sh" --dry-run 2>&1)"
+echo "$BLANK_CODEX" | grep -Fq "目标路径：$CLI_FAKE_HOME/.codex/hooks.json" || { echo "[test_hooks] 失败：空白 CODEX_HOME 未回落默认路径：$BLANK_CODEX" >&2; exit 1; }
+echo "$BLANK_CODEX" | grep -Fq "请加 --help" || { echo "[test_hooks] 失败：无目录预览缺少 --help 提示：$BLANK_CODEX" >&2; exit 1; }
+SLASH_CODEX="$(env HOME="$CLI_FAKE_HOME" CODEX_HOME="$TMP_DIR/my codex///" "$CLI_KIT/scripts/install_codex_hook.sh" --dry-run 2>&1)"
+echo "$SLASH_CODEX" | grep -Fq "目标路径：$TMP_DIR/my codex/hooks.json" || { echo "[test_hooks] 失败：CODEX_HOME 尾斜杠未归一化：$SLASH_CODEX" >&2; exit 1; }
+
+# 4f) UTF-8 BOM 与纯 3 字节 BOM 空文件兼容，坏 JSON 不露英文底层报错；各家 --apply 打印对应生效提醒
+mkdir -p "$CLI_FAKE_HOME/.claude" "$CLI_FAKE_HOME/.codex" "$CLI_FAKE_HOME/.trae-cn" "$CLI_FAKE_HOME/.workbuddy" "$CLI_FAKE_HOME/.qoder"
+python3 - "$CLI_FAKE_HOME/.claude/settings.json" "$CLI_FAKE_HOME/.codex/hooks.json" "$CLI_FAKE_HOME/.workbuddy/bad.json" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b'\xef\xbb\xbf{"keep":"bom"}\n')
+open(sys.argv[2], "wb").write(b'\xef\xbb\xbf')
+open(sys.argv[3], "wb").write(b'\xef\xbb\xbf{broken')
+PY
+BAD_JSON_ERR="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$CLI_FAKE_HOME/.workbuddy/bad.json" --apply 2>&1 || true)"
+echo "$BAD_JSON_ERR" | grep -q "第 1 行" || { echo "[test_hooks] 失败：坏 JSON 报错应含中文行列定位：$BAD_JSON_ERR" >&2; exit 1; }
+echo "$BAD_JSON_ERR" | grep -q "utf-8-sig" && { echo "[test_hooks] 失败：坏 JSON 报错不应暴露 utf-8-sig：$BAD_JSON_ERR" >&2; exit 1; }
+
+OUT_CLAUDE="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --apply)"
+echo "$OUT_CLAUDE" | grep -q "已经开着的 Claude Code 对话请重开" || { echo "[test_hooks] 失败：Claude --apply 缺重开对话提示：$OUT_CLAUDE" >&2; exit 1; }
+OUT_CODEX="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_codex_hook.sh" --apply)"
+echo "$OUT_CODEX" | grep -q "重新信任一次" || { echo "[test_hooks] 失败：Codex --apply 缺重新信任提示：$OUT_CODEX" >&2; exit 1; }
+OUT_TRAE="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --tool trae --apply)"
+echo "$OUT_TRAE" | grep -q "导入 CLAUDE 中的 Hooks 配置" || { echo "[test_hooks] 失败：Trae --apply 缺启用与防重提提示：$OUT_TRAE" >&2; exit 1; }
+OUT_WB="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --tool workbuddy --apply)"
+echo "$OUT_WB" | grep -q "完全退出（⌘Q）WorkBuddy" || { echo "[test_hooks] 失败：WorkBuddy --apply 缺完全退出提示：$OUT_WB" >&2; exit 1; }
+OUT_QODER="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --tool qoder --apply)"
+echo "$OUT_QODER" | grep -q "完全退出（⌘Q）Qoder" || { echo "[test_hooks] 失败：Qoder --apply 缺完全退出提示：$OUT_QODER" >&2; exit 1; }
+
+echo "[test_hooks] 全部 Hook 端到端、离线兜底与 CLI 边界测试通过！"
