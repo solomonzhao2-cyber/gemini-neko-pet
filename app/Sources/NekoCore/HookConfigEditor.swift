@@ -98,17 +98,38 @@ enum HookConfigEditor {
         }
     }
 
+    /// 识别任意来源仓/源码解压目录名（含 gemini-neko-pet、gemini-neko-pet-main、gemini-neko-pet-main 2、gemini-neko-pet-0.3.3 等），绝不误伤无关插件
+    private static func matchesRepoDispatchPath(_ rawPath: String) -> Bool {
+        let parts = rawPath.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 4 else { return false }
+        let n = parts.count
+        guard parts[n - 3] == "plugin", parts[n - 2] == "hooks", parts[n - 1] == "dispatch.sh" else {
+            return false
+        }
+        let repoDir = parts[n - 4]
+        let prefix = "gemini-neko-pet"
+        guard repoDir.hasPrefix(prefix) else { return false }
+        if repoDir.count == prefix.count { return true }
+        let nextIdx = repoDir.index(repoDir.startIndex, offsetBy: prefix.count)
+        return ["-", "_", " ", "."].contains(repoDir[nextIdx])
+    }
+
     static func isOurCommand(_ command: String, dispatchScriptPath: String? = nil) -> Bool {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extracted = extractScriptPath(from: trimmed)
+        let wholeUnquoted = unquoteShellPath(trimmed)
         if let dispatchScriptPath, !dispatchScriptPath.isEmpty {
-            if command.contains(dispatchScriptPath) || extractScriptPath(from: command) == dispatchScriptPath {
+            if command.contains(dispatchScriptPath) || extracted == dispatchScriptPath || wholeUnquoted == dispatchScriptPath {
                 return true
             }
         }
+        if matchesRepoDispatchPath(extracted) || matchesRepoDispatchPath(wholeUnquoted) || matchesRepoDispatchPath(trimmed) {
+            return true
+        }
         return [
-            "gemini-neko-pet/plugin/hooks/dispatch.sh",
             "GeminiNekoPet/connect/plugin/hooks/dispatch.sh",
             ".app/Contents/Resources/connect/plugin/hooks/dispatch.sh",
-        ].contains { command.contains($0) }
+        ].contains { command.contains($0) || extracted.contains($0) }
     }
 
     /// 常规路径保持双引号（防止使现有 Codex 用户的 /hooks 信任白名单失效），仅含特殊 Shell 字符时改单引号转义

@@ -194,12 +194,23 @@ usage() {
   NEKO_HOOK_TOOL       等价于 --tool
 
 示例：
-  ${DISPLAY_CMD}${TOOL_FLAG}                     # 预览安装 diff（默认 --dry-run）
-  ${DISPLAY_CMD}${TOOL_FLAG} --apply             # 备份并安装到 $DEFAULT_SETTINGS
+  # 预览安装 diff（默认 --dry-run）
+  ${DISPLAY_CMD}${TOOL_FLAG}
+  # 备份并安装到 $DEFAULT_SETTINGS
+  ${DISPLAY_CMD}${TOOL_FLAG} --apply
+EOF
+  if [[ "$TOOL" != "trae" ]]; then
+    /bin/cat <<EOF
+  # 指定其他工具（如 Trae）
   ${CLAUDE_CMD} --tool trae --apply
+EOF
+  fi
+  /bin/cat <<EOF
+  # 自定义 Codex 配置目录
   CODEX_HOME=~/my-codex ${CODEX_CMD} --apply
+  # 预览卸载 / 备份并干净卸载
   ${DISPLAY_CMD}${TOOL_FLAG} --uninstall --dry-run
-  ${DISPLAY_CMD}${TOOL_FLAG} --uninstall         # 备份并干净卸载
+  ${DISPLAY_CMD}${TOOL_FLAG} --uninstall
 EOF
 }
 
@@ -316,13 +327,29 @@ elif tool == "trae":
     ]
 
 
+def matches_repo_dispatch_path(raw_path: str) -> bool:
+    parts = [p for p in raw_path.split("/") if p]
+    if len(parts) < 4 or parts[-3:] != ["plugin", "hooks", "dispatch.sh"]:
+        return False
+    repo_dir = parts[-4]
+    if repo_dir == "gemini-neko-pet":
+        return True
+    return repo_dir.startswith("gemini-neko-pet") and repo_dir[len("gemini-neko-pet")] in "-_ ."
+
+
 def is_our_hook_command(cmd: object) -> bool:
     if not isinstance(cmd, str):
         return False
+    candidates = [cmd]
+    try:
+        candidates.extend(shlex.split(cmd))
+    except ValueError:
+        pass
+    if any(matches_repo_dispatch_path(c) for c in candidates):
+        return True
     return (
         dispatch_script in cmd
         or shlex.quote(dispatch_script) in cmd
-        or "gemini-neko-pet/plugin/hooks/dispatch.sh" in cmd
         # 发布版：数据目录里的那份，以及早期直接指向 App 包内的写法
         or "GeminiNekoPet/connect/plugin/hooks/dispatch.sh" in cmd
         or ".app/Contents/Resources/connect/plugin/hooks/dispatch.sh" in cmd
@@ -377,6 +404,8 @@ missing_parent = not os.path.isdir(settings_parent)
 if mode == "install" and missing_parent:
     if not explicit_settings:
         msg = f"[{tag}] 没找到 {tool_name} 的配置目录：{settings_parent}。请先安装并打开一次 {tool_name}，再来接入。"
+        if create_dir:
+            msg += "（提示：--create-dir 仅配合 --settings <路径> 生效）"
         if dry_run:
             print(f"{msg}（当前仅为预览，直接加 --apply 将被拒绝）", file=sys.stderr)
         else:

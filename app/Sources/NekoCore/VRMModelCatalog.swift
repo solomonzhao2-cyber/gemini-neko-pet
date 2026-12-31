@@ -66,7 +66,7 @@ public struct VRMModelCatalog: Sendable {
             如需替换或放入自定义模型与动作：
             1. models/ 目录：放置自定义 .vrm 模型（同名文件优先覆盖内置模型）。
             2. animations/ 目录：放置自定义 .vrma 动作（同名文件优先覆盖内置动作）。
-            3. 切换角色与外观模式请在应用内打开「偏好设置 -> 外观与模型」。
+            3. 切换角色与外观模式请在应用内打开「设置 -> 外观与模型」。
             """
             if (try? String(contentsOf: readmeURL, encoding: .utf8)) != guide {
                 try? Data(guide.utf8).write(to: readmeURL, options: .atomic)

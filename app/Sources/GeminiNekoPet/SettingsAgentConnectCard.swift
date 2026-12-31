@@ -160,7 +160,9 @@ struct AgentConnectCard: View {
         switch status {
         case .toolMissing: return "没在这台电脑上找到。装好并打开过一次再来"
         case .disconnected:
-            return agent == .antigravity ? "还没接。点一下就好" : "还没接。点一下就好，会先备份你原来的设置"
+            if agent == .antigravity { return "还没接。点一下就好" }
+            if agent == .codex { return "还没接。点一下写入配置（会先备份原设置），之后需在 Codex 的 /hooks 里点信任" }
+            return "还没接。点一下就好，会先备份你原来的设置"
         case .broken: return "之前接过，但已经失效，重新接一下就好"
         case .disabled: return "插件在 \(agent.displayName) 里被关掉了，现在收不到它的消息。点一下打开，会先备份设置"
         case .outdated: return "接的是旧版，弹权限时叫你会慢好几秒，更新一下就好"
