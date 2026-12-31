@@ -44,7 +44,7 @@ while IFS= read -r macho; do
   [[ -f "$macho" ]] || continue
   ARCHS=" $(lipo -archs "$macho") "
   if [[ "$ARCHS" != *" arm64 "* || "$ARCHS" != *" x86_64 "* ]]; then
-    echo "[build_release] 失败：Mach-O 文件没有同时包含两种芯片（$macho: $ARCHS）" >&2
+    echo "[build_release] 失败：Mach-O 文件没有同时包含两种芯片（$macho: ${ARCHS}）" >&2
     exit 1
   fi
 done < <(find "$APP" -type f -exec file {} + | awk -F: '/Mach-O/ && $1 !~ /\(for architecture / {print $1}' | sort -u)
@@ -128,7 +128,7 @@ if [[ -z "$VERSION" ]]; then
 fi
 IFS= read -r README_FIRST_LINE < "$ROOT_DIR/assets/RELEASE_README.txt"
 if [[ "$README_FIRST_LINE" != 双子猫娘* ]]; then
-  echo "[build_release] 失败：assets/RELEASE_README.txt 首行格式异常（$README_FIRST_LINE）" >&2
+  echo "[build_release] 失败：assets/RELEASE_README.txt 首行格式异常（${README_FIRST_LINE}）" >&2
   exit 1
 fi
 {
@@ -137,7 +137,7 @@ fi
 } > "$OUT_DIR/先看我.txt"
 IFS= read -r OUT_FIRST_LINE < "$OUT_DIR/先看我.txt"
 if [[ "$OUT_FIRST_LINE" != "双子猫娘 v${VERSION}（测试版）" ]]; then
-  echo "[build_release] 失败：先看我.txt 版本号注入校验失败（$OUT_FIRST_LINE）" >&2
+  echo "[build_release] 失败：先看我.txt 版本号注入校验失败（${OUT_FIRST_LINE}）" >&2
   exit 1
 fi
 cp "$ROOT_DIR/assets/CREDITS.txt" "$OUT_DIR/致谢与许可.txt"

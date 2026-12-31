@@ -111,7 +111,7 @@ case "$TOOL" in
   codebuddy) TOOL_NAME="CodeBuddy"; DEFAULT_SETTINGS="$HOME/.codebuddy/settings.json" ;;
   qoder) TOOL_NAME="Qoder"; DEFAULT_SETTINGS="$HOME/.qoder/settings.json" ;;
   qoder-cn) TOOL_NAME="Qoder 国内版"; DEFAULT_SETTINGS="$HOME/.qoder-cn/settings.json" ;;
-  *) echo "[install_hook] 错误：不认识的工具 $TOOL（可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）" >&2; exit 2 ;;
+  *) echo "[install_hook] 错误：不认识的工具 ${TOOL}（可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）" >&2; exit 2 ;;
 esac
 
 if [[ "$DEFAULT_SETTINGS" == "//hooks.json" ]]; then
@@ -181,11 +181,11 @@ usage() {
   ${DISPLAY_CMD} [选项]
 
 选项：
-  --tool <工具>        指定 AI 工具（默认：$TOOL；可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
+  --tool <工具>        指定 AI 工具（默认：${TOOL}；可选：claude / codex / workbuddy / trae / codebuddy / qoder / qoder-cn）
   --dry-run            仅预览将要写入或移除的 JSON 差异，不修改任何文件（默认；可与 --uninstall 组合预览卸载）
   --apply              备份现有配置并幂等写入 $TOOL_NAME Hooks（不可与 --dry-run 或 --uninstall 同时使用）
   --uninstall          备份现有配置并仅移除双子猫娘写入的 Hooks（可与 --dry-run 组合预览）
-  --settings <路径>    指定目标配置文件路径（支持 --settings=路径，默认：$DEFAULT_SETTINGS）
+  --settings <路径>    指定目标配置文件路径（支持 --settings=路径，默认：${DEFAULT_SETTINGS}）
   --create-dir         配合 --settings 使用：目标父目录不存在时允许自动创建
   -h, --help           显示本帮助信息
 
