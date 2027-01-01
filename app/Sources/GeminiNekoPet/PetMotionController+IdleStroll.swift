@@ -202,28 +202,28 @@ extension PetMotionController {
             isLoadingIdleStrollFrames = true
             strollLoadGeneration &+= 1
             let gen = strollLoadGeneration
-            Task.detached(priority: .utility) { [weak self] in
-                let decoded = PetAssetLoader.loadStrollCGImages(for: persona)
-                await MainActor.run {
-                    guard let self else { return }
-                    guard self.strollLoadGeneration == gen, self.isLoadingIdleStrollFrames else { return }
-                    self.isLoadingIdleStrollFrames = false
-                    guard !decoded.isEmpty,
-                          self.config.personaVoice == persona,
-                          self.viewModel.animatesChibi,
-                          !self.isDraggingPet,
-                          !self.isFalling,
-                          !self.isCozyRoomActive,
-                          self.isToyActiveProvider?() != true,
-                          (self.isIdleStrollAllowedProvider?() ?? true) else {
-                        return
-                    }
-                    self.installMotionFrames(decoded, slot: .idleStroll(persona))
-                    if self.startIdleStrollLoaded(persona: persona) {
-                        self.onMotionFramesReady?()
-                    } else {
-                        self.clearMotionFramesCache()
-                    }
+            Task { [weak self] in
+                let decoded = await Task.detached(priority: .utility) {
+                    PetAssetLoader.loadStrollCGImages(for: persona)
+                }.value
+                guard let self else { return }
+                guard self.strollLoadGeneration == gen, self.isLoadingIdleStrollFrames else { return }
+                self.isLoadingIdleStrollFrames = false
+                guard !decoded.isEmpty,
+                      self.config.personaVoice == persona,
+                      self.viewModel.animatesChibi,
+                      !self.isDraggingPet,
+                      !self.isFalling,
+                      !self.isCozyRoomActive,
+                      self.isToyActiveProvider?() != true,
+                      (self.isIdleStrollAllowedProvider?() ?? true) else {
+                    return
+                }
+                self.installMotionFrames(decoded, slot: .idleStroll(persona))
+                if self.startIdleStrollLoaded(persona: persona) {
+                    self.onMotionFramesReady?()
+                } else {
+                    self.clearMotionFramesCache()
                 }
             }
             return true
@@ -267,35 +267,35 @@ extension PetMotionController {
         isLoadingThinkingPaceFrames = true
         strollLoadGeneration &+= 1
         let gen = strollLoadGeneration
-        Task.detached(priority: .utility) { [weak self] in
-            let decoded = PetAssetLoader.loadThinkingPaceCGImages(for: persona)
-            await MainActor.run {
-                guard let self else { return }
-                guard self.strollLoadGeneration == gen, self.isLoadingThinkingPaceFrames else { return }
-                self.isLoadingThinkingPaceFrames = false
-                let monoNow = ProcessInfo.processInfo.systemUptime
-                guard !decoded.isEmpty else {
-                    // 磁盘缺帧或损坏：施加 35s 长退避，彻底杜绝后台解码风暴
-                    self.thinkingPace.deferRetry(now: monoNow, duration: ChibiThinkingPace.cooldownDuration)
-                    return
-                }
-                guard self.config.personaVoice == persona,
-                      self.viewModel.animatesChibi,
-                      !self.isDraggingPet,
-                      !self.isFalling,
-                      !self.isCozyRoomActive,
-                      self.isToyActiveProvider?() != true,
-                      (self.isThinkingPaceAllowedProvider?() ?? true) else {
-                    self.thinkingPace.deferRetry(now: monoNow)
-                    return
-                }
-                self.installMotionFrames(decoded, slot: .thinkingPace(persona))
-                if self.startThinkingPaceLoaded() {
-                    self.onMotionFramesReady?()
-                } else {
-                    self.clearMotionFramesCache()
-                    self.thinkingPace.deferRetry(now: monoNow)
-                }
+        Task { [weak self] in
+            let decoded = await Task.detached(priority: .utility) {
+                PetAssetLoader.loadThinkingPaceCGImages(for: persona)
+            }.value
+            guard let self else { return }
+            guard self.strollLoadGeneration == gen, self.isLoadingThinkingPaceFrames else { return }
+            self.isLoadingThinkingPaceFrames = false
+            let monoNow = ProcessInfo.processInfo.systemUptime
+            guard !decoded.isEmpty else {
+                // 磁盘缺帧或损坏：施加 35s 长退避，彻底杜绝后台解码风暴
+                self.thinkingPace.deferRetry(now: monoNow, duration: ChibiThinkingPace.cooldownDuration)
+                return
+            }
+            guard self.config.personaVoice == persona,
+                  self.viewModel.animatesChibi,
+                  !self.isDraggingPet,
+                  !self.isFalling,
+                  !self.isCozyRoomActive,
+                  self.isToyActiveProvider?() != true,
+                  (self.isThinkingPaceAllowedProvider?() ?? true) else {
+                self.thinkingPace.deferRetry(now: monoNow)
+                return
+            }
+            self.installMotionFrames(decoded, slot: .thinkingPace(persona))
+            if self.startThinkingPaceLoaded() {
+                self.onMotionFramesReady?()
+            } else {
+                self.clearMotionFramesCache()
+                self.thinkingPace.deferRetry(now: monoNow)
             }
         }
         return true
