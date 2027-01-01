@@ -20,13 +20,18 @@
 |---|---|---|
 | ![书桌](docs/images/liv_desk.jpg) | ![电竞桌](docs/images/bed_game.jpg) | ![睡觉](docs/images/bed_sleep.jpg) |
 
-**三个角色，三种样子。** Gemini 活泼，Claude 沉稳，GPT 安静，说话口吻各不一样，还各有独立语音（默认关闭，免得在办公室突然出声，可在「设置 → 声音与语音」里打开）。每个人都能选 3D、Q 版动画或简洁模式，在「设置 → 外观与模型」里换。
+**四个角色，三种样子。** Gemini（双子猫娘）活泼，Claude（大小姐）沉稳，GPT（白龙娘）安静，**大肥鱼（DeepSeek 鲸娘）**呆萌爱干饭，说话口吻与打盹作息各不一样，4 位角色配齐 **52 条独立本地语音**（默认只响轻量提示音，角色语音默认关闭免得在办公室突然出声，可在「设置 → 声音与语音」里打开；不到 10 秒的短任务默认只冒气泡不出声，可去「声音与语音 → 高级设置」试听）。每个人都能选 **3D、Q 版动画版或简洁模式**，在「设置 → 外观与模型」里随心切换。
 
-**能陪你玩。** 动画版和简洁模式里，右键点她就能玩逗猫棒、毛线球，坐月亮，荡秋千；3D 模式里她待在客厅或卧室，也能站在桌面上陪你。此外默认每 45 分钟会轻柔提醒一次起身喝水（自动消散不留角标），不想开可在「设置 → 伴侣与 AI → 休息提醒」关闭。
+![四角色与专属投喂彩蛋](docs/images/cast_treats.jpg)
+
+**能陪你玩，也能投喂。**
+- **Q 版动画版**：会自主小范围散步、按性格打盹并在来消息时惊醒，自带 3 个全员通用日常动作（伸懒腰 / 捧脸看你 / 哼小曲）和各自 3 个招牌动作；右键可玩逗猫棒、毛线球、坐月亮、荡秋千，还能给**双子猫娘喂小鱼干**（4 口啃光舔爪、连喂解锁抱大鱼干、吃满 3 根揉圆肚拒收）或给**大肥鱼盛碗大米饭**（木饭铲添饭、4 口见底收碗、连喂解锁顶锅炫饭、吃满 3 碗吃撑求饶）。
+- **3D 模式**：可在客厅与卧室间自由走动、打游戏、换睡衣上床，也能切到透明桌面陪伴并互动摸头/投喂。
+- 默认每 45 分钟有一次轻柔久坐提醒（自动消散不留角标），不想开可在「设置 → 伴侣与 AI → 休息提醒」关闭。
 
 <img src="docs/images/panel.png" width="560" alt="右键面板">
 
-**也可以很安静。** 嫌 3D 占地方、费电，点顶部菜单栏小图标 →「简洁模式」，或在 3D 房间右键点她底栏一键切「简洁模式」（也可在「设置 → 外观与模型」切换）：桌面上只留一张 Q 版小图，平时不动，有消息才蹦一下叫你，待机几乎不占 CPU；右键点她也能玩逗猫棒、毛线球，坐月亮，荡秋千。
+**也可以很安静。** 嫌 3D 占地方、费电，点顶部菜单栏小图标 →「简洁模式」，或在 3D 房间右键点她 → 底栏「简洁模式」（也可在「设置 → 外观与模型」切换）：桌面上只留一张 Q 版小图，平时不动、有消息才蹦一下叫你，待机几乎不占 CPU，同样保留桌面小玩具与投喂互动。
 
 **能聊天（可选）。** 用你自己的 AI 密钥，支持 Gemini、DeepSeek、OpenAI 和本地模型。密钥只存在你电脑上。
 
@@ -52,8 +57,8 @@
 
 <img src="docs/images/connect.png" width="440" alt="设置里的接入按钮">
 
+- **接完后请把已打开的 AI 对话关掉重开**（Claude Code 请重开已有对话；WorkBuddy、CodeBuddy、Qoder 要**完全退出再打开**才生效）。
 - Codex 还差一步：在 Codex 里输入 `/hooks`，把新加的几条设为信任（桌面版在「设置 → Hooks」；升级或改过配置后也要重新信任一次）。改过 `CODEX_HOME` 的话按钮找不到它，请用下面的命令行。
-- WorkBuddy、CodeBuddy、Qoder 接完要**完全退出再打开**才生效。
 - Trae 接完要重启，再到它的「设置 → Hooks」里确认新加的配置是启用的。如果那里开了「导入 CLAUDE 中的 Hooks 配置」，Claude Code 和 Trae 只接一个就行，不然会提醒两遍。
 - **卸载 App 前**：到「设置 → 关于」点「卸载前一键清理」，自动取消全部接入并关闭开机自启。
 
@@ -64,13 +69,13 @@
 
 ```bash
 # Claude Code（默认）
-~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh --apply
+"$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh" --apply
 
 # Codex（自定义目录可在前面加 CODEX_HOME=/你的目录）
-CODEX_HOME="$HOME/.codex" ~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh --apply
+CODEX_HOME="$HOME/.codex" "$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_codex_hook.sh" --apply
 
 # 其他工具：用 --tool 指定 workbuddy / trae / codebuddy / qoder / qoder-cn
-~/Library/Application\ Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh --tool trae --apply
+"$HOME/Library/Application Support/GeminiNekoPet/connect/scripts/install_claude_hook.sh" --tool trae --apply
 ```
 
 </details>
@@ -116,14 +121,14 @@ open dist/GeminiNekoPet.app
 - **提醒可能漏掉或出错。** 重要的任务请自己再看一眼，不要只靠她。
 - **接入 AI 工具会修改那个工具的设置文件。** 改之前会自动备份（Antigravity 默认不改设置，仅在插件被手动关闭点「打开」时先备份再改 `~/.gemini/config/config.json` 对应开关），随时可以取消。
 - **聊天内容由你选的 AI 生成**，可能不准确，不能当作医疗、法律或投资建议。产生的费用由你和那家公司结算。
-- **非官方作品**，与 Google、Anthropic、OpenAI、腾讯、字节跳动、阿里巴巴都没有关系，也没有得到它们的认可。
+- **非官方作品**，与 Google、Anthropic、OpenAI、DeepSeek、腾讯、字节跳动、阿里巴巴都没有关系，也没有得到它们的认可。
 
 ## 许可与致谢
 
-**免费的非官方同人作品，与 Google、Anthropic、OpenAI 没有任何关系。**「Gemini」是 Google LLC 的商标，「Claude」是 Anthropic 的商标，「GPT」是 OpenAI 的商标。
+**免费的非官方同人作品，与 Google、Anthropic、OpenAI、DeepSeek 没有任何关系。**「Gemini」是 Google LLC 的商标，「Claude」是 Anthropic 的商标，「GPT」是 OpenAI 的商标，「DeepSeek」是深度求索的商标。
 
 - **代码**：[MIT](LICENSE)。
-- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，Gemini 的骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)，GPT 的 3D 模型改自 [nanf4679-NAV 的白龙娘](https://github.com/nanf4679-NAV/bailong-3d)（CC BY 4.0）。安装包里含这些素材，所以**整个安装包也不能商用**。
+- **角色模型、立绘和截图**：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。要署名，**不能商用**，改编后用同样的协议。角色设计 [ZipZipPipe](https://space.bilibili.com/4168597)，Gemini 的骨骼与脸部 [iswhater](https://github.com/iswhater/gemini-neko-live2d)，GPT 的 3D 模型改自 [nanf4679-NAV 的白龙娘](https://github.com/nanf4679-NAV/bailong-3d)（CC BY 4.0），大肥鱼的 3D 模型改自 [ニケ / tegnike/deepseek-chan-vrm](https://github.com/tegnike/deepseek-chan-vrm)（原设上善无形「溟月」/ ZipZipPipe，CC BY-NC-SA 4.0）。安装包里含这些素材，所以**整个安装包也不能商用**。
 - 身体网格、2D 立绘和窗景由 AI 生成；代码也大量借助 AI 编写。
 - 动作与开源组件的完整署名见 [CREDITS](assets/CREDITS.txt)。
 

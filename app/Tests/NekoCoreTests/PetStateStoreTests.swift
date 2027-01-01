@@ -980,6 +980,38 @@ struct PetStateStoreTests {
         #expect(rotator.nextRelativePath(for: .neko, phraseKey: .sedentary) == "gemini/sedentary_1.mp3")
         #expect(rotator.nextRelativePath(for: .neko, phraseKey: .sedentary) == "gemini/sedentary_1.mp3")
 
+        // 大肥鱼（.whale）语音接口独立轮播路径（deepseek/）
+        #expect(rotator.nextRelativePath(for: .whale, phraseKey: .stopOk) == "deepseek/done_1.mp3")
+        #expect(rotator.nextRelativePath(for: .whale, phraseKey: .stopOk) == "deepseek/done_2.mp3")
+        #expect(rotator.nextRelativePath(for: .whale, phraseKey: .approvalWait) == "deepseek/ask_1.mp3")
+        #expect(rotator.nextRelativePath(for: .whale, phraseKey: .headpat1) == "deepseek/pat_1.mp3")
+        #expect(rotator.nextRelativePath(for: .whale, phraseKey: .sedentary) == "deepseek/sedentary_1.mp3")
+
+        // 招牌动作语音路径映射（仅 special/special2/special3 有值，其余返回 nil）
+        #expect(VoiceClipRotator.signatureRelativePath(for: .whale, pose: .special) == "deepseek/special.mp3")
+        #expect(VoiceClipRotator.signatureRelativePath(for: .whale, pose: .special2) == "deepseek/special2.mp3")
+        #expect(VoiceClipRotator.signatureRelativePath(for: .whale, pose: .special3) == "deepseek/special3.mp3")
+        #expect(VoiceClipRotator.signatureRelativePath(for: .neko, pose: .special) == "gemini/special.mp3")
+        #expect(VoiceClipRotator.signatureRelativePath(for: .lady, pose: .special2) == "claude/special2.mp3")
+        #expect(VoiceClipRotator.signatureRelativePath(for: .dragon, pose: .special3) == "gpt/special3.mp3")
+        #expect(VoiceClipRotator.signatureRelativePath(for: .whale, pose: .idle) == nil)
+        #expect(VoiceClipRotator.signatureRelativePath(for: .whale, pose: .celebrating) == nil)
+
+        // 报信/摸头语音 -> 画面动作与气泡互动按钮精准联动映射
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "deepseek/done_1.mp3") == .special)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "deepseek/done_2.mp3") == .special3)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "deepseek/done_3.mp3") == .special)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "deepseek/ask_2.mp3") == .special2)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "deepseek/pat_2.mp3") == .special)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "claude/pat_2.mp3") == .special3)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "deepseek/error_1.mp3") == nil)
+        #expect(VoiceClipRotator.matchedPose(forVoiceRelativePath: "gemini/done_1.mp3") == nil)
+        #expect(VoiceClipRotator.matchedBubbleAction(forVoiceRelativePath: "deepseek/done_1.mp3") == .feedRice)
+        #expect(VoiceClipRotator.matchedBubbleAction(forVoiceRelativePath: "deepseek/done_3.mp3") == .feedRice)
+        #expect(VoiceClipRotator.matchedBubbleAction(forVoiceRelativePath: "deepseek/pat_2.mp3") == .feedRice)
+        #expect(VoiceClipRotator.matchedBubbleAction(forVoiceRelativePath: "deepseek/done_2.mp3") == nil)
+        #expect(VoiceClipRotator.matchedBubbleAction(forVoiceRelativePath: "deepseek/error_1.mp3") == nil)
+
         // 2) 旧存档里的系统默认音路径当作没改过（nil），用户自定义路径原样保留
         let legacyCfg = AppConfig(
             completionSoundPath: AppConfig.legacyDefaultCompletionSoundPath,
@@ -1074,5 +1106,435 @@ struct PetStateStoreTests {
         try Data(custom.utf8).write(to: readmeURL)
         catalog.ensureDirectoriesExist()
         #expect(try String(contentsOf: readmeURL, encoding: .utf8) == custom)
+    }
+
+    @Test("角色专属投喂：大肥鱼续碗升级顶锅干饭、按角色隔离计数、跨自然日归零且清除试播不污染未读")
+    func characterTreatUpgradesOnFollowUpAndIsolatesByPersonaAndDay() {
+        var cfg = AppConfig.default
+        cfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        let store = PetStateStore(config: cfg)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day1 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // 存在设置页试播时主动投喂，必须清除 previewOverride 让干饭气泡可见
+        _ = store.preview(.sleepy, now: day1)
+        let first = store.triggerCharacterTreat(now: day1.addingTimeInterval(1), calendar: cal)
+        #expect(!first.debounced)
+        #expect(first.pose == .special)
+        #expect(first.voiceRelativePath == "deepseek/special.mp3")
+        #expect(first.dailyCount == 1)
+        #expect(!first.isUpgraded)
+        #expect(first.snapshot.previewSleepy == false)
+        #expect(first.snapshot.bubble?.action == .feedRice)
+        #expect(first.snapshot.bubble?.isFollowUpAction == true)
+        #expect(first.snapshot.unreadCount == 0)
+        #expect(first.snapshot.recentAlerts.isEmpty)
+
+        // 1.2s 内连点防抖不涨碗数
+        let tooFast = store.triggerCharacterTreat(now: day1.addingTimeInterval(1.6), calendar: cal)
+        #expect(tooFast.debounced)
+        #expect(store.dailyTreatCount(for: .whale, now: day1.addingTimeInterval(2), calendar: cal) == 1)
+
+        // 120s 内再加一碗直接升级顶锅干饭
+        let second = store.triggerCharacterTreat(now: day1.addingTimeInterval(10), calendar: cal)
+        #expect(!second.debounced)
+        #expect(second.pose == .special2)
+        #expect(second.voiceRelativePath == "deepseek/special2.mp3")
+        #expect(second.dailyCount == 2)
+        #expect(second.isUpgraded)
+        #expect(second.snapshot.bubble?.title.contains("顶锅") == true)
+
+        // 超过 120s 后重新开吃回落端碗吃，但当日累计碗数继续累加
+        let third = store.triggerCharacterTreat(now: day1.addingTimeInterval(160), calendar: cal)
+        #expect(!third.debounced)
+        #expect(third.pose == .special)
+        #expect(!third.isUpgraded)
+        #expect(third.dailyCount == 3)
+
+        // 切到 Claude 娘计数完全隔离，不带走大肥鱼碗数
+        cfg.selectedVRMModel = PersonaVoice.ladyModelFilename
+        store.updateConfig(cfg)
+        #expect(store.dailyTreatCount(for: .lady, now: day1.addingTimeInterval(170), calendar: cal) == 0)
+        let tea = store.triggerCharacterTreat(now: day1.addingTimeInterval(170), calendar: cal)
+        #expect(tea.pose == .special2)
+        #expect(tea.voiceRelativePath == "claude/special2.mp3")
+        #expect(tea.snapshot.bubble?.action == nil)
+        #expect(store.dailyTreatCount(for: .whale, now: day1.addingTimeInterval(170), calendar: cal) == 3)
+
+        // 跨自然日自动归零
+        let nextDay = day1.addingTimeInterval(86_400 + 3_600)
+        #expect(store.dailyTreatCount(for: .whale, now: nextDay, calendar: cal) == 0)
+    }
+
+    @Test("attachBubbleAction 严格按 UUID 匹配、同步延长气泡停留，绝不张冠李戴或挂到报错气泡")
+    func attachBubbleActionMatchesUUIDStrictlyAndExtendsExpiry() {
+        var cfg = AppConfig.default
+        cfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        let store = PetStateStore(config: cfg)
+        let t0 = Date(timeIntervalSince1970: 80_000)
+
+        // 1) 摸头短气泡（仅 3.8s）命中 UUID 后挂载 .feedRice 并延长至少 7.5s
+        let poke = store.handlePoke(region: "head", now: t0)
+        guard let pokeBubble = poke.bubble else {
+            Issue.record("摸头应产生气泡")
+            return
+        }
+        let attached = store.attachBubbleAction(
+            .feedRice,
+            toBubbleID: pokeBubble.id,
+            minRemainingDuration: 7.5,
+            now: t0.addingTimeInterval(0.5)
+        )
+        #expect(attached?.bubble?.id == pokeBubble.id)
+        #expect(attached?.bubble?.action == .feedRice)
+        #expect((attached?.bubble?.expiresAt.timeIntervalSince(t0.addingTimeInterval(0.5)) ?? 0) >= 7.4)
+
+        // 2) 若气泡已被新气泡顶掉，旧 UUID 绝不能张冠李戴挂到新气泡上
+        let newSnap = store.showCustomBubble(title: "别的消息", body: "无关内容", mood: .idle, duration: 8, now: t0.addingTimeInterval(1))
+        #expect(newSnap.bubble?.action == nil)
+        let mismatch = store.attachBubbleAction(.feedRice, toBubbleID: pokeBubble.id, now: t0.addingTimeInterval(1.5))
+        #expect(mismatch == nil)
+        #expect(store.snapshot(now: t0.addingTimeInterval(1.5)).bubble?.action == nil)
+
+        // 3) 报错气泡（.apologizing）绝不允许挂载大米饭按钮
+        let errEffect = store.handle(
+            PetEvent(kind: .stop, conversationId: "err-c", status: "ERROR", message: "编译失败"),
+            now: t0.addingTimeInterval(3)
+        )
+        guard let errBubbleID = errEffect.bubble?.id else {
+            Issue.record("报错应产生气泡")
+            return
+        }
+        #expect(store.attachBubbleAction(.feedRice, toBubbleID: errBubbleID, now: t0.addingTimeInterval(3.5)) == nil)
+
+        // 4) 真实报错尚未衰减时，连设置页试播庆祝气泡也不允许挂出点不动的 .feedRice 死按钮
+        let previewWhileErr = store.preview(.mood(.celebrating), now: t0.addingTimeInterval(10))
+        guard let previewWhileErrID = previewWhileErr.bubble?.id else {
+            Issue.record("试播应产生气泡")
+            return
+        }
+        #expect(previewWhileErr.snapshot.hasActiveSessionError)
+        #expect(previewWhileErr.snapshot.hasUrgentInterruption)
+        #expect(store.attachBubbleAction(.feedRice, toBubbleID: previewWhileErrID, now: t0.addingTimeInterval(10.5)) == nil)
+
+        // 5) 报错确认结案后，设置页试播气泡命中 UUID 时正常挂载且同步延保
+        _ = store.acknowledgeAlerts(now: t0.addingTimeInterval(11))
+        let preview = store.preview(.mood(.celebrating), now: t0.addingTimeInterval(12))
+        guard let previewID = preview.bubble?.id else {
+            Issue.record("试播应产生气泡")
+            return
+        }
+        let attachedPreview = store.attachBubbleAction(
+            .feedRice,
+            toBubbleID: previewID,
+            minRemainingDuration: 8.0,
+            now: t0.addingTimeInterval(13)
+        )
+        #expect(attachedPreview?.bubble?.action == .feedRice)
+        #expect((attachedPreview?.bubble?.expiresAt.timeIntervalSince(t0.addingTimeInterval(13)) ?? 0) >= 7.9)
+    }
+
+    @Test("切角色时清理大肥鱼干饭气泡与试播、剥离告警气泡 .feedRice 按钮并按需恢复挂起告警")
+    func personaSwitchCleansFeedRiceAndRestoresHeldAlert() {
+        var whaleCfg = AppConfig.default
+        whaleCfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        var ladyCfg = whaleCfg
+        ladyCfg.selectedVRMModel = PersonaVoice.ladyModelFilename
+
+        let store = PetStateStore(config: whaleCfg)
+        let t0 = Date(timeIntervalSince1970: 90_000)
+
+        // 1) 非告警「干饭时间」气泡在切去 Claude 后立即清空，不残留「🍚 再加一碗」
+        let treat = store.triggerCharacterTreat(now: t0)
+        #expect(treat.bubble?.action == .feedRice)
+        store.updateConfig(ladyCfg, now: t0.addingTimeInterval(1))
+        #expect(store.snapshot(now: t0.addingTimeInterval(1)).bubble == nil)
+
+        // 2) 告警完成气泡已挂 .feedRice 时，切角色保留告警正文但剥离 .feedRice 按钮
+        store.updateConfig(whaleCfg, now: t0.addingTimeInterval(2))
+        let done = store.handle(
+            PetEvent(kind: .stop, conversationId: "c-done", status: "OK", message: "构建完成"),
+            now: t0.addingTimeInterval(3)
+        )
+        let doneID = done.bubble!.id
+        let withBtn = store.attachBubbleAction(.feedRice, toBubbleID: doneID, now: t0.addingTimeInterval(3.5))
+        #expect(withBtn?.bubble?.action == .feedRice)
+        store.updateConfig(ladyCfg, now: t0.addingTimeInterval(4))
+        let afterSwitch = store.snapshot(now: t0.addingTimeInterval(4))
+        #expect(afterSwitch.bubble?.id == doneID)
+        #expect(afterSwitch.bubble?.action == nil)
+        #expect(afterSwitch.bubble?.isFollowUpAction == false)
+
+        // 3) 存在挂起 .needsYou 且表面被非告警试播/自定义气泡盖住时，切角色清掉试播并恢复待办告警
+        _ = store.handle(
+            PetEvent(kind: .notification, conversationId: "c-wait", message: "请确认权限"),
+            now: t0.addingTimeInterval(5)
+        )
+        _ = store.showCustomBubble(title: "临时气泡", body: "干饭", mood: .idle, duration: 10, action: .feedRice, now: t0.addingTimeInterval(6))
+        _ = store.preview(.sleepy, now: t0.addingTimeInterval(6.5))
+        store.updateConfig(whaleCfg, now: t0.addingTimeInterval(7))
+        let restored = store.snapshot(now: t0.addingTimeInterval(7))
+        #expect(!restored.previewSleepy)
+        #expect(restored.bubble?.conversationId == "c-wait")
+        #expect(restored.bubble?.action == nil)
+    }
+
+    @Test("审批等待与未衰减新报错（含试播遮蔽）统一拦截投喂与多会话 .feedRice；报错衰减后恢复投喂")
+    func urgentInterruptionBlocksTreatAndFeedRiceConsistently() {
+        var cfg = AppConfig.default
+        cfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        let store = PetStateStore(config: cfg)
+        let t0 = Date(timeIntervalSince1970: 100_000)
+
+        // 1) 会话 B 正在等你审批，会话 A 刚完成：attachBubbleAction 与 triggerCharacterTreat 全部拦截
+        _ = store.handle(
+            PetEvent(kind: .notification, conversationId: "conv-wait", message: "是否执行删除？"),
+            now: t0
+        )
+        let doneA = store.handle(
+            PetEvent(kind: .stop, conversationId: "conv-done", status: "OK", message: "编译完成"),
+            now: t0.addingTimeInterval(1)
+        )
+        #expect(store.snapshot(now: t0.addingTimeInterval(1)).hasUrgentInterruption)
+        #expect(store.attachBubbleAction(.feedRice, toBubbleID: doneA.bubble!.id, now: t0.addingTimeInterval(1.5)) == nil)
+
+        let blockedWait = store.triggerCharacterTreat(now: t0.addingTimeInterval(2))
+        #expect(blockedWait.blockedByUrgentAlert)
+        #expect(!blockedWait.debounced)
+        #expect(blockedWait.voiceRelativePath == nil)
+        #expect(blockedWait.bubble == nil)
+        #expect(store.dailyTreatCount(for: .whale, now: t0.addingTimeInterval(2)) == 0)
+
+        // 确认审批后恢复正常投喂
+        _ = store.acknowledgeAlerts(now: t0.addingTimeInterval(3))
+        let okTreat = store.triggerCharacterTreat(now: t0.addingTimeInterval(4))
+        #expect(!okTreat.blockedByUrgentAlert)
+        #expect(!okTreat.debounced)
+        #expect(okTreat.dailyCount == 1)
+
+        // 2) 投喂后仅过 0.4s（1.2s 防抖窗内）突然新报错：优先返回 blockedByUrgentAlert 而非 debounced，且不盖掉报错气泡
+        let errEffect = store.handle(
+            PetEvent(kind: .stop, conversationId: "conv-err", status: "ERROR", message: "测试失败"),
+            now: t0.addingTimeInterval(4.3)
+        )
+        let blockedErr = store.triggerCharacterTreat(now: t0.addingTimeInterval(4.4))
+        #expect(blockedErr.blockedByUrgentAlert)
+        #expect(!blockedErr.debounced)
+        #expect(store.dailyTreatCount(for: .whale, now: t0.addingTimeInterval(4.4)) == 1)
+        #expect(store.snapshot(now: t0.addingTimeInterval(4.4)).bubble?.id == errEffect.bubble?.id)
+
+        // 3) 即使设置页点试播遮住表面 mood，底层仍有未衰减报错，snapshot 与 store 保持严格 1:1 等价拦截
+        let masked = store.preview(.sleepy, now: t0.addingTimeInterval(5))
+        #expect(masked.snapshot.hasActiveSessionError)
+        #expect(masked.snapshot.hasUrgentInterruption)
+        let blockedMasked = store.triggerCharacterTreat(now: t0.addingTimeInterval(5.5))
+        #expect(blockedMasked.blockedByUrgentAlert)
+        #expect(store.snapshot(now: t0.addingTimeInterval(5.5)).previewSleepy)
+
+        // 4) 报错超过 25s 衰减为 .idle（仅剩陈年未读报错红点）后，允许用户继续投喂大米饭
+        _ = store.expirePreviewIfNeeded(now: t0.addingTimeInterval(35))
+        _ = store.evaluateMoodDecay(now: t0.addingTimeInterval(35))
+        let decayedSnap = store.snapshot(now: t0.addingTimeInterval(35))
+        #expect(!decayedSnap.hasUrgentInterruption)
+        #expect(decayedSnap.hasBlockingErrorOrWaitingForAutonomy)
+        let afterDecay = store.triggerCharacterTreat(now: t0.addingTimeInterval(36))
+        #expect(!afterDecay.blockedByUrgentAlert)
+        #expect(afterDecay.dailyCount == 2)
+        #expect(afterDecay.pose == .special2)
+    }
+
+    @Test("大肥鱼单顿连吃 3 碗上限进入吃撑拒绝，求饶轮换不增碗数、不拖延 15 分钟消化恢复")
+    func whaleEnforcesMealBowlLimitAndRecoversAfterDigestion() {
+        var cfg = AppConfig.default
+        cfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        let store = PetStateStore(config: cfg)
+        let t0 = Date(timeIntervalSince1970: 200_000)
+
+        // 连吃 3 碗：第 1 碗普通、第 2/3 碗顶锅均成功
+        let b1 = store.triggerCharacterTreat(now: t0)
+        #expect(!b1.isTooFull && b1.dailyCount == 1 && b1.pose == .special)
+        let b2 = store.triggerCharacterTreat(now: t0.addingTimeInterval(5))
+        #expect(!b2.isTooFull && b2.dailyCount == 2 && b2.pose == .special2)
+        let b3 = store.triggerCharacterTreat(now: t0.addingTimeInterval(10))
+        #expect(!b3.isTooFull && b3.dailyCount == 3 && b3.pose == .special2)
+
+        // 第 4 次起吃撑拒绝：不增碗数、无加饭按钮、不放干饭语音，连续硬喂轮换求饶台词
+        let full1 = store.triggerCharacterTreat(now: t0.addingTimeInterval(15))
+        #expect(full1.isTooFull)
+        #expect(!full1.debounced && !full1.blockedByUrgentAlert)
+        #expect(full1.dailyCount == 3)
+        #expect(full1.voiceRelativePath == nil)
+        #expect(full1.bubble?.action == nil)
+        #expect(full1.bubble?.title.contains("吃撑") == true)
+
+        // 在第 10 分钟戳一次拒绝，绝不能把 15 分钟消化倒计时重新推迟
+        let full2 = store.triggerCharacterTreat(now: t0.addingTimeInterval(600))
+        #expect(full2.isTooFull && full2.dailyCount == 3)
+        #expect(full2.bubble?.title != full1.bubble?.title)
+
+        // 距离第 3 碗（t0 + 10）满 15 分钟（t0 + 10 + 900 = t0 + 910）后消化完毕，可重开新的一顿
+        let recovered = store.triggerCharacterTreat(now: t0.addingTimeInterval(915))
+        #expect(!recovered.isTooFull)
+        #expect(recovered.dailyCount == 4)
+        #expect(recovered.pose == .special)
+        #expect(recovered.bubble?.action == .feedRice)
+    }
+
+    @Test("双子猫娘小鱼干投喂：120s 连喂升级抱大鱼干、单顿 3 根吃撑拒绝、15 分钟消化恢复、不误播玩尾巴语音且切角色剥离 .feedFish")
+    func nekoFishTreatUpgradeFullLimitDigestionAndSwitchCleanup() {
+        var cfg = AppConfig.default
+        cfg.selectedVRMModel = nil // 默认双子猫娘（.neko）
+        let store = PetStateStore(config: cfg)
+        let t0 = Date(timeIntervalSince1970: 300_000)
+
+        // 第 1 根：普通小鱼干，挂 .feedFish，不占用 .special 也不误播玩尾巴语音
+        let f1 = store.triggerCharacterTreat(now: t0)
+        #expect(!f1.debounced && !f1.blockedByUrgentAlert && !f1.isTooFull)
+        #expect(f1.dailyCount == 1 && !f1.isUpgraded)
+        #expect(f1.pose == .celebrating)
+        #expect(f1.voiceRelativePath == nil)
+        #expect(f1.bubble?.action == .feedFish)
+        #expect(f1.bubble?.isFollowUpAction == true)
+        #expect(PersonaVoice.neko.treatDescriptor.subtitle(is2D: true, dailyCount: 1, persona: .neko) == "今日已喂 1 根 · 再喂一根")
+
+        // 第 2/3 根（120s 内）：连喂升级抱大鱼干彩蛋
+        let f2 = store.triggerCharacterTreat(now: t0.addingTimeInterval(5))
+        #expect(!f2.isTooFull && f2.dailyCount == 2 && f2.isUpgraded)
+        #expect(f2.bubble?.title.contains("大鱼干") == true)
+        #expect(f2.bubble?.action == .feedFish)
+
+        let f3 = store.triggerCharacterTreat(now: t0.addingTimeInterval(10))
+        #expect(!f3.isTooFull && f3.dailyCount == 3 && f3.isUpgraded)
+
+        // 第 4 次起吃撑拒绝：不增根数、无续喂按钮、不刷新消化计时
+        let full1 = store.triggerCharacterTreat(now: t0.addingTimeInterval(15))
+        #expect(full1.isTooFull && full1.dailyCount == 3)
+        #expect(full1.voiceRelativePath == nil)
+        #expect(full1.bubble?.action == nil)
+        #expect(full1.bubble?.title.contains("吃撑") == true)
+
+        let full2 = store.triggerCharacterTreat(now: t0.addingTimeInterval(600))
+        #expect(full2.isTooFull && full2.dailyCount == 3)
+        #expect(full2.bubble?.title != full1.bubble?.title)
+
+        // 满 15 分钟消化恢复（距离第 3 根 t0 + 10 满 900s）
+        let recovered = store.triggerCharacterTreat(now: t0.addingTimeInterval(915))
+        #expect(!recovered.isTooFull && recovered.dailyCount == 4 && !recovered.isUpgraded)
+        #expect(recovered.bubble?.action == .feedFish)
+
+        // 告警气泡上若附带 .feedFish，切到 Claude 娘必须剥离按钮且保留告警正文
+        let done = store.handle(PetEvent(kind: .stop, conversationId: "neko-fish-c", status: "OK"), now: t0.addingTimeInterval(920))
+        let doneID = done.bubble!.id
+        let withFish = store.attachBubbleAction(.feedFish, toBubbleID: doneID, now: t0.addingTimeInterval(921))
+        #expect(withFish?.bubble?.action == .feedFish)
+
+        cfg.selectedVRMModel = PersonaVoice.ladyModelFilename
+        store.updateConfig(cfg, now: t0.addingTimeInterval(922))
+        let switched = store.snapshot(now: t0.addingTimeInterval(922))
+        #expect(switched.bubble?.id == doneID)
+        #expect(switched.bubble?.action == nil)
+    }
+
+    @Test("3D 与简洁模式投喂不穿帮：文案与语音贴合当前画面，仍保留计数、升级、3 份吃撑上限与按钮")
+    func treatBubbleAndVoiceStayConsistentInVRMAndLiteModes() {
+        let t0 = Date(timeIntervalSince1970: 400_000)
+
+        // 1) 3D (.vrm) 大肥鱼：无碗锅道具，不含「木饭铲 / 顶锅 / 四口」，连喂语音统一走 special.mp3（不喊顶锅开饭）
+        var whaleVrmCfg = AppConfig.default
+        whaleVrmCfg.renderMode = .vrm
+        whaleVrmCfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        let whaleVrm = PetStateStore(config: whaleVrmCfg)
+
+        let w1 = whaleVrm.triggerCharacterTreat(now: t0)
+        #expect(!w1.isTooFull && w1.dailyCount == 1 && !w1.isUpgraded)
+        #expect(w1.voiceRelativePath == "deepseek/special.mp3")
+        #expect(w1.bubble?.action == .feedRice)
+        for forbidden in ["木饭铲", "顶锅", "四口"] {
+            #expect(w1.bubble?.title.contains(forbidden) == false)
+            #expect(w1.bubble?.body.contains(forbidden) == false)
+        }
+
+        let w2 = whaleVrm.triggerCharacterTreat(now: t0.addingTimeInterval(5))
+        #expect(!w2.isTooFull && w2.dailyCount == 2 && w2.isUpgraded)
+        #expect(w2.voiceRelativePath == "deepseek/special.mp3")
+        #expect(w2.bubble?.action == .feedRice)
+        for forbidden in ["木饭铲", "顶锅", "四口"] {
+            #expect(w2.bubble?.title.contains(forbidden) == false)
+            #expect(w2.bubble?.body.contains(forbidden) == false)
+        }
+
+        let w3 = whaleVrm.triggerCharacterTreat(now: t0.addingTimeInterval(10))
+        #expect(!w3.isTooFull && w3.dailyCount == 3 && w3.isUpgraded)
+        #expect(w3.voiceRelativePath == "deepseek/special.mp3")
+        for forbidden in ["木饭铲", "顶锅", "四口"] {
+            #expect(w3.bubble?.title.contains(forbidden) == false)
+            #expect(w3.bubble?.body.contains(forbidden) == false)
+        }
+
+        let wFull = whaleVrm.triggerCharacterTreat(now: t0.addingTimeInterval(15))
+        #expect(wFull.isTooFull && wFull.dailyCount == 3 && wFull.bubble?.action == nil)
+
+        // 2) 简洁模式 (.lite) 大肥鱼：静态图有碗和顶锅，保留顶锅但去掉「木饭铲 / 四口」
+        var whaleLiteCfg = AppConfig.default
+        whaleLiteCfg.renderMode = .lite
+        whaleLiteCfg.selectedVRMModel = PersonaVoice.whaleModelFilename
+        let whaleLite = PetStateStore(config: whaleLiteCfg)
+        let wl1 = whaleLite.triggerCharacterTreat(now: t0)
+        let wl2 = whaleLite.triggerCharacterTreat(now: t0.addingTimeInterval(5))
+        #expect(wl2.isUpgraded && wl2.bubble?.title.contains("顶锅") == true)
+        for b in [wl1.bubble, wl2.bubble] {
+            #expect(b?.body.contains("木饭铲") == false)
+            #expect(b?.body.contains("四口") == false)
+        }
+
+        // 3) 3D (.vrm) 与简洁模式 (.lite) 双子猫娘：无鱼干道具，不含「咔嚓四口 / 抱大鱼干 / 超大鱼干」
+        for mode in [RenderMode.vrm, RenderMode.lite] {
+            var nekoCfg = AppConfig.default
+            nekoCfg.renderMode = mode
+            nekoCfg.selectedVRMModel = nil
+            let nekoStore = PetStateStore(config: nekoCfg)
+
+            let n1 = nekoStore.triggerCharacterTreat(now: t0)
+            let n2 = nekoStore.triggerCharacterTreat(now: t0.addingTimeInterval(5))
+            let n3 = nekoStore.triggerCharacterTreat(now: t0.addingTimeInterval(10))
+            let nFull = nekoStore.triggerCharacterTreat(now: t0.addingTimeInterval(15))
+            #expect(n1.dailyCount == 1 && !n1.isUpgraded && n1.bubble?.action == .feedFish)
+            #expect(n2.dailyCount == 2 && n2.isUpgraded && n2.bubble?.action == .feedFish)
+            #expect(n3.dailyCount == 3 && n3.isUpgraded && n3.bubble?.action == .feedFish)
+            #expect(nFull.isTooFull && nFull.dailyCount == 3 && nFull.bubble?.action == nil)
+            for b in [n1.bubble, n2.bubble, n3.bubble] {
+                #expect(b?.body.count ?? 0 <= 55)
+                for forbidden in ["咔嚓四口", "抱大鱼干", "超大鱼干"] {
+                    #expect(b?.title.contains(forbidden) == false)
+                    #expect(b?.body.contains(forbidden) == false)
+                }
+            }
+        }
+    }
+
+    @Test("VRMModelCatalog.shouldResetSelectedVRMModel 在非 3D 模式保留内置 4 角色、3D 模式与停用/已删模型安全回退")
+    func vrmCatalogResetRulePreservesBuiltInCharactersOutsideVRMMode() {
+        let onlyGemini = [VRMModelCatalog.defaultModelFilename]
+
+        // 首次启动或 nil 始终重置
+        #expect(VRMModelCatalog.shouldResetSelectedVRMModel(selected: PersonaVoice.whaleModelFilename, availableModels: onlyGemini, renderMode: .sprite, isFirstLaunch: true))
+        #expect(VRMModelCatalog.shouldResetSelectedVRMModel(selected: nil, availableModels: onlyGemini, renderMode: .sprite, isFirstLaunch: false))
+
+        // 3D 模式缺对应 .vrm 必须重置
+        #expect(VRMModelCatalog.shouldResetSelectedVRMModel(selected: PersonaVoice.whaleModelFilename, availableModels: onlyGemini, renderMode: .vrm, isFirstLaunch: false))
+        #expect(!VRMModelCatalog.shouldResetSelectedVRMModel(selected: VRMModelCatalog.defaultModelFilename, availableModels: onlyGemini, renderMode: .vrm, isFirstLaunch: false))
+
+        // 2D 动画版 / 简洁模式：4 个内置标准角色模型即使本地缺 .vrm 也绝不误重置
+        for mode in [RenderMode.sprite, RenderMode.lite] {
+            for builtIn in VRMModelCatalog.builtInCharacterModelFilenames {
+                #expect(!VRMModelCatalog.shouldResetSelectedVRMModel(selected: builtIn, availableModels: onlyGemini, renderMode: mode, isFirstLaunch: false))
+            }
+            // 停用老模型（claude_tripo.vrm）或已删除的自定义模型仍须安全重置
+            #expect(VRMModelCatalog.shouldResetSelectedVRMModel(selected: PersonaVoice.oldLadyModelFilename, availableModels: onlyGemini, renderMode: mode, isFirstLaunch: false))
+            #expect(VRMModelCatalog.shouldResetSelectedVRMModel(selected: "deleted_custom.vrm", availableModels: onlyGemini, renderMode: mode, isFirstLaunch: false))
+            // 磁盘仍存在的自定义模型不重置
+            #expect(!VRMModelCatalog.shouldResetSelectedVRMModel(selected: "custom_alive.vrm", availableModels: onlyGemini + ["custom_alive.vrm"], renderMode: mode, isFirstLaunch: false))
+        }
     }
 }

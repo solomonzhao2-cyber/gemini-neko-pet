@@ -19,8 +19,63 @@ public final class PetStateStore {
         let mood: PetMood
         let needsYou: Bool
         let sleepy: Bool
-        let bubble: BubbleMessage?
+        var bubble: BubbleMessage?
         let expiresAt: Date
+    }
+
+    /// 大肥鱼与双子猫娘单顿连吃上限（满 3 份后进入吃撑拒绝）与消化冷却时长（15 分钟后自动消化可重开一顿）
+    public static let whaleMealBowlLimit: Int = 3
+    public static let nekoMealFishLimit: Int = 3
+    public static let whaleDigestionInterval: TimeInterval = 15 * 60
+
+    struct CharacterTreatProgress: Equatable {
+        var dailyCount: Int = 0
+        var streak: Int = 0
+        /// 本顿（消化窗口内）已吃碗数
+        var mealCount: Int = 0
+        /// 吃撑后被继续投喂的拒绝次数（用于轮换撒娇求饶台词）
+        var fullRefuseCount: Int = 0
+        /// 最近一次真正吃进饭的时刻（用于 15 分钟消化倒计时；吃撑拒绝绝不刷延该时刻）
+        var lastMealAt: Date?
+        /// 最近一次触发投喂/拒绝的时刻（仅用于 1.2s 误触防抖）
+        var lastTreatAt: Date?
+    }
+
+    /// 角色专属投喂/互动返回结果
+    public struct CharacterTreatEffect: Sendable, Equatable {
+        public let debounced: Bool
+        /// 当前存在审批等待或尚未衰减的新报错时为 true（不加碗数、不播干饭语音、不覆盖告警气泡）
+        public let blockedByUrgentAlert: Bool
+        /// 大肥鱼 / 双子猫娘单顿吃满上限进入吃撑拒绝态（不加份数、改播揉圆肚摆手动画与求饶气泡）
+        public let isTooFull: Bool
+        public let pose: LitePose
+        public let voiceRelativePath: String?
+        public let dailyCount: Int
+        public let isUpgraded: Bool
+        public let bubble: BubbleMessage?
+        public let snapshot: PetSnapshot
+
+        public init(
+            debounced: Bool,
+            blockedByUrgentAlert: Bool,
+            isTooFull: Bool = false,
+            pose: LitePose,
+            voiceRelativePath: String?,
+            dailyCount: Int,
+            isUpgraded: Bool,
+            bubble: BubbleMessage?,
+            snapshot: PetSnapshot
+        ) {
+            self.debounced = debounced
+            self.blockedByUrgentAlert = blockedByUrgentAlert
+            self.isTooFull = isTooFull
+            self.pose = pose
+            self.voiceRelativePath = voiceRelativePath
+            self.dailyCount = dailyCount
+            self.isUpgraded = isUpgraded
+            self.bubble = bubble
+            self.snapshot = snapshot
+        }
     }
 
     public private(set) var config: AppConfig
@@ -31,6 +86,7 @@ public final class PetStateStore {
     var previewOverride: PreviewOverride?
     var alertHistory: [AlertHistoryItem] = []
     var careEngine: GrowthCareEngine
+    var treatProgressByPersona: [PersonaVoice: CharacterTreatProgress] = [:]
     var isDragged: Bool = false
     var isSittingOnWindow: Bool = false
     var isChasingToy: Bool = false
@@ -46,8 +102,45 @@ public final class PetStateStore {
         self.lastUpdatedAt = now
     }
 
-    public func updateConfig(_ newConfig: AppConfig) {
+    public func updateConfig(_ newConfig: AppConfig, now: Date = Date()) {
+        let personaChanged = newConfig.personaVoice != config.personaVoice
         self.config = newConfig
+        guard personaChanged else { return }
+
+        // 切角色时清掉旧试播、先剥离挂起气泡中不属于新角色的按钮，再清理非告警气泡并按需唤起待办告警
+        previewOverride = nil
+        for id in sessions.keys {
+            if let action = sessions[id]?.heldBubble?.action, !action.matches(persona: newConfig.personaVoice) {
+                sessions[id]?.heldBubble?.action = nil
+                sessions[id]?.heldBubble?.isFollowUpAction = false
+            }
+        }
+        if let bubble = currentBubble {
+            if !bubble.isAlert {
+                currentBubble = nil
+                raiseHeldBubble(now: now)
+            } else if let action = bubble.action, !action.matches(persona: newConfig.personaVoice) {
+                var cleaned = bubble
+                cleaned.action = nil
+                cleaned.isFollowUpAction = false
+                currentBubble = cleaned
+            }
+        }
+        lastUpdatedAt = now
+    }
+
+    /// 与 PetSnapshot.hasUrgentInterruption 严格 1:1 等价的内部紧急状态判定
+    func hasUrgentInterruption(now: Date) -> Bool {
+        if let preview = previewOverride, preview.expiresAt > now,
+           preview.needsYou || preview.mood == .apologizing {
+            return true
+        }
+        if sessions.values.contains(where: { $0.mood == .apologizing }) {
+            return true
+        }
+        return sessions.values.contains {
+            $0.conversationId != "preview" && $0.unreadAlerts > 0 && $0.alertPhase == .needsYou
+        }
     }
 
     public func sessionState(for conversationId: String) -> ConversationSessionState? {
@@ -137,6 +230,7 @@ public final class PetStateStore {
             conversations: conversationSummaries(now: now),
             previewNeedsYou: activePreview?.needsYou ?? false,
             previewSleepy: activePreview?.sleepy ?? false,
+            hasActiveSessionError: sessions.values.contains { $0.mood == .apologizing },
             lastUpdatedAt: lastUpdatedAt
         )
     }

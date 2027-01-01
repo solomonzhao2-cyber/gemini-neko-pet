@@ -93,11 +93,13 @@ extension ToyChase {
 }
 
 extension PersonaVoice {
-    public func makeToyChase() -> any ToyChase {
+    /// 专用追玩具状态机；暂无追玩具序列图的角色返回 nil，统一退回 `ChibiHopChase`
+    public func makeToyChase() -> (any ToyChase)? {
         switch self {
         case .neko: return PetPlayfulChase()
         case .lady: return PetStrollChase()
         case .dragon: return PetGlideChase()
+        case .whale: return nil
         }
     }
 }

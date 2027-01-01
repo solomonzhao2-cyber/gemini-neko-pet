@@ -18,7 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-MODELS=(gemini_tripo claude_lady gpt_bailong)
+MODELS=(gemini_tripo claude_lady gpt_bailong deepseek_whale)
 ANIMATIONS=(
   idle_loop
   Walk_Loop Jog_Fwd_Loop Crouch_Idle_Loop Crouch_Fwd_Loop Jump_Start Jump_Loop Jump_Land
@@ -76,8 +76,9 @@ VRMA_COUNT="$(find "$APP" -name '*.vrma' | wc -l | tr -d ' ')"
 VOICE_MP3_COUNT="$(find "$RES/voice" -name '*.mp3' 2>/dev/null | wc -l | tr -d ' ')"
 TOTAL_MP3_COUNT="$(find "$APP" -name '*.mp3' | wc -l | tr -d ' ')"
 CUE_WAV_COUNT="$(find "$RES/voice/cues" -name '*.wav' 2>/dev/null | wc -l | tr -d ' ')"
-if [[ "$VRM_COUNT" != "${#MODELS[@]}" || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$VOICE_MP3_COUNT" != 30 || "$TOTAL_MP3_COUNT" != 30 || "$CUE_WAV_COUNT" != 2 ]]; then
-  echo "[build_release] 失败：素材数量不对（模型 ${VRM_COUNT}，动作 ${VRMA_COUNT}，角色语音 ${VOICE_MP3_COUNT}/${TOTAL_MP3_COUNT}，提示音 ${CUE_WAV_COUNT}）" >&2
+EXPECTED_VOICES=$(( ${#MODELS[@]} * 13 ))
+if [[ "$VRM_COUNT" != "${#MODELS[@]}" || "$VRMA_COUNT" != "${#ANIMATIONS[@]}" || "$VOICE_MP3_COUNT" != "$EXPECTED_VOICES" || "$TOTAL_MP3_COUNT" != "$EXPECTED_VOICES" || "$CUE_WAV_COUNT" != 2 ]]; then
+  echo "[build_release] 失败：素材数量不对（模型 ${VRM_COUNT}/${#MODELS[@]}，动作 ${VRMA_COUNT}/${#ANIMATIONS[@]}，角色语音 ${VOICE_MP3_COUNT}/${TOTAL_MP3_COUNT} 预期 ${EXPECTED_VOICES}，提示音 ${CUE_WAV_COUNT}/2）" >&2
   exit 1
 fi
 # 断言不含任何未核清和服美术资产（保留必需的 3D 运行时 JS 模块 vrm_web/vrm_kimono.js）
@@ -143,25 +144,90 @@ fi
 cp "$ROOT_DIR/assets/CREDITS.txt" "$OUT_DIR/致谢与许可.txt"
 ZIP="$OUT_DIR/双子猫娘-$VERSION-mac.zip"
 STAGE_ROOT="$(mktemp -d)"
-STAGE="$STAGE_ROOT/双子猫娘"
+# WHY-NOT: 顶层目录用纯 ASCII（内部仍保留中文 双子猫娘.app 与 先看我.txt），并用 Python zipfile 写入
+# 标准 UTF-8 标志位 (0x0800) 且保留全部 Unix 可执行权限位、剔除 ._* / .DS_Store；
+# macOS ditto 打出的 zip 缺少 0x0800 标志位，在跨系统或部分第三方解压工具中会导致中文文件名乱码。
+STAGE="$STAGE_ROOT/GeminiNekoPet"
 mkdir -p "$STAGE"
-# WHY-NOT: 必须传 --norsrc --noextattr --noqtn --noacl，否则 macOS ditto 会把数百个 ._ AppleDouble 文件打进 zip，
-# 用 unzip 或第三方工具解压后直接破坏 codesign 密封资源导致「已损坏，无法打开」。
 ditto --norsrc --noextattr --noqtn --noacl "$APP" "$STAGE/双子猫娘.app"
 cp "$OUT_DIR/先看我.txt" "$OUT_DIR/致谢与许可.txt" "$STAGE/"
 xattr -cr "$STAGE"
 rm -f "$ZIP"
-ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$STAGE" "$ZIP"
+/usr/bin/python3 - "$STAGE_ROOT" "$STAGE" "$ZIP" <<'PY'
+import os, pathlib, stat, sys, time, zipfile
 
-echo "[build_release] 校验发布压缩包：零 AppleDouble 文件 + 第三方 unzip 解压验签..."
+stage_root = pathlib.Path(sys.argv[1])
+stage_dir = pathlib.Path(sys.argv[2])
+zip_path = pathlib.Path(sys.argv[3])
+
+def make_dir_info(rel_posix: str, st: os.stat_result) -> zipfile.ZipInfo:
+    zi = zipfile.ZipInfo(rel_posix + "/", time.localtime(st.st_mtime)[:6])
+    zi.create_system = 3  # Unix
+    zi.external_attr = ((st.st_mode & 0o177777) << 16) | 0x10
+    if not zi.filename.isascii():
+        zi.flag_bits |= 0x0800
+    zi.compress_type = zipfile.ZIP_STORED
+    return zi
+
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    root_rel = stage_dir.relative_to(stage_root).as_posix()
+    zf.writestr(make_dir_info(root_rel, stage_dir.lstat()), b"")
+    for cur_root, dirnames, filenames in os.walk(stage_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "__MACOSX")
+        filenames = sorted(f for f in filenames if f != ".DS_Store" and not f.startswith("._"))
+        cur_path = pathlib.Path(cur_root)
+        for d in dirnames:
+            dp = cur_path / d
+            st = dp.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError(f"发布包不允许包含符号链接目录: {dp}")
+            zf.writestr(make_dir_info(dp.relative_to(stage_root).as_posix(), st), b"")
+        for f in filenames:
+            fp = cur_path / f
+            st = fp.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError(f"发布包不允许包含符号链接文件: {fp}")
+            rel = fp.relative_to(stage_root).as_posix()
+            zi = zipfile.ZipInfo(rel, time.localtime(st.st_mtime)[:6])
+            zi.create_system = 3  # Unix，确保 unzip 完整还原可执行权限位
+            zi.external_attr = (st.st_mode & 0o177777) << 16
+            if not zi.filename.isascii():
+                zi.flag_bits |= 0x0800
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with fp.open("rb") as src:
+                zf.writestr(zi, src.read())
+PY
+
+echo "[build_release] 校验发布压缩包：零 AppleDouble + UTF-8 标志位 + 第三方 unzip 解压验签与权限..."
 APPLEDOUBLE_COUNT="$(zipinfo -1 "$ZIP" | grep -cE '(^|/)\._|^__MACOSX/' || true)"
 if [[ "$APPLEDOUBLE_COUNT" != "0" ]]; then
   echo "[build_release] 失败：压缩包中仍夹带 $APPLEDOUBLE_COUNT 个 AppleDouble / __MACOSX 文件！" >&2
   exit 1
 fi
+/usr/bin/python3 - "$ZIP" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "r") as zf:
+    bad = zf.testzip()
+    assert bad is None, f"ZIP CRC 损坏: {bad}"
+    missing_utf8 = [i.filename for i in zf.infolist() if not i.filename.isascii() and not (i.flag_bits & 0x0800)]
+    assert not missing_utf8, f"缺少 UTF-8 标志位 (0x0800): {missing_utf8[:3]}"
+    roots = sorted({i.filename.split("/")[0] for i in zf.infolist()})
+    assert roots == ["GeminiNekoPet"], f"顶层目录应为纯 ASCII GeminiNekoPet，实际: {roots}"
+PY
 VERIFY_DIR="$STAGE_ROOT/verify_unzip"
 mkdir -p "$VERIFY_DIR"
 /usr/bin/unzip -q "$ZIP" -d "$VERIFY_DIR"
-codesign --verify --deep --strict "$VERIFY_DIR/双子猫娘/双子猫娘.app"
+UNZIPPED_APP="$VERIFY_DIR/GeminiNekoPet/双子猫娘.app"
+codesign --verify --deep --strict "$UNZIPPED_APP"
+for exec_rel in \
+  "Contents/MacOS/GeminiNekoPet" \
+  "Contents/Resources/connect/plugin/hooks/dispatch.sh" \
+  "Contents/Resources/connect/scripts/install_claude_hook.sh" \
+  "Contents/Resources/connect/scripts/install_codex_hook.sh"; do
+  if [[ ! -x "$UNZIPPED_APP/$exec_rel" ]]; then
+    echo "[build_release] 失败：unzip 解压后丢失可执行权限：$exec_rel" >&2
+    exit 1
+  fi
+done
 
-echo "[build_release] 完成: $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))（0 个 ._* 文件，unzip 验签通过）"
+echo "[build_release] 完成: $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))（0 个 ._* 文件，UTF-8 标志位齐全，unzip 验签与权限通过）"

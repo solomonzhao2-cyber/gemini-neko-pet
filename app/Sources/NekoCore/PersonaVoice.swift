@@ -7,9 +7,12 @@ public enum PersonaVoice: Sendable, Equatable {
     case lady
     /// 白发龙角的 GPT 娘：安静温和、慢半拍，有龙尾，但不是猫
     case dragon
+    /// 深海蓝长发的大肥鱼（DeepSeek 鲸娘）：呆萌爱干饭、元气爽朗，有大鲸尾，但不是猫
+    case whale
 
     public static let ladyModelFilename = "claude_lady.vrm"
     public static let dragonModelFilename = "gpt_bailong.vrm"
+    public static let whaleModelFilename = "deepseek_whale.vrm"
     /// 换手、修穿模之前的旧模型；还在用它的人口吻不能变回猫娘
     public static let oldLadyModelFilename = "claude_tripo.vrm"
 
@@ -19,12 +22,16 @@ public enum PersonaVoice: Sendable, Equatable {
         case .neko: return "猫娘"
         case .lady: return "Claude"
         case .dragon: return "GPT"
+        case .whale: return "大肥鱼"
         }
     }
 
-    /// 放在中文句子中间用的称呼：英文名两边留空格
+    /// 放在中文句子中间用的称呼：英文名两边留空格，中文名不加空格
     public var inlineName: String {
-        self == .neko ? callName : " \(callName) "
+        switch self {
+        case .neko, .whale: return callName
+        case .lady, .dragon: return " \(callName) "
+        }
     }
 
     /// 对应内置预录语音目录名（assets/voice/<folder>/）
@@ -33,11 +40,82 @@ public enum PersonaVoice: Sendable, Equatable {
         case .neko: return "gemini"
         case .lady: return "claude"
         case .dragon: return "gpt"
+        case .whale: return "deepseek"
+        }
+    }
+
+    /// 空闲小动作权重项（具名结构体，满足 Sendable 与 Equatable）
+    public struct WeightedIdleAction: Sendable, Equatable {
+        public let pose: LitePose
+        public let weight: Double
+
+        public init(_ pose: LitePose, _ weight: Double) {
+            self.pose = pose
+            self.weight = weight
+        }
+    }
+
+    /// 各角色的 2D 动画版空闲作息与动作节奏偏好（业务可调参数集中管理，不散落魔数）
+    public struct IdleRhythmProfile: Sendable, Equatable {
+        /// 连续无互动/无通知多少秒后进入长时打盹
+        public let sleepAfterSeconds: TimeInterval
+        /// 动画版空闲小动作随机池（不含散步，散步由交替节拍独立调度）的权重表
+        public let weightedIdleActions: [WeightedIdleAction]
+
+        public init(sleepAfterSeconds: TimeInterval, weightedIdleActions: [WeightedIdleAction]) {
+            self.sleepAfterSeconds = sleepAfterSeconds
+            self.weightedIdleActions = weightedIdleActions
+        }
+    }
+
+    /// 角色差异化作息：大肥鱼最慵懒爱打盹、GPT 温吞、猫娘元气、Claude 大小姐最自律；
+    /// 通用日常动作（伸懒腰/捧脸看你/哼小曲）占 ~60%~68%，招牌动作降为低频惊喜防审美疲劳
+    public var idleRhythmProfile: IdleRhythmProfile {
+        switch self {
+        case .whale:
+            // 大肥鱼：105s 犯困 + 18% 偷眯小打盹；通用占 60%；特色里抱尾巴偏高、普通吃饭较低、顶锅极稀有留给续碗彩蛋
+            return IdleRhythmProfile(
+                sleepAfterSeconds: 105,
+                weightedIdleActions: [
+                    .init(.stretch, 22), .init(.peek, 20), .init(.hum, 18),
+                    .init(.sleepy, 18),
+                    .init(.special3, 12), .init(.special, 8), .init(.special2, 2)
+                ]
+            )
+        case .dragon:
+            // GPT 龙娘：140s 犯困 + 12% 偷眯小打盹；通用占 63%；龙珠/摸尾巴/打哈欠均衡点缀
+            return IdleRhythmProfile(
+                sleepAfterSeconds: 140,
+                weightedIdleActions: [
+                    .init(.stretch, 20), .init(.peek, 22), .init(.hum, 21),
+                    .init(.sleepy, 12),
+                    .init(.special, 9), .init(.special2, 7), .init(.special3, 9)
+                ]
+            )
+        case .neko:
+            // Gemini 猫娘：180s 打盹 + 6% 轻打盹；通用占 64%；抓尾巴/挠头/洗脸均衡点缀
+            return IdleRhythmProfile(
+                sleepAfterSeconds: 180,
+                weightedIdleActions: [
+                    .init(.stretch, 22), .init(.peek, 21), .init(.hum, 21),
+                    .init(.sleepy, 6),
+                    .init(.special, 10), .init(.special2, 10), .init(.special3, 10)
+                ]
+            )
+        case .lady:
+            // Claude 大小姐：240s 才悄悄打盹，不主动偷睡；通用占 68%；看书/喝茶/理花饰优雅点缀
+            return IdleRhythmProfile(
+                sleepAfterSeconds: 240,
+                weightedIdleActions: [
+                    .init(.stretch, 22), .init(.peek, 24), .init(.hum, 22),
+                    .init(.special, 12), .init(.special2, 10), .init(.special3, 10)
+                ]
+            )
         }
     }
 
     /// 动画版放招牌动作时说的话，跟着动作走
-    /// - Parameter pose: Gemini 娘：玩尾巴、挠头、洗脸；Claude 娘：看书、喝茶、理花饰；GPT 娘：摸尾巴、打哈欠、看龙珠
+    /// - Parameter pose: Gemini 娘：玩尾巴、挠头、洗脸；Claude 娘：看书、喝茶、理花饰；GPT 娘：摸尾巴、打哈欠、看龙珠；大肥鱼：吃米饭、顶锅吃米饭、抱尾巴
     public func signatureLines(for pose: LitePose) -> [(title: String, body: String)] {
         switch (self, pose) {
         case (.neko, .special):
@@ -58,6 +136,12 @@ public enum PersonaVoice: Sendable, Equatable {
             return [("哈啊…", "有点困。你也别熬太晚。"), ("没睡着…", "只是眼睛想歇一下。")]
         case (.dragon, .special3):
             return [("龙珠亮着呢", "今天应该会很顺利。"), ("嘘…你看", "它在慢慢发光，不着急。")]
+        case (.whale, .special):
+            return [("开饭啦！", "干完这碗大米饭，又有力气陪你敲代码了。"), ("真香～", "你也要按时吃饭哦，别光顾着盯屏幕。")]
+        case (.whale, .special2):
+            return [("顶锅干饭中", "今天风有点大，顶个锅吃大米饭更有仪式感！"), ("铛铛——开吃", "别笑我头上的锅啦，吃饱了干活才稳！")]
+        case (.whale, .special3):
+            return [("抱紧大尾巴", "凉凉滑滑的，抱着可舒服了。"), ("尾巴给你看一眼", "摸一下可以，不许说要拿去炖鱼汤哦。")]
         default:
             return []
         }
@@ -67,7 +151,14 @@ public enum PersonaVoice: Sendable, Equatable {
     public func adapt(_ text: String, quotesAgent: Bool = false) -> String {
         guard self != .neko else { return text }
         var result = text
-        for (from, to) in self == .dragon ? Self.dragonPhrases : Self.phrases { result = result.replacingOccurrences(of: from, with: to) }
+        let map: [(String, String)]
+        switch self {
+        case .neko: map = []
+        case .lady: map = Self.phrases
+        case .dragon: map = Self.dragonPhrases
+        case .whale: map = Self.whalePhrases
+        }
+        for (from, to) in map { result = result.replacingOccurrences(of: from, with: to) }
         if !quotesAgent {
             for (from, to) in [("主人", "你"), ("人家", "我")] { result = result.replacingOccurrences(of: from, with: to) }
         }
@@ -123,6 +214,93 @@ public enum PersonaVoice: Sendable, Equatable {
         ("猫娘轻聊", "GPT 轻聊"),
         ("主人快来看", "你快来看")
     ]
+
+    private static let whalePhrases: [(String, String)] = [
+        ("扑中星光逗猫棒啦！喵哈哈好开心～", "抓到羽毛啦！今天的手感真不错～"),
+        ("扑中毛线球啦！喵哈哈好开心～", "接住啦！圆滚滚的，比饭团还软和～"),
+        ("呜喵～再摸头耳朵要融化啦", "唔…别压到我的小鲸鳍，头发都要乱啦"),
+        ("干嘛突然摸人家头啦…好吧给你摸一下喵～", "突然摸头干嘛啦…好吧，顺便投喂碗大米饭就原谅你"),
+        ("哈基米充能完毕！摸头可以加速写代码哦", "大肥鱼充能完毕！摸头和干饭都能加速写代码哦"),
+        ("蹭蹭主人～今天的代码一定会一把过喵！", "放心吧，今天的代码一定会一把过！"),
+        ("呼噜呼噜…有你在旁边敲代码真安心喵", "看你在旁边敲代码，感觉稳稳的很安心"),
+        ("呜哇～不要突然捏人家脸啦，会害羞的喵！", "唔哇！别突然捏脸啦，嘴里还含着饭呢！"),
+        ("呀！尾巴很敏感的，不许乱拽喵！！", "呀！大尾巴很敏感的，不许乱拽，更不许说要炖鱼汤！"),
+        ("干嘛一直戳人家呀～有新任务要交给猫娘了吗喵？", "干嘛一直戳我呀～是有新活还是到饭点了？"),
+        ("呼噜呼噜～轻轻顺毛好舒服喵", "嗯…轻轻顺头发好舒服，感觉快要犯困了"),
+        ("星光逗猫棒", "星光棒"),
+        ("逗猫棒", "星光棒"),
+        ("喵哈哈好开心～", "太开心啦～"),
+        ("照照猫耳梳妆镜，今天的双马尾和发卡也很蓬松可爱喵", "照照镜子，今天的蓝长发和女仆围裙也很整齐可爱"),
+        ("梳妆镜小臭美", "照照镜子"),
+        ("呜呜出错啦", "哎呀出错了"),
+        ("猫娘轻聊", "大肥鱼轻聊"),
+        ("主人快来看", "你快来看")
+    ]
+}
+
+/// 角色专属互动入口描述（纯派生文案与图标，无新增持久化配置）
+public struct CharacterTreatDescriptor: Sendable, Equatable {
+    public let title: String
+    public let subtitle2D: String
+    public let subtitle3D: String
+    public let systemImage: String
+
+    public func subtitle(is2D: Bool, dailyCount: Int, isWhale: Bool) -> String {
+        if isWhale && dailyCount > 0 {
+            return "今日已喂 \(dailyCount) 碗 · 再加一碗"
+        }
+        return is2D ? subtitle2D : subtitle3D
+    }
+
+    public func subtitle(is2D: Bool, dailyCount: Int, persona: PersonaVoice) -> String {
+        if dailyCount > 0 {
+            switch persona {
+            case .whale:
+                return "今日已喂 \(dailyCount) 碗 · 再加一碗"
+            case .neko:
+                return "今日已喂 \(dailyCount) 根 · 再喂一根"
+            case .lady, .dragon:
+                break
+            }
+        }
+        return is2D ? subtitle2D : subtitle3D
+    }
+}
+
+public extension PersonaVoice {
+    /// 右键快捷面板里的角色专属轻互动文案
+    var treatDescriptor: CharacterTreatDescriptor {
+        switch self {
+        case .whale:
+            return CharacterTreatDescriptor(
+                title: "盛碗大米饭",
+                subtitle2D: "喂她一碗，续碗解锁顶锅干饭",
+                subtitle3D: "喂她一碗，连续投喂更开心",
+                systemImage: "fork.knife"
+            )
+        case .lady:
+            return CharacterTreatDescriptor(
+                title: "泡杯红茶",
+                subtitle2D: "倒杯热茶歇一口气",
+                subtitle3D: "倒杯热茶歇一口气",
+                systemImage: "cup.and.saucer.fill"
+            )
+        case .neko:
+            return CharacterTreatDescriptor(
+                title: "喂根小鱼干",
+                subtitle2D: "喂她一根，连喂解锁抱大鱼干",
+                subtitle3D: "喂她一根，连续投喂更开心",
+                systemImage: "fish.fill"
+            )
+        case .dragon:
+            return CharacterTreatDescriptor(
+                title: "看看龙珠",
+                subtitle2D: "一起沾沾今天的好运",
+                subtitle3D: "一起沾沾今天的好运",
+                systemImage: "sparkle"
+            )
+        }
+    }
 }
 
 public extension AppConfig {
@@ -132,11 +310,12 @@ public extension AppConfig {
         switch filename {
         case PersonaVoice.ladyModelFilename, PersonaVoice.oldLadyModelFilename: return .lady
         case PersonaVoice.dragonModelFilename: return .dragon
+        case PersonaVoice.whaleModelFilename: return .whale
         default: return .neko
         }
     }
 
-    /// 动画版：三个人都播各自的 Q 版动画
+    /// 动画版：四个人都播各自的 Q 版动画
     var animatesChibi: Bool {
         renderMode == .sprite
     }

@@ -12,7 +12,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     private var cachedWAVByCue: [SoundCue: Data] = [:]
     private var cachedWAVByVoiceKey: [String: Data] = [:]
     private var cachedVoiceKeyOrder: [String] = []
-    private static let maxCachedVoiceEntries = 48
+    private static let maxCachedVoiceEntries = 64
     private static let maxCustomAudioBytes: UInt64 = 10 * 1024 * 1024
     private static let maxAudioDurationSeconds: Double = 30.0
     /// 强引用正在播放的独立提示音播放器，避免局部释放导致截断
@@ -22,8 +22,10 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     /// 当前正在播报的角色语音播放器（同一时间只保留一个人声，新的打断旧的）
     private var activeVoicePlayer: AVAudioPlayer?
     /// 提示音播完后待接力的人声请求（带 generation 令牌防竞态）
-    private var pendingVoiceAfterCue: (url: URL, volumeScale: Float, generation: UInt64)?
+    private var pendingVoiceAfterCue: (url: URL, volumeScale: Float, generation: UInt64, voiceRelativePath: String?, targetBubbleID: UUID?)?
     private var voiceGeneration: UInt64 = 0
+    /// 预录角色语音真正开口播放时的回调（传入相对路径、音频实际时长与关联气泡 ID）
+    var onVoicePlaybackStarted: ((String, TimeInterval, UUID?) -> Void)?
 
     /// 提示音接力人声时跳过人声文件开头部分前置静音，保留约 70ms 自然停顿
     private static let chainedVoiceTrimLeadMs = 180
@@ -72,7 +74,13 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     /// 先响提示音、紧接着播放预录角色语音；无提示音的场合（如摸头）直接播人声。
     /// 同一时间只允许一个人声，新请求立即打断旧人声和待接力的旧任务。
     @discardableResult
-    func playCueThenVoice(cue: SoundCue, voiceURL: URL, volumeScale: Float = 1.0) -> Bool {
+    func playCueThenVoice(
+        cue: SoundCue,
+        voiceURL: URL,
+        voiceRelativePath: String? = nil,
+        targetBubbleID: UUID? = nil,
+        volumeScale: Float = 1.0
+    ) -> Bool {
         guard config.shouldPlaySound(for: cue) else { return false }
         guard FileManager.default.fileExists(atPath: voiceURL.path) else {
             play(cue: cue)
@@ -92,7 +100,13 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
                 cuePlayer.volume = max(0.0, min(1.0, config.soundVolume * cueVolumeScale))
                 cuePlayer.prepareToPlay()
                 activeCuePlayer = cuePlayer
-                pendingVoiceAfterCue = (url: voiceURL, volumeScale: volumeScale, generation: generation)
+                pendingVoiceAfterCue = (
+                    url: voiceURL,
+                    volumeScale: volumeScale,
+                    generation: generation,
+                    voiceRelativePath: voiceRelativePath,
+                    targetBubbleID: targetBubbleID
+                )
                 if cuePlayer.play() {
                     return true
                 }
@@ -106,13 +120,26 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         }
 
         // 无提示音（如摸头）或前置提示音意外失败：保留完整前置蓝牙静音头直接播人声
-        return playVoiceFile(url: voiceURL, trimLeadMs: 0, volumeScale: volumeScale)
+        return playVoiceFile(
+            url: voiceURL,
+            trimLeadMs: 0,
+            volumeScale: volumeScale,
+            voiceRelativePath: voiceRelativePath,
+            targetBubbleID: targetBubbleID
+        ) != nil
     }
 
-    /// 播放本地预录语音文件（文件已前后垫 250ms 静音；接力播放时可适度裁去开头静音让衔接更自然）
+    /// 播放本地预录语音文件（文件已前后垫 250ms 静音；接力播放时可适度裁去开头静音让衔接更自然）；
+    /// 成功启动时返回实际播放时长，失败返回 nil。
     @discardableResult
-    func playVoiceFile(url: URL, trimLeadMs: Int = 0, volumeScale: Float = 1.0) -> Bool {
-        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+    func playVoiceFile(
+        url: URL,
+        trimLeadMs: Int = 0,
+        volumeScale: Float = 1.0,
+        voiceRelativePath: String? = nil,
+        targetBubbleID: UUID? = nil
+    ) -> TimeInterval? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
 
         let cacheKey = "\(url.path)#trim=\(trimLeadMs)"
         let wavData: Data
@@ -133,7 +160,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             cachedVoiceKeyOrder.append(cacheKey)
             wavData = decoded
         } else {
-            return false
+            return nil
         }
 
         do {
@@ -146,17 +173,26 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             activeVoicePlayer = player
             if !player.play() {
                 activeVoicePlayer = nil
-                return false
+                return nil
             }
-            return true
+            let duration = player.duration
+            if let voiceRelativePath {
+                onVoicePlaybackStarted?(voiceRelativePath, duration, targetBubbleID)
+            }
+            return duration
         } catch {
             fputs("[AudioManager] 播放语音文件失败 \(url.lastPathComponent): \(error.localizedDescription)\n", stderr)
             activeVoicePlayer = nil
-            return false
+            return nil
         }
     }
 
     /// 实时读取当前语音播放音量并归一化为 0.0~1.0（提示音阶段返回 0，仅在角色开口说话时对口型）
+    /// 当前是否正在播报语音或排队等待接力（用于保证招牌动作闲聊绝不抢占正事提醒语音）
+    var isSpeakingOrQueued: Bool {
+        (activeVoicePlayer?.isPlaying == true) || activeCuePlayer != nil || pendingVoiceAfterCue != nil
+    }
+
     func currentVoiceAmplitude() -> Double {
         guard let player = activeVoicePlayer, player.isPlaying else {
             return 0.0
@@ -186,12 +222,18 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             }
             if let cuePlayer = self.activeCuePlayer, ObjectIdentifier(cuePlayer) == playerID {
                 self.activeCuePlayer = nil
+                guard flag else {
+                    self.pendingVoiceAfterCue = nil
+                    return
+                }
                 if let pending = self.pendingVoiceAfterCue, pending.generation == self.voiceGeneration {
                     self.pendingVoiceAfterCue = nil
                     _ = self.playVoiceFile(
                         url: pending.url,
                         trimLeadMs: Self.chainedVoiceTrimLeadMs,
-                        volumeScale: pending.volumeScale
+                        volumeScale: pending.volumeScale,
+                        voiceRelativePath: pending.voiceRelativePath,
+                        targetBubbleID: pending.targetBubbleID
                     )
                 }
             }
@@ -202,7 +244,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         cachedWAVByCue.removeAll()
         let silenceMs = max(0, config.bluetoothLeadSilenceMs)
 
-        // 三人共用两枚内置提示音：done.wav（做完 / 等你确认 / 久坐）与 error.wav（出错了）
+        // 四人共用两枚内置提示音：done.wav（做完 / 等你确认 / 久坐）与 error.wav（出错了）
         let bundledDone = loadBundledCueWAV(filename: "done.wav")
         let bundledError = loadBundledCueWAV(filename: "error.wav")
 

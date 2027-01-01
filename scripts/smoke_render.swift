@@ -150,7 +150,9 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
             let vrms = availableVRMFiles()
             let pickA = vrms.first!
             let pickB = vrms.last!
-            let seq = [pickA, pickB, pickA, pickB]
+            // 优先让字母序居中的 deepseek_whale.vrm 成为主检目标，防止只覆盖首尾两个模型形成盲区
+            let primaryTarget = vrms.contains("deepseek_whale.vrm") ? "deepseek_whale.vrm" : pickB
+            let seq = [pickA, pickB, pickA, primaryTarget]
             for (i, file) in seq.enumerated() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.02) { [weak self] in
                     self?.webView.evaluateJavaScript(
@@ -240,7 +242,8 @@ final class SmokeRunner: NSObject, WKScriptMessageHandler {
                                                                                                                 return
                                                                                                             }
                                                                                                             // 卧室睡眠流程进行中切回另一模型，验证 onVrmDisposed 干净终止睡眠且零 JS 异常、零叠模
-                                                                                                            let swapFile = self.availableVRMFiles().first!
+                                                                                                            let vrmsNow = self.availableVRMFiles()
+                                                                                                            let swapFile = vrmsNow.first { $0 != "deepseek_whale.vrm" } ?? vrmsNow.first!
                                                                                                             self.webView.evaluateJavaScript("window.nekoBridge.loadVRM('neko-live2d://vrmlocal/models/\(swapFile)', false, { qualityMode: 'balanced' });") { _, _ in
                                                                                                                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                                                                                                                     self.webView.evaluateJavaScript("window.nekoBridge.setDisplayMode('desktop_float'); window.nekoBridge.setLocomotion('walk', 1.0); window.nekoBridge.getDebugState()") { wakeVal, _ in

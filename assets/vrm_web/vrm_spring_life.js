@@ -9,7 +9,8 @@ import { updateKimono } from './vrm_kimono.js';
 
 const TAIL_RE = /tail/i;
 const HAIR_RE = /hair/i;
-const TAIL_EXCLUDE_RE = /(hair|pony|twin|pig|detail|coat|skirt)/i;
+// WHY-NOT: ribbon_tail 是女仆背后蝴蝶结飘带，必须排除，否则会被猫尾物理强行往前拽穿裙子
+const TAIL_EXCLUDE_RE = /(hair|pony|twin|pig|detail|coat|skirt|ribbon)/i;
 const INACTIVE_Y = -100.0;
 
 // 各心情的尾巴语言。speed 摆动快慢，amp 左右幅度，out 尾根向后伸出（贴着身体直垂会像插上去的），
@@ -114,7 +115,7 @@ export function createSpringLife() {
    * @param loco 桌面上的移动状态，房间里为 null
    * @param deskY 桌面世界高度；null 表示附近没有桌面
    */
-  function update(vrm, dtSec, simTime, { tail, mood, seated, still, tuck, loco, rootNode, deskY }) {
+  function update(vrm, dtSec, simTime, { tail, mood, seated, still, tuck, loco, rootNode, deskY, deskSeat = false, pocketSofa = false }) {
     if (vrm !== boundVrm) bind(vrm);
     const wantY = deskY === null ? INACTIVE_Y : deskY;
     if (plane.position.y !== wantY) {
@@ -139,7 +140,7 @@ export function createSpringLife() {
     const f = (simTime - flickAt) / 0.9;
     const flick = f < 1.0 ? Math.sin(f * Math.PI * 4.0) * Math.sin(f * Math.PI) * now.flick : 0.0;
     if (tailJoints.length === 0) {
-      updateKimono(vrm, dtSec, { now, flick, mood, seated, still, loco, rootNode, deskY });
+      updateKimono(vrm, dtSec, { now, flick, mood, seated, still, tuck, loco, rootNode, deskY, deskSeat, pocketSofa });
       return;
     }
     // 坐着始终收拢：尾巴往后往上甩会扎进垂在身后的长发和椅背

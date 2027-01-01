@@ -18,15 +18,43 @@ extension AppDelegate {
         }
     }
 
-    /// 放招牌动作时偶尔搭句话；正有气泡、有没看的提醒或刚说过时不出声
+    /// 放招牌动作时偶尔搭句话并轻声念出对应台词；隐藏中、正有气泡、有没看的提醒或刚说过时保持安静
     func speakSignatureLine(for pose: LitePose) {
         let now = Date()
         let snapshot = stateStore.snapshot(now: now)
-        guard now.timeIntervalSince(lastSignatureLineAt) >= Self.signatureLineCooldown,
+        guard windowController?.isEffectivelyHidden != true,
+              now.timeIntervalSince(lastSignatureLineAt) >= Self.signatureLineCooldown,
               snapshot.bubble == nil, !snapshot.hasUnreadAlert,
               let line = config.personaVoice.signatureLines(for: pose).randomElement() else { return }
         lastSignatureLineAt = now
         refreshUI(with: stateStore.showCustomBubble(title: line.title, body: line.body, mood: .idle, duration: 6))
+        _ = voiceEngine.playSignatureVoice(for: pose)
+    }
+
+    /// 角色专属投喂/互动统一入口（气泡按钮与右键面板共用，避免状态分叉）
+    func handleTriggerCharacterTreat() {
+        let effect = stateStore.triggerCharacterTreat()
+        guard !effect.debounced, !effect.blockedByUrgentAlert else { return }
+        let playedDuration = effect.voiceRelativePath.flatMap { voiceEngine.playCharacterTreatVoice(relativePath: $0) }
+        let tooFullDuration = (config.personaVoice == .neko)
+            ? VoicePoseOverridePolicy.nekoTooFullClip.duration
+            : VoicePoseOverridePolicy.whaleTooFullClip.duration
+        let holdDuration = effect.isTooFull
+            ? tooFullDuration
+            : max(6.5, (playedDuration ?? 3.0) + 3.5)
+        windowController?.triggerCharacterTreatFeedback(
+            pose: effect.pose,
+            duration: holdDuration,
+            isTooFull: effect.isTooFull,
+            isUpgraded: effect.isUpgraded
+        )
+        // triggerCharacterTreatFeedback 内 stopToy() 会同步复位 isChasingToy，取最新快照避免回写过期的「追玩具中」状态胶囊
+        refreshUI(with: stateStore.snapshot(), headpatTriggered: !effect.isTooFull)
+    }
+
+    func handleBubbleAction(_ action: BubbleActionKind) {
+        guard action.matches(persona: config.personaVoice) else { return }
+        handleTriggerCharacterTreat()
     }
 
     func handleToggleToy(_ mode: PetToyMode) {

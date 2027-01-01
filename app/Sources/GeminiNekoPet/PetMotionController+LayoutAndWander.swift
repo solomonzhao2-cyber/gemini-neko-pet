@@ -12,6 +12,7 @@ extension PetMotionController {
             petPanel.setFrameOrigin(origin)
             setFacingLeft(false, dt: dt)
             onRepositionBubble()
+            updateIdleStrollHomeX()
             return
         }
         resetPositionToBottomRight(dt: dt, persist: false)
@@ -27,6 +28,7 @@ extension PetMotionController {
 
     /// 80ms 节流期间的轻量实时缩放（无动画脚底锚定，不触发全量 UI 刷新与写盘）
     func applyLiveScale(_ scale: Double) {
+        cancelIdleStroll()
         config.petScale = PetPositionGeometry.clampScale(scale)
         resizePanelForCurrentMode(animated: false)
         if windowSittingTracker.isAttached {
@@ -35,6 +37,7 @@ extension PetMotionController {
     }
 
     func resetPositionToBottomRight(dt: TimeInterval, persist: Bool = true) {
+        cancelIdleStroll()
         if windowSittingTracker.isAttached {
             windowSittingTracker.detach()
             onWindowSittingChanged?(false, nil)
@@ -56,6 +59,7 @@ extension PetMotionController {
         petPanel.setFrameOrigin(origin)
         setFacingLeft(false, dt: dt)
         onRepositionBubble()
+        updateIdleStrollHomeX()
         if persist {
             saveCurrentPositionIfStable()
         }
@@ -88,6 +92,7 @@ extension PetMotionController {
 
     /// 脚底中点锚定平滑缩放并自动夹紧屏幕可见边界
     func resizePanelForCurrentMode(animated: Bool) {
+        cancelIdleStroll()
         let targetSize = Self.panelSize(
             for: config,
             animatesChibi: viewModel.animatesChibi,
@@ -292,6 +297,7 @@ extension PetMotionController {
             Task { @MainActor in
                 self?.onRepositionBubble()
                 self?.saveCurrentPositionIfStable()
+                self?.updateIdleStrollHomeX()
             }
         }
     }

@@ -20,6 +20,7 @@ final class PetWindowController {
     private let onToyModeChanged: (PetToyMode) -> Void
     private let onToyCaught: (String) -> Void
     let onTapBubble: () -> Void
+    let onBubbleAction: (BubbleActionKind) -> Void
     let onBubbleExpired: () -> Void
     let onRenderStatusChanged: (String) -> Void
 
@@ -72,7 +73,7 @@ final class PetWindowController {
     var isPetPanelShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && !isRoomEdgeDocked }
     var isEdgeDockShouldBeVisible: Bool { !visibilityState.isEffectivelyHidden && isCozyRoomActive && isRoomEdgeDocked }
 
-    static let bubblePanelSize = NSSize(width: 288, height: 148)
+    static let bubblePanelSize = NSSize(width: 288, height: 172)
 
     var currentPetFrame: NSRect { petPanel.frame }
     var activeToyMode: PetToyMode { toyController.mode }
@@ -104,6 +105,7 @@ final class PetWindowController {
         onToyModeChanged: @escaping (PetToyMode) -> Void,
         onToyCaught: @escaping (String) -> Void,
         onTapBubble: @escaping () -> Void,
+        onBubbleAction: @escaping (BubbleActionKind) -> Void,
         onBubbleExpired: @escaping () -> Void,
         onRenderStatusChanged: @escaping (String) -> Void
     ) {
@@ -123,6 +125,7 @@ final class PetWindowController {
         self.onToyModeChanged = onToyModeChanged
         self.onToyCaught = onToyCaught
         self.onTapBubble = onTapBubble
+        self.onBubbleAction = onBubbleAction
         self.onBubbleExpired = onBubbleExpired
         self.onRenderStatusChanged = onRenderStatusChanged
 
@@ -191,6 +194,37 @@ final class PetWindowController {
         trackingCoordinator.onContinuousPetting = { [weak self] in
             self?.onContinuousPetting()
         }
+        motionController.onMotionFramesReady = { [weak self] in
+            self?.trackingCoordinator.kickLite()
+        }
+        motionController.isIdleStrollAllowedProvider = { [weak self] in
+            guard let self else { return false }
+            return self.viewModel.animatesChibi
+                && !self.visibilityState.isEffectivelyHidden
+                && self.viewModel.activeSeat == .none
+                && self.toyController.mode == .none
+                && !self.viewModel.isHuggingToy
+                && !self.config.interactionLocked
+                && self.viewModel.snapshot.bubble == nil
+                && self.viewModel.snapshot.mood == .idle
+                && !self.viewModel.snapshot.previewSleepy
+                && !self.viewModel.snapshot.hasBlockingErrorOrWaitingForAutonomy
+                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
+        motionController.isThinkingPaceAllowedProvider = { [weak self] in
+            guard let self else { return false }
+            return self.viewModel.animatesChibi
+                && !self.visibilityState.isEffectivelyHidden
+                && self.viewModel.activeSeat == .none
+                && self.toyController.mode == .none
+                && !self.viewModel.isHuggingToy
+                && !self.config.interactionLocked
+                && self.viewModel.snapshot.bubble == nil
+                && self.viewModel.snapshot.mood == .thinking
+                && !self.viewModel.snapshot.previewSleepy
+                && !self.viewModel.snapshot.hasBlockingErrorOrWaitingForAutonomy
+                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
         toyController.onStepChaseTarget = { [weak self] target, isYarnBall, dt in
             guard let self else { return }
             self.motionController.stepToyChase(target, isYarnBall: isYarnBall, dt: dt)
@@ -198,6 +232,8 @@ final class PetWindowController {
                 self.toyController.setFeatherHeld(self.motionController.isHoldingFeather)
                 if let push = self.motionController.featherPush { self.toyController.pushFeather(push) }
             } else {
+                // 切到走 ChibiHopChase 兜底的角色（如大肥鱼）时立刻归还羽毛可见态，防隐身卡死
+                if !isYarnBall { self.toyController.setFeatherHeld(false) }
                 self.toyController.evaluateCatch(petFrame: self.petPanel.frame)
             }
         }
@@ -264,7 +300,11 @@ final class PetWindowController {
         viewModel.renderMode = newConfig.renderMode
         if newConfig.renderMode != .lite { stopPlay() }
         viewModel.animatesChibi = savedConfig.animatesChibi
-        syncLiteMode()
+        let shouldCancelMotion = modeChanged || reloadRenderer || displayModeChanged || scaleChanged || newConfig.interactionLocked
+        syncLiteMode(cancelActiveMotion: shouldCancelMotion)
+        if modeChanged {
+            trackingCoordinator.resetLiteIdleState()
+        }
         viewModel.displayMode = newConfig.displayMode
         if displayModeChanged { viewModel.isRoomCloseUp = false }
         viewModel.roomWindowSizePreset = newConfig.roomWindowSizePreset
@@ -344,13 +384,132 @@ final class PetWindowController {
         }
     }
 
+    /// 报信语音命中动作台词时，临时切换到对应招牌动画（如抱尾巴 / 吃大米饭 / 顶锅干饭）
+    func triggerVoiceMatchedPose(
+        _ pose: LitePose,
+        duration: TimeInterval = 7.0,
+        allowInStaticLite: Bool = false,
+        isUserTreat: Bool = false,
+        allowDuringWaiting: Bool = false
+    ) {
+        let isWhaleEating = config.personaVoice == .whale && (pose == .special || pose == .special2)
+        let effectiveDuration = isWhaleEating ? max(duration, VoicePoseOverridePolicy.whaleBowlFinishDuration) : duration
+        trackingCoordinator.triggerVoicePoseOverride(
+            pose,
+            duration: effectiveDuration,
+            allowInStaticLite: allowInStaticLite,
+            isUserTreat: isUserTreat,
+            allowDuringWaiting: allowDuringWaiting,
+            mainClipLoops: !isWhaleEating
+        )
+    }
+
+    /// 收到无动作匹配的新通知/摸头时清除残留的旧语音姿势覆写；force=false 时不误清用户主动点的加饭/投喂
+    func clearVoiceMatchedPose(force: Bool = false) {
+        trackingCoordinator.clearVoicePoseOverride(force: force)
+    }
+
+    /// 用户主动触发角色专属投喂/互动（统一唤醒、收起玩具/坐具、处理大肥鱼吃米饭与猫娘喂小鱼干全流程及吃撑拒绝）
+    func triggerCharacterTreatFeedback(
+        pose: LitePose,
+        duration: TimeInterval,
+        isTooFull: Bool = false,
+        isUpgraded: Bool = false
+    ) {
+        wakeFromUser()
+        viewModel.lastPokeRegion = "head"
+        if config.renderMode == .vrm && viewModel.isLive2DActive {
+            _ = wakeFromLoungeNapIfNeeded()
+            playChatEmotion(isTooFull ? .shy : .happy, duration: min(duration, isTooFull ? 3.5 : 6.0))
+            return
+        }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let persona = config.personaVoice
+        if isTooFull {
+            stopToy()
+            if viewModel.activeSeat != .none {
+                viewModel.activeSeat = .none
+            }
+            let fullClip = (persona == .neko) ? VoicePoseOverridePolicy.nekoTooFullClip : VoicePoseOverridePolicy.whaleTooFullClip
+            let useFullAnim = (persona == .whale || persona == .neko) && viewModel.animatesChibi && !reduceMotion
+            trackingCoordinator.triggerVoicePoseOverride(
+                .idle,
+                duration: fullClip.duration,
+                allowInStaticLite: true,
+                isUserTreat: true,
+                introClipName: useFullAnim ? fullClip.clipName : nil,
+                introDuration: useFullAnim ? fullClip.duration : 0,
+                mainClipLoops: true
+            )
+            return
+        }
+
+        // 在收起玩具/坐具前读取当前是否正捧着碗或啃着鱼干（有玩具或坐具时本就未持食物，结果同样为 false）
+        let isWhale = persona == .whale
+        let isNeko = persona == .neko
+        let introClip: VoicePoseOverridePolicy.TreatIntroClip?
+        let mainClipName: String?
+        let mainFinishDuration: TimeInterval?
+
+        if isWhale, viewModel.animatesChibi, !reduceMotion {
+            let bowlState = trackingCoordinator.currentWhaleBowlState()
+            introClip = VoicePoseOverridePolicy.whaleTreatIntroClip(
+                wasHoldingBowl: bowlState.holding,
+                wasWearingPot: bowlState.wearingPot,
+                targetIsUpgraded: pose == .special2
+            )
+            mainClipName = nil
+            mainFinishDuration = VoicePoseOverridePolicy.whaleBowlFinishDuration
+        } else if isNeko, viewModel.animatesChibi, !reduceMotion {
+            let fishState = trackingCoordinator.currentNekoFishState()
+            introClip = VoicePoseOverridePolicy.nekoTreatIntroClip(
+                wasHoldingFish: fishState.holding,
+                wasHoldingBigFish: fishState.holdingBigFish,
+                targetIsUpgraded: isUpgraded
+            )
+            mainClipName = VoicePoseOverridePolicy.nekoMainFishClipName(isUpgraded: isUpgraded)
+            mainFinishDuration = VoicePoseOverridePolicy.nekoMainFishDuration(isUpgraded: isUpgraded)
+        } else {
+            introClip = nil
+            mainClipName = nil
+            mainFinishDuration = isWhale
+                ? VoicePoseOverridePolicy.whaleBowlFinishDuration
+                : (isNeko ? VoicePoseOverridePolicy.nekoMainFishDuration(isUpgraded: isUpgraded) : nil)
+        }
+
+        stopToy()
+        if viewModel.activeSeat != .none {
+            viewModel.activeSeat = .none
+        }
+        let totalDuration: TimeInterval
+        if let introClip, let mainFinishDuration {
+            totalDuration = introClip.duration + mainFinishDuration
+        } else if let mainFinishDuration {
+            totalDuration = max(duration, mainFinishDuration)
+        } else {
+            totalDuration = duration
+        }
+        trackingCoordinator.triggerVoicePoseOverride(
+            pose,
+            duration: totalDuration,
+            allowInStaticLite: true,
+            isUserTreat: true,
+            introClipName: introClip?.clipName,
+            introDuration: introClip?.duration ?? 0,
+            mainClipName: mainClipName,
+            mainClipLoops: !(isWhale || isNeko)
+        )
+    }
+
     /// 玩具和坐具只在 2D 模式里玩；3D 当摆件
     private var canPlay: Bool { config.renderMode == .lite && !visibilityState.isEffectivelyHidden }
 
     func toggleToy(_ mode: PetToyMode) {
+        motionController.cancelIdleStroll()
         if toyController.mode == mode || mode == .none {
             toyController.stop()
         } else if canPlay {
+            trackingCoordinator.clearVoicePoseOverride(force: true)
             // 直切不同玩具时先完整收口旧玩具（落回高度、重置羽毛/抓球状态），再开启新玩具
             if toyController.mode != .none {
                 toyController.stop()
@@ -367,9 +526,11 @@ final class PetWindowController {
 
     /// 坐上月亮或秋千；再点一次下来
     func toggleSeat(_ kind: PetAerialSeatKind) {
+        motionController.cancelIdleStroll()
         if viewModel.activeSeat == kind || kind == .none {
             viewModel.activeSeat = .none
         } else if canPlay {
+            trackingCoordinator.clearVoicePoseOverride(force: true)
             toyController.stop()
             viewModel.activeSeat = kind
         }
@@ -377,6 +538,7 @@ final class PetWindowController {
     }
 
     private func stopPlay() {
+        motionController.cancelIdleStroll()
         toyController.stop()
         viewModel.activeSeat = .none
     }
@@ -576,6 +738,7 @@ final class PetWindowController {
     func resetPositionToBottomRight() {
         toyController.stop()
         motionController.resetPositionToBottomRight(dt: PetTrackingCoordinator.trackingTickSeconds)
+        trackingCoordinator.kickLite()
     }
 
     func closeAll() {

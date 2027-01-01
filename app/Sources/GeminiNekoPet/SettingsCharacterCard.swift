@@ -8,6 +8,7 @@ enum PetCharacter: String, CaseIterable, Identifiable {
     case gemini
     case claude
     case gpt
+    case deepseek
     case upcoming
 
     var id: String { rawValue }
@@ -20,7 +21,15 @@ enum PetCharacter: String, CaseIterable, Identifiable {
         case .gemini: return "Gemini"
         case .claude: return "Claude"
         case .gpt: return "GPT"
+        case .deepseek: return "大肥鱼"
         case .upcoming: return "敬请期待"
+        }
+    }
+
+    var tooltipTitle: String {
+        switch self {
+        case .deepseek: return "大肥鱼（DeepSeek 鲸娘）"
+        default: return title
         }
     }
 
@@ -30,6 +39,7 @@ enum PetCharacter: String, CaseIterable, Identifiable {
         case .gemini: return VRMModelCatalog.defaultModelFilename
         case .claude: return PersonaVoice.ladyModelFilename
         case .gpt: return PersonaVoice.dragonModelFilename
+        case .deepseek: return PersonaVoice.whaleModelFilename
         case .upcoming: return nil
         }
     }
@@ -37,7 +47,7 @@ enum PetCharacter: String, CaseIterable, Identifiable {
     /// 这个角色有没有这种模式；没有的在设置里灰掉
     func supports(_ mode: RenderMode) -> Bool {
         switch self {
-        case .gemini, .claude, .gpt: return true
+        case .gemini, .claude, .gpt, .deepseek: return true
         case .upcoming: return false
         }
     }
@@ -48,6 +58,7 @@ enum PetCharacter: String, CaseIterable, Identifiable {
         case .neko: return .gemini
         case .lady: return .claude
         case .dragon: return .gpt
+        case .whale: return .deepseek
         }
     }
 
@@ -61,6 +72,7 @@ enum PetCharacter: String, CaseIterable, Identifiable {
             ]
         case .claude: return [PetSkin(title: "日常", modelFilename: PersonaVoice.ladyModelFilename, imageStem: "claude_daily")]
         case .gpt: return [PetSkin(title: "日常", modelFilename: PersonaVoice.dragonModelFilename, imageStem: "gpt_daily")]
+        case .deepseek: return [PetSkin(title: "日常", modelFilename: PersonaVoice.whaleModelFilename, imageStem: "deepseek_daily")]
         case .upcoming: return []
         }
     }
@@ -75,6 +87,7 @@ enum PetCharacter: String, CaseIterable, Identifiable {
         case .gemini: image = PetAssetLoader.loadStageImage(folder: "gemini", stem: "idle")
         case .claude: image = PetAssetLoader.loadStageImage(folder: "claude", stem: "idle")
         case .gpt: image = PetAssetLoader.loadStageImage(folder: "gpt", stem: "idle")
+        case .deepseek: image = PetAssetLoader.loadStageImage(folder: "deepseek", stem: "idle")
         case .upcoming: image = PetAssetLoader.loadStageImage(folder: "coming", stem: "silhouette")
         }
         Self.portraitCache[self] = image
@@ -112,6 +125,7 @@ struct CharacterSettingsCard: View {
                     let path = modelPath(of: character)
                     PortraitTile(
                         title: character.title,
+                        helpText: character.tooltipTitle,
                         image: character.portrait,
                         note: note(for: character, path: path),
                         isSelected: isSelected(character, path: path),
@@ -148,7 +162,11 @@ struct CharacterSettingsCard: View {
     private func note(for character: PetCharacter, path: String?) -> String {
         if character.modelFilename == nil { return "" }
         if path == nil { return "缺模型文件" }
-        return isSelected(character, path: path) ? "使用中" : "点击使用"
+        let active = isSelected(character, path: path)
+        if character == .deepseek {
+            return active ? "DeepSeek · 使用中" : "DeepSeek"
+        }
+        return active ? "使用中" : "点击使用"
     }
 }
 
@@ -216,6 +234,7 @@ struct SkinSettingsCard: View {
 
 private struct PortraitTile: View {
     let title: String
+    var helpText: String? = nil
     let image: NSImage?
     var systemImage = "person.fill"
     let note: String
@@ -229,7 +248,7 @@ private struct PortraitTile: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 portrait
-                    .frame(height: 104)
+                    .frame(height: 94)
                     .opacity(isReady ? 1 : 0.4)
                 Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -239,8 +258,11 @@ private struct PortraitTile: View {
                 Text(note.isEmpty ? " " : note)
                     .font(.system(size: 10))
                     .foregroundStyle(isSelected ? NekoTheme.accentBright(for: colorScheme) : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 4)
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -254,8 +276,8 @@ private struct PortraitTile: View {
         }
         .buttonStyle(NekoPressButtonStyle(scale: 0.98))
         .disabled(!isReady)
-        .help(title)
-        .accessibilityLabel(note.isEmpty ? title : "\(title)，\(note)")
+        .help(helpText ?? title)
+        .accessibilityLabel(note.isEmpty ? (helpText ?? title) : "\(helpText ?? title)，\(note)")
     }
 
     @ViewBuilder private var portrait: some View {

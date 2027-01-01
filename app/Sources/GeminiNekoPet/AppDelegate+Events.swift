@@ -206,6 +206,7 @@ extension AppDelegate {
         let cue = effect.soundCue ?? .completion
         let phraseKey = effect.voicePhraseKey
         let voiceText = effect.voiceText
+        let targetBubbleID = effect.bubble?.id
         let convPrefix = String(conversationId.prefix(8))
         let token = UUID()
         // WHY-NOT: 必须用值类型 UUID 令牌比对，严禁在闭包内捕获 workItem 自身导致永久循环引用泄漏。
@@ -233,7 +234,15 @@ extension AppDelegate {
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_frontmost_muted\n")
             case .play:
                 self.appendAuditLine("\(ts) kind=audio_gate conv=\(convPrefix) gate=deferred_played cue=\(cue.rawValue)\n")
-                self.voiceEngine.playEffect(cue: cue, phraseKey: phraseKey, text: voiceText)
+                if !self.config.voiceEnabled || !self.config.shouldPlaySound(for: cue) {
+                    self.windowController?.clearVoiceMatchedPose()
+                }
+                self.voiceEngine.playEffect(
+                    cue: cue,
+                    phraseKey: phraseKey,
+                    text: voiceText,
+                    targetBubbleID: targetBubbleID
+                )
             }
         }
         pendingCompletionSoundItems[conversationId] = (token: token, item: workItem)
@@ -328,10 +337,16 @@ extension AppDelegate {
             headpatTriggered: headpatTriggered
         )
         if !suppressAudio, let cue = effect.soundCue {
+            if cue == .attention || cue == .apology {
+                windowController?.clearVoiceMatchedPose(force: true)
+            } else if !config.voiceEnabled || !config.shouldPlaySound(for: cue) || effect.voicePhraseKey == nil {
+                windowController?.clearVoiceMatchedPose(force: false)
+            }
             voiceEngine.playEffect(
                 cue: cue,
                 phraseKey: effect.voicePhraseKey,
-                text: effect.voiceText
+                text: effect.voiceText,
+                targetBubbleID: effect.bubble?.id
             )
         }
     }
@@ -361,6 +376,7 @@ extension AppDelegate {
             refreshUI(with: effect.snapshot)
             return
         }
+        windowController?.clearVoiceMatchedPose(force: true)
         windowController?.triggerNativePoke(region: region)
         applyEffect(effect, headpatTriggered: true)
     }
@@ -384,13 +400,15 @@ extension AppDelegate {
 
     /// 设置页无害试播：只切换展示态并播对应提示音/语音，不走真实事件管线、不记日志、不改动养成或未读
     private func playPreview(_ kind: PetStateStore.PreviewKind) {
+        windowController?.clearVoiceMatchedPose(force: true)
         let effect = stateStore.preview(kind)
         refreshUI(with: effect.snapshot)
         if let cue = effect.soundCue {
             voiceEngine.playEffect(
                 cue: cue,
                 phraseKey: effect.voicePhraseKey,
-                text: effect.voiceText
+                text: effect.voiceText,
+                targetBubbleID: effect.bubble?.id
             )
         }
     }
@@ -444,6 +462,7 @@ extension AppDelegate {
             windowController?.triggerNativePoke(region: "head")
         }
         if !effect.debounced {
+            windowController?.clearVoiceMatchedPose(force: true)
             applyEffect(effect, headpatTriggered: true)
         } else {
             refreshUI(with: effect.snapshot, headpatTriggered: true)

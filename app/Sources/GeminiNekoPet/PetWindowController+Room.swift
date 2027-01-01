@@ -162,9 +162,14 @@ extension PetWindowController {
     }
 
     func handleScreenParametersChanged() {
+        motionController.cancelIdleStroll()
+        motionController.clearIdleStrollHomeX()
         if isRoomEdgeDocked {
             roomEdgeDockController.repositionOnAvailableScreen()
+        } else if !isCozyRoomActive {
+            motionController.clampPanelToAvailableScreen()
         }
+        trackingCoordinator.kickLite()
     }
 
     private static func rect2D(from rect: NSRect) -> ScreenRect2D {

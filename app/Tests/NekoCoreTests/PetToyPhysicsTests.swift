@@ -117,7 +117,10 @@ struct PetToyPhysicsTests {
         let size = CGSize(width: 170, height: 210)
         for persona in [PersonaVoice.neko, .lady, .dragon] {
             for x: CGFloat in [40, 300, 640, 700, 760, 1100, 1400] {
-                var chase = persona.makeToyChase()
+                guard var chase = persona.makeToyChase() else {
+                    Issue.record("\(persona) 应提供专用追玩具状态机")
+                    continue
+                }
                 var at = CGPoint(x: 615, y: 8)
                 var ball = YarnBallState(position: CGPoint(x: x, y: 130), isGrabbedByUser: true, swatCooldownRemaining: YarnBallPhysics.pickUpGraceSeconds)
                 var isCaught = false
@@ -128,6 +131,22 @@ struct PetToyPhysicsTests {
                 }
                 #expect(isCaught, "\(persona) 够不到 x=\(x)")
             }
+        }
+        // 大肥鱼（.whale）首期走 ChibiHopChase 兜底，同样应能蹦跳够到毛线球
+        #expect(PersonaVoice.whale.makeToyChase() == nil)
+        for x: CGFloat in [40, 700, 1400] {
+            var hop = ChibiHopChase()
+            var at = CGPoint(x: 615, y: 8)
+            var ball = YarnBallState(position: CGPoint(x: x, y: 130), isGrabbedByUser: true, swatCooldownRemaining: YarnBallPhysics.pickUpGraceSeconds)
+            var isCaught = false
+            let bounds = visible.insetBy(dx: 8, dy: 8)
+            for _ in 0..<(30 * 20) where !isCaught {
+                ball = YarnBallPhysics.step(state: ball, visibleFrame: visible, dt: 1.0 / 30)
+                let desired = CGPoint(x: ball.position.x - size.width * 0.5, y: bounds.minY)
+                at = hop.step(origin: at, desired: desired, size: size, bounds: bounds, dt: 1.0 / 30)
+                isCaught = YarnBallPhysics.canCatch(state: ball, petFrame: CGRect(origin: CGPoint(x: at.x, y: at.y + hop.lift), size: size))
+            }
+            #expect(isCaught, "大肥鱼 ChibiHopChase 够不到 x=\(x)")
         }
     }
 }

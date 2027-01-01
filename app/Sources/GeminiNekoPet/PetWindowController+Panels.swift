@@ -93,12 +93,31 @@ extension PetWindowController {
     }
 
     /// 换图和换计时方式都要赶在重新渲染之前（3D 加载失败临时回退 2D 时同样改由事件驱动的 LitePetDirector 接管）
-    func syncLiteMode() {
+    func syncLiteMode(cancelActiveMotion: Bool = true) {
+        let personaChanged = assetLoader.litePersona != config.personaVoice
         assetLoader.litePersona = config.personaVoice
-        if !viewModel.chaseFrames.isEmpty || toyController.mode != .none {
+        let mustCancelMotion = cancelActiveMotion || personaChanged || !viewModel.animatesChibi || config.renderMode != .lite
+        if mustCancelMotion {
+            motionController.cancelIdleStroll()
+        }
+        if (personaChanged || cancelActiveMotion || config.renderMode != .lite),
+           (!viewModel.chaseFrames.isEmpty || toyController.mode != .none) {
+            // 换角/切模式前先归零跳跃 lift 并释放羽毛抓取态，避免切到兜底蹦跳角色时窗口悬空或羽毛隐身；
+            // 修改音量/久坐等无关配置时跳过此段，避免玩玩具期间主线程同步重解码 36 帧
+            motionController.restToyChase()
+            toyController.setFeatherHeld(false)
             viewModel.chaseFrames = toyController.mode == .none ? [:] : PetAssetLoader.chaseFrames(for: config.personaVoice)
         }
         trackingCoordinator.setLiteMode(config.renderMode == .lite || viewModel.isVRMFailedFallback)
+        if personaChanged {
+            trackingCoordinator.clearVoicePoseOverride(force: true)
+            trackingCoordinator.resetLiteIdleState()
+            motionController.clearThinkingPaceCooldown()
+        } else if !viewModel.animatesChibi {
+            trackingCoordinator.clearNonStaticVoicePoseOverride()
+            trackingCoordinator.resetLiteIdleState()
+            motionController.clearThinkingPaceCooldown()
+        }
     }
 
     private func fallbackToSprite(status: String) {
@@ -138,6 +157,10 @@ extension PetWindowController {
 
         let overlay = PetInteractiveOverlayView(frame: root.bounds)
         overlay.autoresizingMask = [.width, .height]
+        overlay.onMouseDown = { [weak self] in
+            self?.motionController.cancelIdleStroll()
+            self?.trackingCoordinator.kickLite()
+        }
         overlay.onTap = { [weak self] nx, nyTopDown in
             self?.handleOverlayClick(nx: nx, nyTopDown: nyTopDown, isDoubleClick: false)
         }
@@ -243,15 +266,14 @@ extension PetWindowController {
     }
 
     func setupBubblePanel() {
-        let container = BubbleInteractiveContainerView(frame: NSRect(origin: .zero, size: Self.bubblePanelSize))
-        container.onTap = { [weak self] in
-            self?.onTapBubble()
-        }
-        let hosting = NSHostingView(rootView: BubbleContentView(viewModel: viewModel))
-        hosting.frame = container.bounds
+        let hosting = NSHostingView(rootView: BubbleContentView(
+            viewModel: viewModel,
+            onTapBubble: onTapBubble,
+            onBubbleAction: onBubbleAction
+        ))
+        hosting.frame = NSRect(origin: .zero, size: Self.bubblePanelSize)
         hosting.autoresizingMask = [.width, .height]
-        container.addSubview(hosting)
-        bubblePanel.contentView = container
+        bubblePanel.contentView = hosting
     }
 
     func syncBubbleVisibility() {
@@ -281,11 +303,17 @@ extension PetWindowController {
         var x = petFrame.midX - bubbleSize.width / 2.0
         var y = petFrame.maxY - topOverlap
 
+        var flippedBelow = false
         if let visible = (PetPositionStore.screenContaining(petFrame: petFrame) ?? NSScreen.screens.first)?.visibleFrame {
             x = max(visible.minX + 8.0, min(x, visible.maxX - bubbleSize.width - 8.0))
-            if y + bubbleSize.height > visible.maxY - 8.0 {
+            // 用完整面板高度判顶边翻转，杜绝透明 .statusBar 顶边探入系统菜单栏；下翻时切顶对齐消除短气泡断层
+            if y + bubbleSize.height > visible.maxY - 4.0 {
                 y = max(visible.minY + 8.0, petFrame.minY - bubbleSize.height + bottomOverlap)
+                flippedBelow = true
             }
+        }
+        if viewModel.isBubbleFlippedBelow != flippedBelow {
+            viewModel.isBubbleFlippedBelow = flippedBelow
         }
 
         bubblePanel.setFrameOrigin(NSPoint(x: x, y: y))

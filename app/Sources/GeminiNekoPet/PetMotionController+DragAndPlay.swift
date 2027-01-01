@@ -11,6 +11,7 @@ extension PetMotionController {
             return
         }
         let wasDragging = isDraggingPet
+        cancelIdleStroll()
         isDraggingPet = true
         isFalling = false
         isEdgePeeking = false
@@ -56,6 +57,7 @@ extension PetMotionController {
         if config.renderMode == .lite || viewModel.isVRMFailedFallback {
             snapToNearestScreenEdgeIfClose()
             saveCurrentPositionIfStable()
+            updateIdleStrollHomeX()
             return
         }
 
@@ -97,15 +99,15 @@ extension PetMotionController {
     /// 正在追玩具时该画成什么样；没在玩就是 nil
     var toyChaseState: SpriteRenderState? {
         guard isToyActiveProvider?() == true else { return nil }
-        if usesPlayfulChase {
-            let side: CGFloat = playfulChase.facingLeft ? -1 : 1
+        if usesPlayfulChase, let chase = playfulChase {
+            let side: CGFloat = chase.facingLeft ? -1 : 1
             return SpriteRenderState(
-                pose: playfulChase.isAirborne ? .leap : .ready,
-                scaleX: 1 / sqrt(playfulChase.stretch),
-                scaleY: playfulChase.stretch,
-                rotationDeg: playfulChase.lean * Double(side),
+                pose: chase.isAirborne ? .leap : .ready,
+                scaleX: 1 / sqrt(chase.stretch),
+                scaleY: chase.stretch,
+                rotationDeg: chase.lean * Double(side),
                 facingScaleX: side,
-                chaseFrame: playfulChase.frameName
+                chaseFrame: chase.frameName
             )
         }
         let facing: CGFloat = hopChase.facingLeft ? -1 : 1
@@ -125,8 +127,9 @@ extension PetMotionController {
             playfulChase = chasePersona.makeToyChase()
             return
         }
-        // 玩到一半换了角色，动作也要跟着换
+        // 玩到一半换了角色，先落回地面再切状态机，避免悬空 lift 泄漏
         if chasePersona != config.personaVoice {
+            restToyChase()
             chasePersona = config.personaVoice
             playfulChase = chasePersona.makeToyChase()
         }
@@ -136,13 +139,14 @@ extension PetMotionController {
         guard let visible = hostScreen?.visibleFrame else { return }
         let bounds = visible.insetBy(dx: CGFloat(config.screenEdgeMargin), dy: CGFloat(config.screenEdgeMargin))
         let frame = petPanel.frame
-        if usesPlayfulChase {
-            guard !isBusy || playfulChase.isAirborne else { return }
-            let ground = CGPoint(x: frame.minX, y: frame.minY - playfulChase.lift)
+        if usesPlayfulChase, var chase = playfulChase {
+            guard !isBusy || chase.isAirborne else { return }
+            let ground = CGPoint(x: frame.minX, y: frame.minY - chase.lift)
             // 素材 540×620，显示时占窗口九成
             let scale = min(frame.width * 0.9 / 540, frame.height * 0.9 / 620)
-            let next = playfulChase.step(ground: ground, toy: target, size: frame.size, bounds: bounds, scale: scale, canJump: !isYarnBall, dt: dt)
-            let origin = CGPoint(x: next.x, y: next.y + playfulChase.lift)
+            let next = chase.step(ground: ground, toy: target, size: frame.size, bounds: bounds, scale: scale, canJump: !isYarnBall, dt: dt)
+            playfulChase = chase
+            let origin = CGPoint(x: next.x, y: next.y + chase.lift)
             if origin != frame.origin {
                 petPanel.setFrameOrigin(origin)
                 onRepositionBubble()
@@ -164,26 +168,28 @@ extension PetMotionController {
     }
 
     func restToyChase() {
-        let lift = usesPlayfulChase ? playfulChase.lift : hopChase.lift
+        let lift = usesPlayfulChase ? (playfulChase?.lift ?? 0) : hopChase.lift
         if lift > 0 {
             petPanel.setFrameOrigin(CGPoint(x: petPanel.frame.minX, y: petPanel.frame.minY - lift))
             onRepositionBubble()
         }
-        playfulChase.rest()
-        if !usesPlayfulChase {
-            hopChase = ChibiHopChase()
+        if var chase = playfulChase {
+            chase.rest()
+            playfulChase = chase
         }
+        hopChase = ChibiHopChase()
     }
 
     /// 玩具收起：落回地上停住，记住位置
     func finishToyChase() {
-        let lift = usesPlayfulChase ? playfulChase.lift : hopChase.lift
+        let lift = usesPlayfulChase ? (playfulChase?.lift ?? 0) : hopChase.lift
         if lift > 0 {
             petPanel.setFrameOrigin(CGPoint(x: petPanel.frame.minX, y: petPanel.frame.minY - lift))
         }
         playfulChase = chasePersona.makeToyChase()
         hopChase = ChibiHopChase()
         saveCurrentPositionIfStable()
+        updateIdleStrollHomeX()
     }
 
     /// 松手后判断：若悬空高于桌面底边 > 26pt 或带有抛掷初速，则进入抛物线抛掷物理。

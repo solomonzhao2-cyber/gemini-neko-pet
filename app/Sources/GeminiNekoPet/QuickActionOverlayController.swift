@@ -22,6 +22,8 @@ final class QuickActionViewModel {
     var isLoungingOnSofa: Bool = false
     var isNappingOnSofa: Bool = false
     var isCloseUp: Bool = false
+    var personaVoice: PersonaVoice = .neko
+    var dailyTreatCount: Int = 0
     /// WHY-NOT: 纯 CLT 无 SwiftUIMacros，悬停高亮 ID 归口 @Observable，并在 hide() 时清空防止下次打开残留。
     var hoveredTileID: String?
     /// 从右键打开时总是回到第一层
@@ -45,6 +47,7 @@ struct QuickActionCallbacks {
     let onToggleSofaSit: () -> Void
     let onToggleSofaNap: () -> Void
     let onOpenQuickChat: () -> Void
+    let onTriggerCharacterTreat: () -> Void
     let onToggleCloseUp: () -> Void
     /// 去客厅 / 卧室；nil 表示回到桌面
     let onGoToPlace: (RoomSceneKind?) -> Void
@@ -87,7 +90,9 @@ final class QuickActionOverlayController {
         activeAerialSeat: PetAerialSeatKind,
         isLoungingOnSofa: Bool,
         isNappingOnSofa: Bool,
-        isCloseUp: Bool
+        isCloseUp: Bool,
+        personaVoice: PersonaVoice,
+        dailyTreatCount: Int
     ) {
         let listChanged = viewModel.snapshot.conversations.map(\.id) != snapshot.conversations.map(\.id)
             || viewModel.snapshot.unreadCount != snapshot.unreadCount
@@ -103,6 +108,8 @@ final class QuickActionOverlayController {
         viewModel.isLoungingOnSofa = isLoungingOnSofa
         viewModel.isNappingOnSofa = isNappingOnSofa
         viewModel.isCloseUp = isCloseUp
+        viewModel.personaVoice = personaVoice
+        viewModel.dailyTreatCount = dailyTreatCount
         if listChanged, let panel, panel.isVisible {
             resizeKeepingTop(panel)
         }
@@ -157,6 +164,7 @@ final class QuickActionOverlayController {
                 onToggleSofaSit: { [weak self] in self?.hide(); self?.callbacks.onToggleSofaSit() },
                 onToggleSofaNap: { [weak self] in self?.hide(); self?.callbacks.onToggleSofaNap() },
                 onOpenQuickChat: { [weak self] in self?.hide(); self?.callbacks.onOpenQuickChat() },
+                onTriggerCharacterTreat: { [weak self] in self?.hide(); self?.callbacks.onTriggerCharacterTreat() },
                 onToggleCloseUp: { [weak self] in self?.hide(); self?.callbacks.onToggleCloseUp() },
                 onGoToPlace: { [weak self] scene in self?.hide(); self?.callbacks.onGoToPlace(scene) },
                 onSelectMode: { [weak self] mode in self?.hide(); self?.callbacks.onSelectMode(mode) },

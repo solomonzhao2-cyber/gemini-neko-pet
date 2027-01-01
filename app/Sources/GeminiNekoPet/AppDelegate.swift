@@ -49,7 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var agentEventStats: [AgentKind: (count: Int, lastAt: Date)] = [:]
     var appearanceObservation: NSKeyValueObservation?
     var lastSignatureLineAt: Date = .distantPast
-    static let signatureLineCooldown: TimeInterval = 600
+    /// 招牌动作气泡与轻声配音冷却（3 分钟），保证能自然听见又绝不反复打扰
+    static let signatureLineCooldown: TimeInterval = 180
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 无 Dock 图标后台常驻双保险（配合 Info.plist LSUIElement=YES）
@@ -65,11 +66,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let connect = Bundle.main.resourceURL?.appendingPathComponent("connect", isDirectory: true) {
             ConnectKitInstaller.install(from: connect, to: NekoIPCDefaults.socketDirectoryURL.appendingPathComponent("connect", isDirectory: true))
         }
-        // 没选过角色，或选的模型已经停用、被删：换成 Gemini 娘。口吻和设置里的「使用中」都看这一项
+        // 没选过角色，或 3D 模式下所选模型缺失 / 停用老模型：换成 Gemini 娘；非 3D 模式保留内置 4 角色
         let models = vrmCatalog.scanModels().map(\.relativePath)
         if models.contains(VRMModelCatalog.defaultModelFilename) {
             if isFirstLaunch { config.renderMode = .vrm }
-            if isFirstLaunch || config.selectedVRMModel.map({ !models.contains($0) }) ?? true {
+            if VRMModelCatalog.shouldResetSelectedVRMModel(
+                selected: config.selectedVRMModel,
+                availableModels: models,
+                renderMode: config.renderMode,
+                isFirstLaunch: isFirstLaunch
+            ) {
                 config.selectedVRMModel = VRMModelCatalog.defaultModelFilename
             }
         }
@@ -95,6 +101,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let windowController = makePetWindowController(viewModel: viewModel)
         self.windowController = windowController
         windowController.onSignatureMove = { [weak self] pose in self?.speakSignatureLine(for: pose) }
+        voiceEngine.onVoiceClipStarted = { [weak self] relativePath, duration, targetBubbleID in
+            guard let self else { return }
+            let expectedPrefix = "\(self.config.personaVoice.voiceFolderName)/"
+            guard relativePath.hasPrefix(expectedPrefix) else { return }
+            if let pose = VoiceClipRotator.matchedPose(forVoiceRelativePath: relativePath) {
+                let holdDuration = max(6.5, duration + 3.5)
+                let allowDuringWaiting = VoiceClipRotator.allowsMatchedPoseDuringWaiting(forVoiceRelativePath: relativePath)
+                self.windowController?.triggerVoiceMatchedPose(
+                    pose,
+                    duration: holdDuration,
+                    allowInStaticLite: false,
+                    allowDuringWaiting: allowDuringWaiting
+                )
+            } else {
+                self.windowController?.clearVoiceMatchedPose()
+            }
+            if self.config.personaVoice == .whale,
+               let action = VoiceClipRotator.matchedBubbleAction(forVoiceRelativePath: relativePath),
+               let bubbleID = targetBubbleID,
+               let updated = self.stateStore.attachBubbleAction(
+                   action,
+                   toBubbleID: bubbleID,
+                   minRemainingDuration: max(duration + 3.0, 6.0)
+               ) {
+                self.refreshUI(with: updated)
+            }
+        }
         self.statusBarController = makeStatusBarController()
         self.settingsWindowController = makeSettingsWindowController(initialSnapshot: initialSnapshot)
         self.quickActionController = makeQuickActionController(initialSnapshot: initialSnapshot)
@@ -254,7 +287,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activeAerialSeat: aerialSeat,
             isLoungingOnSofa: windowController?.isLoungingOnSofa ?? false,
             isNappingOnSofa: windowController?.isNappingOnSofa ?? false,
-            isCloseUp: windowController?.isCloseUp ?? false
+            isCloseUp: windowController?.isCloseUp ?? false,
+            personaVoice: config.personaVoice,
+            dailyTreatCount: stateStore.dailyTreatCount(for: config.personaVoice)
         )
         settingsWindowController?.update(
             snapshot: snapshot,

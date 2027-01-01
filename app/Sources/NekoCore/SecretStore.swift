@@ -1,14 +1,13 @@
 import Darwin
 import Foundation
-import NekoCore
 
-enum SecretStoreError: Error, LocalizedError {
+public enum SecretStoreError: Error, LocalizedError {
     case directoryPermissionFailed(Int32)
     case createTempFailed(Int32)
     case writeFailed(Int32)
     case renameFailed(Int32)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .directoryPermissionFailed(let code):
             return "无法收紧凭据目录权限（错误码 \(code)）"
@@ -31,7 +30,7 @@ enum SecretStoreError: Error, LocalizedError {
 /// 1) 固定官方服务商（Gemini / DeepSeek / OpenAI）按 `.chat_secret_<provider>` 独立隔离存储；
 /// 2) 自定义/本地接口绑定 `.chat_secret`，仅在接口地址与已保存配置一致时读取，切离或换自定义地址时绝不把 A 服务器的密钥带给 B；
 /// 3) 老版本遗留的 `.chat_secret` 仅按已保存的 `config.quickChatBaseURL` 归属一次性迁移，绝不按设置页草稿切换误迁。
-enum SecretStore {
+public enum SecretStore {
     private static var defaultDirectoryURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/GeminiNekoPet", isDirectory: true)
@@ -73,7 +72,7 @@ enum SecretStore {
     }
 
     /// 读取指定接口地址对应的密钥（`savedBaseURL` 用于归属老文件迁移及校验 `.custom` 绑定边界）
-    static func loadAPIKey(
+    public static func loadAPIKey(
         for baseURL: String,
         savedBaseURL: String? = nil,
         directory: URL? = nil
@@ -99,7 +98,7 @@ enum SecretStore {
     }
 
     /// 设置页切换服务商标签时加载该服务商自己的密钥；`.custom` / `.local` 切入时不自动带出其他地址旧密钥
-    static func loadDraftAPIKey(
+    public static func loadDraftAPIKey(
         for provider: QuickChatProvider,
         savedBaseURL: String,
         directory: URL? = nil
@@ -121,7 +120,7 @@ enum SecretStore {
 
     /// 保存或清空指定接口的 API Key；写入失败时直接抛出，绝不向界面谎报保存成功
     @discardableResult
-    static func saveAPIKey(
+    public static func saveAPIKey(
         _ rawKey: String,
         for baseURL: String,
         replacing previousBaseURL: String,

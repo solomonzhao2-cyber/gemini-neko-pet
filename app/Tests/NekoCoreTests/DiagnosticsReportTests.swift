@@ -233,5 +233,6 @@ struct DiagnosticsReportTests {
         #expect(report.contains("recent_events (1):"))
         #expect(report.contains("conv=c1"))
         #expect(!report.contains("abc12345"))
+        #expect(DiagnosticsReportBuilder.classifyVRMModel(relativePath: "deepseek_whale.vrm") == "deepseek_whale.vrm")
     }
 }

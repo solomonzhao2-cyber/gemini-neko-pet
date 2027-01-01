@@ -40,6 +40,10 @@ final class PetViewModel {
     var isHuggingToy: Bool = false
     /// 追玩具的专用图，只在玩的时候放进内存；空的表示这个角色还没有
     var chaseFrames: [String: NSImage] = [:]
+    /// 动画版空闲散步与思考低头慢踱的按需预解码序列帧，与玩具缓存隔离，走完/打断立刻释放
+    var strollFrames: [String: NSImage] = [:]
+    /// 气泡是否贴屏顶下翻到桌宠下方（由 repositionBubbleRelativeToPet 按变化写入，控制顶/底对齐避免断层）
+    var isBubbleFlippedBelow: Bool = false
     var renderState: SpriteRenderState = SpriteRenderState()
     var fxClock: Double = 0.0
 
@@ -56,7 +60,7 @@ final class PetViewModel {
     }
 
     var currentSprite: NSImage? {
-        if let name = renderState.chaseFrame, let image = chaseFrames[name] { return image }
+        if let name = renderState.chaseFrame, let image = chaseFrames[name] ?? strollFrames[name] { return image }
         return spritePack.image(for: renderState.pose)
     }
 
@@ -143,23 +147,45 @@ struct PetRendererView: View {
         }
     }
 
+    private var activeChibiClip: (url: URL, loops: Bool, token: UInt64)? {
+        guard rs.chaseFrame == nil, viewModel.animatesChibi, !reduceMotion else { return nil }
+        if let oneShot = rs.oneShotClipName,
+           let url = viewModel.spritePack.extraClip(named: oneShot) {
+            return (url, false, rs.clipPlayToken)
+        }
+        if let clip = viewModel.spritePack.clip(for: rs.pose) {
+            return (clip, rs.clipLoops, rs.clipLoops ? 0 : rs.clipPlayToken)
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func spriteContent(width w: CGFloat, height h: CGFloat, anchor: UnitPoint) -> some View {
-        if rs.chaseFrame == nil, viewModel.animatesChibi, !reduceMotion, let clip = viewModel.spritePack.clip(for: rs.pose) {
-            ChibiAnimationView(url: clip, still: viewModel.currentSprite)
+        if let active = activeChibiClip {
+            ChibiAnimationView(
+                url: active.url,
+                still: viewModel.currentSprite,
+                loops: active.loops,
+                playToken: active.token
+            )
                 .frame(width: w * 0.90, height: h * 0.90)
                 .scaleEffect(x: rs.scaleX, y: rs.scaleY, anchor: anchor)
                 .offset(x: rs.offsetX, y: rs.offsetY - 2)
         } else if let sprite = viewModel.currentSprite {
-            // 走路帧 walk_1/walk_2 源图朝右，因此向左走时水平镜像；常规立绘亦随 facingScaleX 平滑转身
+            // 散步/思考踱步/追玩具源图均朝右，向左移动时水平镜像
             let effectiveScaleX = rs.scaleX * rs.facingScaleX
+            let suppressShadowForChibiMove = viewModel.animatesChibi && rs.chaseFrame != nil
             Image(nsImage: sprite)
                 .resizable()
                 .interpolation(.high)
                 .antialiased(true)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: w * 0.90, height: h * 0.90)
-                .shadow(color: accentColor.opacity(mood == .idle ? 0.16 : 0.36), radius: 7, y: 2)
+                .shadow(
+                    color: suppressShadowForChibiMove ? .clear : accentColor.opacity(mood == .idle ? 0.16 : 0.36),
+                    radius: suppressShadowForChibiMove ? 0 : 7,
+                    y: suppressShadowForChibiMove ? 0 : 2
+                )
                 .scaleEffect(x: effectiveScaleX, y: rs.scaleY, anchor: anchor)
                 .rotationEffect(.degrees(rs.rotationDeg), anchor: anchor)
                 .offset(x: rs.offsetX, y: rs.offsetY - 2)
@@ -202,15 +228,16 @@ struct PetRendererView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
             } else if !viewModel.isLive2DActive {
-                // 柔和脚底接地阴影（悬空拎起时自然淡出，落地时紧贴脚底，增强 2D 立体接地感）
+                // 柔和脚底接地阴影（悬空拎起时自然淡出；仅离地上移 offsetY < 0 时淡化缩小，椭圆前弧下移保持接地感）
                 if !rs.anchorAtTop && ![.moon, .swing, .leap].contains(rs.pose) {
+                    let liftFactor = rs.offsetY < 0 ? max(0.55, 1.0 - abs(rs.offsetY) / 28.0) : 1.0
                     Ellipse()
                         .fill(
                             (mood == .idle && !viewModel.snapshot.hasUnreadAlert)
-                                ? Color.black.opacity(0.18)
-                                : accentColor.opacity(viewModel.snapshot.hasUnreadAlert ? 0.34 : 0.24)
+                                ? Color.black.opacity(0.18 * liftFactor)
+                                : accentColor.opacity((viewModel.snapshot.hasUnreadAlert ? 0.34 : 0.24) * liftFactor)
                         )
-                        .frame(width: w * (rs.isSleepy ? 0.48 : 0.44) * rs.scaleX, height: viewModel.renderMode == .lite ? 9 : 15)
+                        .frame(width: w * (rs.isSleepy ? 0.48 : 0.44) * rs.scaleX * liftFactor, height: viewModel.renderMode == .lite ? 9 : 15)
                         .blur(radius: viewModel.renderMode == .lite ? 4 : 7)
                         .offset(y: h * (viewModel.renderMode == .lite ? 0.41 : 0.425))
                 }
@@ -469,11 +496,15 @@ private struct UnreadBadgeView: View {
 /// 独立气泡子 Panel 渲染视图（方案 C 融合风：高通透 macOS 原生暗色磨砂 + 1px 轻薰衣草高光微边，无尖三角贴底生长）
 struct BubbleContentView: View {
     let viewModel: PetViewModel
+    let onTapBubble: () -> Void
+    let onBubbleAction: (BubbleActionKind) -> Void
 
     var body: some View {
+        let flipped = viewModel.isBubbleFlippedBelow
         Group {
             if let bubble = viewModel.snapshot.bubble {
                 let accent = bubble.agent.map { NekoTheme.agentColor(for: $0) } ?? NekoTheme.moodColor(for: bubble.mood)
+                let cardA11y = "\(bubble.agent.map { "\($0.displayName) " } ?? "")\(bubble.project.map { "\($0) " } ?? "")\(bubble.title)：\(bubble.body)"
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         if let agent = bubble.agent {
@@ -511,6 +542,8 @@ struct BubbleContentView: View {
                             .overlay(Capsule().stroke(Color(red: 0.78, green: 0.71, blue: 1.0).opacity(0.32), lineWidth: 0.8))
                         }
                     }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
                     // AI 对话的名字单独一行：同时跑几个时，最要紧的是看清是哪个
                     if bubble.agent != nil, let name = bubble.project {
@@ -519,6 +552,8 @@ struct BubbleContentView: View {
                             .foregroundStyle(accent)
                             .brightness(0.18)
                             .lineLimit(1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
 
                     Text(bubble.body)
@@ -527,25 +562,46 @@ struct BubbleContentView: View {
                         .lineSpacing(1.6)
                         .fixedSize(horizontal: false, vertical: true)
                         .lineLimit(bubble.agent != nil && bubble.project != nil ? 3 : 4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
 
-                    HStack(spacing: 4) {
-                        if let sourceApp = bubble.sourceApp {
-                            Image(systemName: "arrow.up.forward")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text("点击切回 \(IDEFocusSwitcher.displayName(for: sourceApp))")
-                        } else {
-                            Text("点击收起")
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            if let sourceApp = bubble.sourceApp {
+                                Image(systemName: "arrow.up.forward")
+                                    .font(.system(size: 9, weight: .semibold))
+                                Text("点击切回 \(IDEFocusSwitcher.displayName(for: sourceApp))")
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            } else {
+                                Text("点击收起")
+                                    .lineLimit(1)
+                            }
                         }
-                        Spacer(minLength: 0)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.50))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+
+                        Spacer(minLength: 4)
+
+                        if let action = bubble.action {
+                            BubbleActionPillButton(
+                                action: action,
+                                isFollowUp: bubble.isFollowUpAction,
+                                onTap: { onBubbleAction(action) }
+                            )
+                        }
                     }
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.50))
                     .padding(.top, 1)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
                 .frame(width: 272, alignment: .leading)
-                .background(
+                // WHY-NOT: 非激活 NSPanel 下用非嵌套兄弟分层：底层 .background 全卡 Button 覆盖全部边距零死区，
+                // 前景文本 .allowsHitTesting(false) 穿透至底卡且 .accessibilityHidden(true) 防 VoiceOver 双重播报，
+                // 独立动作按钮在前景层带对称触控垫圈零冒泡、绝不误切 IDE。
+                .background {
                     ZStack {
                         NekoVisualEffectView(material: .hudWindow, blendingMode: .behindWindow, forcedDark: true)
                         LinearGradient(
@@ -553,9 +609,16 @@ struct BubbleContentView: View {
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
+                        Button(action: onTapBubble) {
+                            Color.clear
+                                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(cardA11y)
+                        .accessibilityHint(bubble.sourceApp != nil ? "切回来源应用" : "收起气泡")
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                )
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .stroke(
@@ -570,18 +633,100 @@ struct BubbleContentView: View {
                             ),
                             lineWidth: 1.0
                         )
+                        .allowsHitTesting(false)
                 )
                 .shadow(color: .black.opacity(0.34), radius: 12, y: 5)
                 .padding(.horizontal, 8)
-                .padding(.bottom, 8)
+                .padding(.top, flipped ? 8 : 0)
+                .padding(.bottom, flipped ? 0 : 8)
                 .environment(\.colorScheme, .dark)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(bubble.agent.map { "\($0.displayName) " } ?? "")\(bubble.project.map { "\($0) " } ?? "")\(bubble.title)：\(bubble.body)")
+                .accessibilityElement(children: .contain)
             } else {
                 Color.clear
             }
         }
-        // WHY-NOT: NSHostingView 默认垂直居中内容；贴底对齐可保证 1～4 行气泡始终紧靠猫娘头顶不飘空。
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        // WHY-NOT: NSHostingView 默认垂直居中内容；普通在上方贴底对齐、贴屏顶下翻时切顶对齐，保证 1～4 行气泡始终紧贴角色不飘空。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: flipped ? .top : .bottom)
+    }
+}
+
+/// 气泡底栏右侧独立轻互动胶囊按钮（带对称透明防误触垫圈，点击仅触发专属互动，绝不穿透触发整卡切回 IDE）
+private struct BubbleActionPillButton: View {
+    let action: BubbleActionKind
+    let isFollowUp: Bool
+    let onTap: () -> Void
+
+    private var labelText: String {
+        switch action {
+        case .feedRice:
+            return isFollowUp ? "🍚 再加一碗" : "🍚 加碗米饭"
+        case .feedFish:
+            return isFollowUp ? "🐟 再喂一根" : "🐟 喂小鱼干"
+        }
+    }
+
+    private var accessibilityText: String {
+        switch action {
+        case .feedRice:
+            return isFollowUp ? "再给大肥鱼加一碗大米饭" : "给大肥鱼加一碗大米饭"
+        case .feedFish:
+            return isFollowUp ? "再给双子猫娘喂一根小鱼干" : "给双子猫娘喂一根小鱼干"
+        }
+    }
+
+    private var gradientColors: [Color] {
+        switch action {
+        case .feedRice:
+            return [
+                Color(red: 0.96, green: 0.64, blue: 0.24).opacity(0.36),
+                Color(red: 0.92, green: 0.42, blue: 0.36).opacity(0.30)
+            ]
+        case .feedFish:
+            return [
+                Color(red: 0.62, green: 0.46, blue: 0.98).opacity(0.40),
+                Color(red: 0.44, green: 0.66, blue: 0.98).opacity(0.32)
+            ]
+        }
+    }
+
+    private var strokeColor: Color {
+        switch action {
+        case .feedRice:
+            return Color(red: 1.0, green: 0.84, blue: 0.56).opacity(0.58)
+        case .feedFish:
+            return Color(red: 0.82, green: 0.76, blue: 1.0).opacity(0.62)
+        }
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            Text(labelText)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color(red: 1.0, green: 0.96, blue: 0.86))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: gradientColors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(strokeColor, lineWidth: 0.9)
+                )
+                .padding(.vertical, 3)
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(NekoPressButtonStyle())
+        .padding(.vertical, -3)
+        .padding(.horizontal, -6)
+        .fixedSize()
+        .accessibilityLabel(accessibilityText)
     }
 }

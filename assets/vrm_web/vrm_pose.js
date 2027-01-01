@@ -1,4 +1,4 @@
-import { updateSkirtSit, crispSmile, isCool, isDragon } from './vrm_skirt.js';
+import { updateSkirtSit, crispSmile, isCool, isDragon, isWhale } from './vrm_skirt.js';
 import { keepHandsOffSkirt, releaseSkirtPose } from './vrm_skirt_hands.js';
 import * as THREE from 'three';
 import { clamp } from './vrm_renderer.js';
@@ -280,7 +280,7 @@ function easeOutCubic(t) {
 }
 
 export function createPoseController() {
-  const exprCurrent = { happy: 0, sad: 0, surprised: 0, relaxed: 0 };
+  const exprCurrent = { happy: 0, sad: 0, angry: 0, surprised: 0, relaxed: 0 };
   let catFangCurrent = 0.0;
   const microMorphCurrent = Object.fromEntries(MICRO_MORPH_KEYS.map((k) => [k, 0]));
   let cachedFaceVrm = null;
@@ -514,7 +514,7 @@ export function createPoseController() {
       };
     }
     const keyboard = rendererCtx.hologramKeyboard;
-    keyboard.setTheme(isDragon(vrm) ? 'pearl' : isCool(vrm) ? 'warm' : 'star');
+    keyboard.setTheme(isWhale(vrm) ? 'ocean' : isDragon(vrm) ? 'pearl' : isCool(vrm) ? 'warm' : 'star');
     keyboard.update(dtSec, ctx.wantHologramKeyboard, state.simTime, kbAnchor);
 
     const onDesk = ctx.isRoomDeskCoding && room.typingSurface;
@@ -567,7 +567,8 @@ export function createPoseController() {
       ? placeOk && (calm || state.currentMood === 'celebrating')
       : (coding ? !ctx.isRoomGaming : (calm && placeOk)) && state.pettingGlow < 0.1 && state.simTime >= state.pokeExprUntil
         && !state.microIdleKind && !vrmaCtrl.getActiveIdleVarietyKey());
-    const seated = ctx.isRoomSeated || ctx.isLounge || state.activity === 'sitting' || loco === 'sitIdle';
+    const seated = ctx.isRoomSeated || ctx.isLounge || state.activity === 'sitting'
+      || loco === 'sitIdle' || loco === 'sitEnter' || loco === 'sitExit';
     const act = idleActs.update(dtSec, { allowed, seated, coding, cool });
     state.idleActKey = act ? act.key : null;
     state.idleActWeight = act ? act.weight : 0.0;
@@ -657,7 +658,9 @@ export function createPoseController() {
       tuck: isRoomMode && room.activity === 'bed_change',
       loco: isRoomMode ? null : (state.isGrabbed ? 'dragged' : loco),
       rootNode: root,
-      deskY: isRoomMode && room.seatedAnchor === 'desk' && room.phase === 'idle' ? room.typingSurface.deskY + 0.012 : null
+      deskY: isRoomMode && room.seatedAnchor === 'desk' && room.phase === 'idle' ? room.typingSurface.deskY + 0.012 : null,
+      deskSeat: isRoomMode && room.seatedAnchor === 'desk',
+      pocketSofa: !isRoomMode && (loco === 'loungeSit' || loco === 'loungeNap')
     });
   }
 
@@ -1909,7 +1912,9 @@ export function createPoseController() {
       blinkVal = Math.max(blinkVal, crispSmile(vrm, targets, microTargets, shutEyes));
 
       const exprLerp = Math.min(1.0, dtSec * 9.5);
-      for (const k of ['happy', 'sad', 'surprised', 'relaxed']) {
+      // 补齐 VRM 1.0 标准 angry 表达式目标值（未驱动时自然为 0，打输游戏/生气情绪可原生驱动）
+      targets.angry = targets.angry || (isRoomGaming && room.gameLoseT >= 0.0 ? clamp(gameLoseFrame(room).anger * 0.9, 0, 1) : 0);
+      for (const k of ['happy', 'sad', 'angry', 'surprised', 'relaxed']) {
         exprCurrent[k] += (targets[k] - exprCurrent[k]) * exprLerp;
         // WHY-NOT: 有的模型把 relaxed/happy 标为 overrideBlink=block，权重只要大于 0 就闭不上眼，睡着时必须给 0
         safeSet(k, isDrowsyClosed ? 0.0 : exprCurrent[k]);

@@ -17,8 +17,14 @@ struct SpriteRenderState: Sendable, Equatable {
     var anchorAtTop: Bool = false
     /// 当前是否正在打盹（控制 Zzz 粒子）
     var isSleepy: Bool = false
-    /// 追玩具专用图的名字；有这张图时优先显示它
+    /// 追玩具、空闲散步或思考踱步序列帧的名字；非 nil 时优先显示对应序列帧
     var chaseFrame: String?
+    /// 一次性过场小视频名（如大肥鱼接新碗 / 光速扒光续碗 / 吃撑 / 打盹惊醒）；非 nil 时单次播放并在尾帧衔接
+    var oneShotClipName: String? = nil
+    /// 当前视频是否循环播放（大肥鱼 4 口吃光收碗及全部过场小视频均为 false，彻底杜绝无限续杯）
+    var clipLoops: Bool = true
+    /// 重播令牌：连续触发同一单次动画时递增，驱动视频从第 0 帧重新起播
+    var clipPlayToken: UInt64 = 0
 }
 
 extension SpriteRenderState {
@@ -38,6 +44,9 @@ extension SpriteRenderState {
         case .special: pose = .special
         case .special2: pose = .special2
         case .special3: pose = .special3
+        case .stretch: pose = .stretch
+        case .peek: pose = .peek
+        case .hum: pose = .hum
         }
         offsetY = CGFloat(frame.offsetY)
         scaleX = CGFloat(frame.scaleX)

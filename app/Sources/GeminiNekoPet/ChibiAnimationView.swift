@@ -2,21 +2,25 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-/// 循环播放一段带透明的小视频。换动作时旧画面留到新画面能显示为止，中间不闪空
+/// 播放一段带透明的小视频（支持循环播放与单次过场播放）。换动作时旧画面留到新画面能显示为止，中间不闪空
 struct ChibiAnimationView: NSViewRepresentable {
     let url: URL
     /// 视频还没解出第一帧时先垫着的图，免得从静态图切过来闪一下空白
     let still: NSImage?
+    /// true = 无缝循环播放；false = 单次过场播放，播完停在尾帧等待无缝衔接下一段
+    var loops: Bool = true
+    /// 单次过场重播令牌（变化时即使 URL 相同也从头重新播放）
+    var playToken: UInt64 = 0
 
     func makeNSView(context: Context) -> ChibiPlayerView {
         let view = ChibiPlayerView()
         view.showStill(still)
-        view.play(url)
+        view.play(url, loops: loops, playToken: playToken)
         return view
     }
 
     func updateNSView(_ view: ChibiPlayerView, context: Context) {
-        view.play(url)
+        view.play(url, loops: loops, playToken: playToken)
     }
 
     static func dismantleNSView(_ view: ChibiPlayerView, coordinator: ()) {
@@ -29,14 +33,26 @@ final class ChibiPlayerView: NSView {
     @MainActor
     private final class Clip {
         let url: URL
+        let loops: Bool
+        let playToken: UInt64
         let player = AVQueuePlayer()
         let layer: AVPlayerLayer
-        private let looper: AVPlayerLooper
+        private let looper: AVPlayerLooper?
         var readyObservation: NSKeyValueObservation?
 
-        init(url: URL) {
+        init(url: URL, loops: Bool, playToken: UInt64) {
             self.url = url
-            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            self.loops = loops
+            self.playToken = playToken
+            let item = AVPlayerItem(url: url)
+            if loops {
+                looper = AVPlayerLooper(player: player, templateItem: item)
+            } else {
+                looper = nil
+                player.insert(item, after: nil)
+                // 单次过场播完稳停尾帧（已与后续慢吃首帧对齐），绝不闪黑或回跳第 0 帧
+                player.actionAtItemEnd = .pause
+            }
             player.isMuted = true
             // 默认会让屏幕一直不熄灭
             player.preventsDisplaySleepDuringVideoPlayback = false
@@ -46,9 +62,14 @@ final class ChibiPlayerView: NSView {
             layer.pixelBufferAttributes = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         }
 
+        func matches(url: URL, loops: Bool, playToken: UInt64) -> Bool {
+            guard self.url == url, self.loops == loops else { return false }
+            return loops ? true : (self.playToken == playToken)
+        }
+
         func tearDown() {
             readyObservation?.invalidate()
-            looper.disableLooping()
+            looper?.disableLooping()
             player.pause()
             player.removeAllItems()
             layer.removeFromSuperlayer()
@@ -67,14 +88,14 @@ final class ChibiPlayerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) 不支持") }
 
-    func play(_ url: URL) {
+    func play(_ url: URL, loops: Bool = true, playToken: UInt64 = 0) {
         if let incoming {
-            if incoming.url == url { return }
+            if incoming.matches(url: url, loops: loops, playToken: playToken) { return }
             incoming.tearDown()
             self.incoming = nil
         }
-        guard shown?.url != url else { return }
-        let clip = Clip(url: url)
+        guard shown?.matches(url: url, loops: loops, playToken: playToken) != true else { return }
+        let clip = Clip(url: url, loops: loops, playToken: playToken)
         incoming = clip
         clip.layer.frame = bounds
         clip.layer.opacity = 0

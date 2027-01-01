@@ -17,6 +17,33 @@ struct PersonaVoiceTests {
         return c
     }
 
+    private var whaleConfig: AppConfig {
+        var c = ladyConfig
+        c.selectedVRMModel = PersonaVoice.whaleModelFilename
+        return c
+    }
+
+    @Test("选了大肥鱼，3D、动画版、简洁模式与语音接口都切到鲸娘口吻和名字")
+    func whaleFollowsModel() {
+        #expect(whaleConfig.personaVoice == .whale)
+        #expect(PersonaVoice.whale.callName == "大肥鱼")
+        #expect(PersonaVoice.whale.inlineName == "大肥鱼")
+        #expect(PersonaVoice.whale.voiceFolderName == "deepseek")
+        #expect(PersonaVoice.whale.makeToyChase() == nil)
+        var c = whaleConfig
+        c.renderMode = .lite
+        #expect(c.personaVoice == .whale)
+        c.renderMode = .sprite
+        #expect(c.personaVoice == .whale)
+        #expect(c.animatesChibi)
+        #expect(c.shown.personaVoice == .whale)
+        let prompt = QuickChatPromptBuilder.buildSystemPrompt(persona: .whale, localContext: nil)
+        #expect(prompt.contains("「大肥鱼」"))
+        #expect(!prompt.contains("「Claude」"))
+        #expect(!prompt.contains("「GPT」"))
+        #expect(PersonaVoice.whale.adapt("猫娘轻聊") == "大肥鱼轻聊")
+    }
+
     @Test("选了 GPT 娘，3D 和简洁模式都用她的口吻和名字")
     func dragonFollowsModel() {
         #expect(dragonConfig.personaVoice == .dragon)
@@ -88,9 +115,9 @@ struct PersonaVoiceTests {
         #expect(try JSONDecoder().decode(RenderMode.self, from: Data(#""auto""#.utf8)) == .vrm)
     }
 
-    @Test("招牌动作的台词各说各的，Claude 娘和 GPT 娘不带猫味")
+    @Test("招牌动作的台词各说各的，非猫娘角色不带猫味")
     func signatureLinesFitPersona() {
-        for v in [PersonaVoice.neko, .lady, .dragon] {
+        for v in [PersonaVoice.neko, .lady, .dragon, .whale] {
             for pose in LitePose.signatures {
                 let lines = v.signatureLines(for: pose)
                 #expect(!lines.isEmpty)
@@ -120,9 +147,16 @@ struct PersonaVoiceTests {
         #expect(PersonaVoice.dragon.adapt("任务完成啦，主人快来看喵！", quotesAgent: true) == "任务完成啦，你快来看！")
     }
 
-    @Test("摸头、捏脸、顺毛、抓玩具的气泡都没有猫娘口吻", arguments: [PersonaVoice.lady, .dragon])
+    @Test("摸头、捏脸、顺毛、抓玩具的气泡都没有猫娘口吻", arguments: [PersonaVoice.lady, .dragon, .whale])
     func interactionLinesHaveNoCatTalk(persona: PersonaVoice) {
-        let store = PetStateStore(config: persona == .lady ? ladyConfig : dragonConfig)
+        let cfg: AppConfig
+        switch persona {
+        case .lady: cfg = ladyConfig
+        case .dragon: cfg = dragonConfig
+        case .whale: cfg = whaleConfig
+        case .neko: cfg = .default
+        }
+        let store = PetStateStore(config: cfg)
         var lines: [String] = []
         var now = Date()
         for region in ["head", "head", "head", "head", "head", "face", "tail", "body"] {

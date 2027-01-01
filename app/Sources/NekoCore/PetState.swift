@@ -63,7 +63,7 @@ public enum VoicePhraseKey: String, Sendable, Equatable, CaseIterable {
     }
 }
 
-/// 内置预录语音的 5 种场合（每人共 10 句，轮着说）
+/// 内置预录语音的 5 种日常报信/互动场合（每人 10 句，另含 3 条招牌动作语音，4 角色共 52 条）
 public enum VoiceCategory: String, Sendable, Equatable, Hashable, CaseIterable {
     case done
     case ask
@@ -102,6 +102,40 @@ public struct VoiceClipRotator: Sendable {
         let index = (current % count) + 1
         cursors[bucket] = current &+ 1
         return "\(folder)/\(category.rawValue)_\(index).mp3"
+    }
+
+    /// 招牌动作（special / special2 / special3）对应的本地预录语音相对路径
+    public static func signatureRelativePath(for persona: PersonaVoice, pose: LitePose) -> String? {
+        guard LitePose.signatures.contains(pose) else { return nil }
+        return "\(persona.voiceFolderName)/\(pose.rawValue).mp3"
+    }
+
+    /// 报信/互动语音与画面动作的语义联动映射（仅对台词明确提到动作且存在对应透明动画的条目生效）
+    public static func matchedPose(forVoiceRelativePath relativePath: String) -> LitePose? {
+        switch relativePath {
+        case "deepseek/done_1.mp3": return .special   // 盛碗大米饭 -> 端碗吃大米饭
+        case "deepseek/done_2.mp3": return .special3  // 抱会儿尾巴 -> 抱尾巴
+        case "deepseek/done_3.mp3": return .special   // 多吃两口饭 -> 端碗吃大米饭（续碗互动再升级顶锅）
+        case "deepseek/ask_2.mp3":  return .special2  // 顶着锅等你 -> 顶锅干饭
+        case "deepseek/pat_2.mp3":  return .special   // 讨一碗大米饭 -> 端碗吃大米饭
+        case "claude/pat_2.mp3":    return .special3  // 头发要乱了 -> 理花饰
+        default: return nil
+        }
+    }
+
+    /// 语音台词触发的气泡轻互动按钮（仅大肥鱼讨饭/干饭台词附带「加碗米饭」入口）
+    public static func matchedBubbleAction(forVoiceRelativePath relativePath: String) -> BubbleActionKind? {
+        switch relativePath {
+        case "deepseek/done_1.mp3", "deepseek/done_3.mp3", "deepseek/pat_2.mp3":
+            return .feedRice
+        default:
+            return nil
+        }
+    }
+
+    /// 报信语音联动姿势是否允许在「等你确认（.waiting）」态下覆盖显示（仅大肥鱼「顶着锅等你」生效）
+    public static func allowsMatchedPoseDuringWaiting(forVoiceRelativePath relativePath: String) -> Bool {
+        relativePath == "deepseek/ask_2.mp3"
     }
 }
 
@@ -200,6 +234,22 @@ public struct ConversationSessionState: Sendable, Equatable {
     }
 }
 
+/// 气泡右下角轻互动按钮类型（仅内存展示态，不参与持久化）
+public enum BubbleActionKind: String, Sendable, Equatable, Codable {
+    /// 大肥鱼专属：加一碗大米饭（连续投喂升级为顶锅干饭）
+    case feedRice
+    /// 双子猫娘专属：喂一根小鱼干（连续投喂升级为抱大鱼干）
+    case feedFish
+
+    /// 校验当前按钮是否归属指定角色，供切角色清理与点击防御共用
+    public func matches(persona: PersonaVoice) -> Bool {
+        switch self {
+        case .feedRice: return persona == .whale
+        case .feedFish: return persona == .neko
+        }
+    }
+}
+
 /// 独立气泡子 Panel 展示数据
 public struct BubbleMessage: Sendable, Equatable, Identifiable {
     public let id: UUID
@@ -212,10 +262,14 @@ public struct BubbleMessage: Sendable, Equatable, Identifiable {
     /// 来自哪个 AI 工具（决定名字标签与颜色）
     public let agent: AgentKind?
     public let createdAt: Date
-    public let expiresAt: Date
+    public internal(set) var expiresAt: Date
     public let isAlert: Bool
     /// 来自哪个对话（点击时直达用）；久坐等桌宠自己的提醒为 nil
     public var conversationId: String?
+    /// 气泡附带的轻互动按钮（如大肥鱼讨饭时弹出「加碗米饭」）
+    public internal(set) var action: BubbleActionKind?
+    /// 是否为续碗/连续投喂态，用于切换按钮文案（「加碗米饭」vs「再加一碗」）
+    public internal(set) var isFollowUpAction: Bool
 
     public init(
         id: UUID = UUID(),
@@ -227,7 +281,9 @@ public struct BubbleMessage: Sendable, Equatable, Identifiable {
         agent: AgentKind? = nil,
         createdAt: Date,
         expiresAt: Date,
-        isAlert: Bool
+        isAlert: Bool,
+        action: BubbleActionKind? = nil,
+        isFollowUpAction: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -239,6 +295,8 @@ public struct BubbleMessage: Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.expiresAt = expiresAt
         self.isAlert = isAlert
+        self.action = action
+        self.isFollowUpAction = isFollowUpAction
     }
 }
 
@@ -309,10 +367,34 @@ public struct PetSnapshot: Sendable, Equatable {
     public let previewNeedsYou: Bool
     /// 仅设置页试播「打盹」时短暂为 true，用于驱动非 3D 模式打盹立绘
     public let previewSleepy: Bool
+    /// 是否存在尚未衰减为 idle 的真实报错会话（防止设置页试播遮蔽真实报错导致 UI/Store 判定分叉）
+    public let hasActiveSessionError: Bool
     public let lastUpdatedAt: Date
 
     public var hasUnreadAlert: Bool {
         unreadCount > 0
+    }
+
+    /// 是否存在待用户审批/反问的真实会话或试播
+    public var isWaitingForUser: Bool {
+        previewNeedsYou || conversations.contains { $0.phase == .needsYou }
+    }
+
+    /// 是否存在尚未衰减的新报错（同时覆盖试播报错与底层真实会话报错）
+    public var hasFreshError: Bool {
+        mood == .apologizing || hasActiveSessionError
+    }
+
+    /// 当前存在不可被投喂/轻互动打断的紧急状态（刚报错尚未衰减，或有会话/试播正在等你审批）
+    public var hasUrgentInterruption: Bool {
+        hasFreshError || isWaitingForUser
+    }
+
+    /// 动画版自主散步与思考踱步的统一阻断判定（有审批、失败会话或未读报错提醒时保持安静）
+    public var hasBlockingErrorOrWaitingForAutonomy: Bool {
+        isWaitingForUser
+            || conversations.contains { $0.phase == .failed }
+            || recentAlerts.contains { unreadAlertIDs.contains($0.id) && $0.mood == .apologizing }
     }
 
     public init(
@@ -330,6 +412,7 @@ public struct PetSnapshot: Sendable, Equatable {
         conversations: [ConversationSummary] = [],
         previewNeedsYou: Bool = false,
         previewSleepy: Bool = false,
+        hasActiveSessionError: Bool = false,
         lastUpdatedAt: Date
     ) {
         self.mood = mood
@@ -350,6 +433,7 @@ public struct PetSnapshot: Sendable, Equatable {
         self.conversations = conversations
         self.previewNeedsYou = previewNeedsYou
         self.previewSleepy = previewSleepy
+        self.hasActiveSessionError = hasActiveSessionError
         self.lastUpdatedAt = lastUpdatedAt
     }
 }

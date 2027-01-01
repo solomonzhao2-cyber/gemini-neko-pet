@@ -185,6 +185,33 @@ public struct VRMModelCatalog: Sendable {
     public static let defaultModelFilename = "gemini_tripo.vrm"
     /// Gemini 娘的和服皮肤，口吻和日常一样
     public static let kimonoModelFilename = "gemini_kimono.vrm"
+    /// 内置 4 角色标准模型文件名（单一真值源，供启动校验与脱敏诊断复用）
+    public static let builtInCharacterModelFilenames: Set<String> = [
+        defaultModelFilename,
+        PersonaVoice.ladyModelFilename,
+        PersonaVoice.dragonModelFilename,
+        PersonaVoice.whaleModelFilename,
+    ]
+
+    /// 判定启动时是否需要将当前选中的角色模型重置回默认 Gemini 娘
+    public static func shouldResetSelectedVRMModel(
+        selected: String?,
+        availableModels: [String],
+        renderMode: RenderMode,
+        isFirstLaunch: Bool
+    ) -> Bool {
+        if isFirstLaunch { return true }
+        guard let selected, !selected.isEmpty else { return true }
+        if renderMode == .vrm {
+            return !availableModels.contains(selected)
+        }
+        // 非 3D 模式（动画版 / 简洁模式）使用内置 2D 素材，保留 4 个内置标准角色不因缺局部 .vrm 误回退；
+        // 停用老模型（如 claude_tripo.vrm）或已删除自定义模型则安全重置
+        if builtInCharacterModelFilenames.contains(selected) {
+            return false
+        }
+        return !availableModels.contains(selected)
+    }
 
     // WHY-NOT: 最早试做的粉头发猫娘（尾巴翅膀是拼上去的），用户嫌诡异，不许再出现；文件不删，只是不认。
     private static let retiredFilenames: Set<String> = [

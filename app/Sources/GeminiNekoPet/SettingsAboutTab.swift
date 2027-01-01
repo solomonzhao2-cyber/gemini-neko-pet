@@ -112,14 +112,15 @@ struct AboutSettingsTab: View {
 
         SettingsSectionCard(title: "关于与致谢") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("免费的非官方同人作品，与 Google / Anthropic / OpenAI 无关，请勿售卖。")
+                Text("免费的非官方同人作品，与 Google / Anthropic / OpenAI / DeepSeek 无关，请勿售卖。")
                     .font(.system(size: 12, weight: .semibold))
                 Text("""
-                角色：Gemini、Claude、GPT
-                角色设计：ZipZipPipe
+                角色：Gemini、Claude、GPT、大肥鱼（DeepSeek 鲸娘）
+                角色设计：ZipZipPipe（大肥鱼原设：上善无形「溟月」/ ZipZipPipe）
                 Gemini 骨骼与脸部：iswhater（身体由 Tripo AI 生成，已改动）
                 Claude 3D 模型：身体由 Tripo AI 生成，双手改自 pixiv VRM1_Sample 样例模型
                 GPT 3D 模型：改自 nanf4679-NAV 的白龙娘（Bailong 3D，CC BY 4.0）
+                大肥鱼 3D 模型：改自 ニケ（tegnike/deepseek-chan-vrm，CC BY-NC-SA 4.0）
                 角色模型与立绘按 CC BY-NC-SA 4.0 共享：要署名、不能商用、改编后用同样的授权
                 动作：Quaternius、CMU 动作捕捉数据库、pixiv ChatVRM
                 预录角色语音：基于 Qwen3-TTS（Apache 2.0）本地生成

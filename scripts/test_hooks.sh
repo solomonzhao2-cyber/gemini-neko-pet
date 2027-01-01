@@ -804,4 +804,20 @@ assert cmds == [
 ], f"卸载后应仅剩第三方插件: {cmds}"
 PY
 
+# 4h) install_codex_hook.sh --help 第 3 条示例对齐 DISPLAY_CMD（含空格路径带引号），安装/卸载备份文案明确区分
+CODEX_HELP_CHECK="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_codex_hook.sh" --help)"
+echo "$CODEX_HELP_CHECK" | grep -qF 'install_codex_hook.sh" --tool trae --apply' || { echo "[test_hooks] 失败：install_codex_hook.sh --help 示例未对齐 DISPLAY_CMD：$CODEX_HELP_CHECK" >&2; exit 1; }
+if echo "$CODEX_HELP_CHECK" | grep -qF 'install_claude_hook.sh'; then
+  echo "[test_hooks] 失败：install_codex_hook.sh --help 不应残留 install_claude_hook.sh：$CODEX_HELP_CHECK" >&2
+  exit 1
+fi
+CLAUDE_HELP_CHECK="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --help)"
+echo "$CLAUDE_HELP_CHECK" | grep -qF 'install_claude_hook.sh" --tool trae --apply' || { echo "[test_hooks] 失败：install_claude_hook.sh --help 示例异常：$CLAUDE_HELP_CHECK" >&2; exit 1; }
+BAK_SETTINGS="$TMP_DIR/bak_msg_settings.json"
+printf '{}\n' > "$BAK_SETTINGS"
+APPLY_BAK_OUT="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$BAK_SETTINGS" --apply)"
+echo "$APPLY_BAK_OUT" | grep -qF "原配置已备份至：" || { echo "[test_hooks] 失败：--apply 缺少原配置备份提示：$APPLY_BAK_OUT" >&2; exit 1; }
+UNINST_BAK_OUT="$(env HOME="$CLI_FAKE_HOME" "$CLI_KIT/scripts/install_claude_hook.sh" --settings "$BAK_SETTINGS" --uninstall)"
+echo "$UNINST_BAK_OUT" | grep -qF "卸载前配置已备份至：" || { echo "[test_hooks] 失败：--uninstall 缺少卸载前备份区分提示：$UNINST_BAK_OUT" >&2; exit 1; }
+
 echo "[test_hooks] 全部 Hook 端到端、离线兜底与 CLI 边界测试通过！"

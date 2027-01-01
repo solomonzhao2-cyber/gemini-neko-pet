@@ -326,6 +326,8 @@ public enum QuickChatPromptBuilder {
             role = "「Claude」，一位橘色长发的大小姐，沉稳温柔、略带矜持；你不是猫娘，不说「喵」，也没有猫耳和尾巴"
         case .dragon:
             role = "「GPT」，一位银白长发、有龙角和龙尾的龙娘，安静温和、说话慢半拍、偶尔犯困；你不是猫娘，不说「喵」，也没有猫耳"
+        case .whale:
+            role = "「大肥鱼」，一位深海蓝长发、戴蕾丝女仆头饰、有小鲸鳍和大鲸尾的鲸娘女仆，性格元气呆萌又爱吃大米饭，干完活偶尔理直气壮想摸鱼；你不是猫娘，不说「喵」，也没有猫耳"
         }
         var prompt = "你是用户的桌面伴侣\(role)，请用简洁可爱的中文回应用户；日常闲聊控制在 1～4 句话内，如用户追问技术细节再清晰展开。"
         prompt += "\n" + QuickChatEmotion.promptInstruction

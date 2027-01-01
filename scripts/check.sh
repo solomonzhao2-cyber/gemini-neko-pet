@@ -47,13 +47,20 @@ PY
 if command -v node >/dev/null 2>&1; then
   NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
   if [[ "$NODE_MAJOR" -lt 22 ]]; then
-    echo "[check] 警告：检测到 Node v${NODE_MAJOR}（低于 22，node --check 可能无法直接识别无 package.json 的 ES Module）" >&2
+    if [[ "${CI:-}" == "true" ]]; then
+      echo "[check] 失败：CI 环境要求 Node >= 22（当前 v${NODE_MAJOR}）" >&2
+      exit 1
+    fi
+    echo "[check] 警告：检测到 Node v${NODE_MAJOR}（低于 22，node --check 可能无法直接识别无 package.json 的 ES Module，且跳过 3D JS 逻辑单测）" >&2
   fi
   for vrm_js in "$ROOT_DIR"/assets/vrm_web/*.js; do
     node --check "$vrm_js"
   done
+  if [[ "$NODE_MAJOR" -ge 22 ]]; then
+    node --test "$ROOT_DIR/scripts/test_vrm_logic.mjs"
+  fi
 elif [[ "${CI:-}" == "true" ]]; then
-  echo "[check] 失败：CI 环境缺少 node，无法执行 assets/vrm_web/*.js 语法检查" >&2
+  echo "[check] 失败：CI 环境缺少 node，无法执行 assets/vrm_web/*.js 语法与逻辑检查" >&2
   exit 1
 fi
 python3 - "$ROOT_DIR/assets/vrm_web" <<'PY'
@@ -228,13 +235,7 @@ if errors:
     sys.exit(1)
 PY
 
-echo "[check] 2/6 校验 LaunchAgent 模板与架构红线..."
-PLIST_TEMPLATE="$ROOT_DIR/launchd/io.github.gemini-neko-pet.plist.template"
-plutil -lint "$PLIST_TEMPLATE" >/dev/null
-if ! grep -q "<key>SuccessfulExit</key>" "$PLIST_TEMPLATE" || ! grep -A1 "<key>SuccessfulExit</key>" "$PLIST_TEMPLATE" | grep -q "<false/>"; then
-  echo "[check] 失败：LaunchAgent 模板必须设置 KeepAlive.SuccessfulExit = false" >&2
-  exit 1
-fi
+echo "[check] 2/6 校验架构红线与版本一致性..."
 if grep -rn "127\.0\.0\.1" "$ROOT_DIR/app/Sources" >/dev/null 2>&1; then
   echo "[check] 失败：禁止监听或硬编码未鉴权 TCP 127.0.0.1" >&2
   exit 1
@@ -299,8 +300,8 @@ for cue in done error; do
     exit 1
   fi
 done
-for who in gemini claude gpt; do
-  for clip in done_1 done_2 done_3 ask_1 ask_2 error_1 error_2 pat_1 pat_2 sedentary_1; do
+for who in gemini claude gpt deepseek; do
+  for clip in done_1 done_2 done_3 ask_1 ask_2 error_1 error_2 pat_1 pat_2 sedentary_1 special special2 special3; do
     if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/voice/${who}/${clip}.mp3" ]]; then
       echo "[check] 失败：.app Bundle 缺少角色语音 voice/${who}/${clip}.mp3" >&2
       exit 1
@@ -331,7 +332,7 @@ for src_vrm_js in "$ROOT_DIR"/assets/vrm_web/*.js; do
   fi
 done
 
-for who in gemini claude gpt; do
+for who in gemini claude gpt deepseek; do
   for state in idle blink working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3 moon swing ready leap catch; do
     if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/${state}.webp" ]]; then
       echo "[check] 失败：.app Bundle 缺少简洁模式素材 neko_v2/${who}/${state}.webp" >&2
@@ -340,24 +341,36 @@ for who in gemini claude gpt; do
   done
 done
 
-for who in gemini claude gpt; do
-  for state in idle working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3 moon swing catch; do
+for who in gemini claude gpt deepseek; do
+  for state in idle working thinking celebrating apologizing waiting headpat sleepy dragged special special2 special3 moon swing catch common_stretch common_peek common_hum wake_startle; do
     if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${who}/anim/${state}.mov" ]]; then
       echo "[check] 失败：.app Bundle 缺少 Q 版动画 neko_v2/${who}/anim/${state}.mov" >&2
       exit 1
     fi
   done
 done
+for eat_clip in eat_serve eat_serve_pot eat_refill eat_refill_upgrade eat_refill_pot eat_full; do
+  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/deepseek/anim/${eat_clip}.mov" ]]; then
+    echo "[check] 失败：.app Bundle 缺少大肥鱼投喂过场动画 neko_v2/deepseek/anim/${eat_clip}.mov" >&2
+    exit 1
+  fi
+done
+for fish_clip in fish_serve fish_serve_big fish_refill fish_refill_upgrade fish_refill_big fish_eat fish_eat_big fish_full; do
+  if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/gemini/anim/${fish_clip}.mov" ]]; then
+    echo "[check] 失败：.app Bundle 缺少双子猫娘小鱼干动画 neko_v2/gemini/anim/${fish_clip}.mov" >&2
+    exit 1
+  fi
+done
 
-for skin in gemini_daily claude_daily gpt_daily; do
+for skin in gemini_daily claude_daily gpt_daily deepseek_daily; do
   if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/skins/${skin}.png" ]]; then
     echo "[check] 失败：.app Bundle 缺少选皮肤用的图 neko_v2/skins/${skin}.png" >&2
     exit 1
   fi
 done
-for file in toy_feather gemini/chase/run00 gemini/chase/run19 gemini/chase/stand gemini/chase/leap gemini/chase/grab gemini/chase/proud claude/chase/walk00 claude/chase/walk25 claude/chase/side claude/chase/touch claude/chase/take claude/chase/bookmark gpt/chase/glide00 gpt/chase/glide19 gpt/chase/side gpt/chase/reach gpt/chase/settle3 gpt/chase/hold; do
+for file in toy_feather gemini/chase/run00 gemini/chase/run19 gemini/chase/stand gemini/chase/leap gemini/chase/grab gemini/chase/proud claude/chase/walk00 claude/chase/walk25 claude/chase/side claude/chase/touch claude/chase/take claude/chase/bookmark gpt/chase/glide00 gpt/chase/glide19 gpt/chase/side gpt/chase/reach gpt/chase/settle3 gpt/chase/hold deepseek/chase/walk00 deepseek/chase/walk25 deepseek/chase/front deepseek/think/pace00 deepseek/think/pace19 deepseek/think/side deepseek/think/front; do
   if [[ ! -s "$ROOT_DIR/dist/GeminiNekoPet.app/Contents/Resources/neko_v2/${file}.webp" ]]; then
-    echo "[check] 失败：.app Bundle 缺少追玩具素材 neko_v2/${file}.webp" >&2
+    echo "[check] 失败：.app Bundle 缺少动画版移动/追玩具素材 neko_v2/${file}.webp" >&2
     exit 1
   fi
 done

@@ -45,6 +45,7 @@ extension AppDelegate {
                 self.applyEffect(effect, headpatTriggered: true)
             },
             onTapBubble: { [weak self] in self?.handleBubbleTap() },
+            onBubbleAction: { [weak self] action in self?.handleBubbleAction(action) },
             onBubbleExpired: { [weak self] in self?.expireBubbleIfNeeded() },
             onRenderStatusChanged: { [weak self] status in
                 guard let self else { return }
@@ -198,6 +199,7 @@ extension AppDelegate {
             },
             onSelectVRMModel: { [weak self] relativePath in
                 self?.modeBeforeRoom = nil
+                self?.lastSignatureLineAt = .distantPast
                 self?.mutateConfig(reloadRenderer: true) {
                     // 换角色时留在原来的模式；新角色没有这个模式才回 3D
                     let character = PetCharacter.allCases.first { $0.modelFilename == relativePath }
@@ -332,8 +334,8 @@ extension AppDelegate {
         let renderModeLabel: String = {
             switch config.renderMode {
             case .vrm: return "vrm"
-            case .lite: return config.animatesChibi ? "animated" : "lite"
-            case .sprite: return "sprite"
+            case .lite: return "lite"
+            case .sprite: return "animated"
             }
         }()
         let snapshot = DiagnosticsAppSnapshot(
@@ -460,6 +462,7 @@ extension AppDelegate {
                 onToggleSofaSit: { [weak self] in self?.handleToggleSofaSitAction() },
                 onToggleSofaNap: { [weak self] in self?.handleToggleSofaNapAction() },
                 onOpenQuickChat: { [weak self] in self?.handleOpenQuickChat() },
+                onTriggerCharacterTreat: { [weak self] in self?.handleTriggerCharacterTreat() },
                 onToggleCloseUp: { [weak self] in self?.windowController?.toggleCloseUp() },
                 onGoToPlace: { [weak self] scene in self?.goToPlace(scene) },
                 onSelectMode: { [weak self] mode in self?.handleSelectMode(mode) },

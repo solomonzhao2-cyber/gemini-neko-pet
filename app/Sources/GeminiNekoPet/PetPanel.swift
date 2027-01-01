@@ -42,6 +42,8 @@ final class NonActivatingPanel: NSPanel {
 /// 顶层透明原生事件接管层：盖在 WKWebView 与 SwiftUI 之上，100% 接管拖拽/点戳/防吞首击；
 /// 像素级点击穿透由 PetWindowController 结合 AlphaHitMask 与 panel.ignoresMouseEvents 驱动。
 final class PetInteractiveOverlayView: NSView {
+    /// 鼠标按下瞬时回调（先于记录窗口起点执行，用于第一时间停掉动画版空闲散步防拖拽闪回/点偏）
+    var onMouseDown: (() -> Void)?
     /// 单击回调：返回窗口内归一化坐标 (nx: 0...1 左到右, nyTopDown: 0...1 上到下)
     var onTap: ((Double, Double) -> Void)?
     /// 双击摸头回调
@@ -89,6 +91,7 @@ final class PetInteractiveOverlayView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        onMouseDown?()
         if isCozyRoomMode && isOrbitInteractionAvailable {
             let pt = NSEvent.mouseLocation
             rightDragStartScreenPoint = pt
@@ -133,6 +136,7 @@ final class PetInteractiveOverlayView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
         guard let window else { return }
         let screenPoint = NSEvent.mouseLocation
         dragStartScreenPoint = screenPoint
@@ -224,18 +228,5 @@ final class PetInteractiveOverlayView: NSView {
         guard abs(rawY) > 0.01 else { return }
         let factor = event.hasPreciseScrollingDeltas ? 0.0028 : 0.024
         onOrbitScrollZoom?(-rawY * factor)
-    }
-}
-
-/// 气泡子 Panel 点击容器：点击气泡直接收起
-final class BubbleInteractiveContainerView: NSView {
-    var onTap: (() -> Void)?
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onTap?()
     }
 }

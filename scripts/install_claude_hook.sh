@@ -166,7 +166,6 @@ else
 fi
 INVOKED_DIR="$(/usr/bin/dirname "$NORMALIZED_INVOKED")"
 DISPLAY_CMD="$(format_cmd_path "$NORMALIZED_INVOKED")"
-CLAUDE_CMD="$(format_cmd_path "$(resolve_sibling_path "$INVOKED_DIR" "install_claude_hook.sh")")"
 CODEX_CMD="$(format_cmd_path "$(resolve_sibling_path "$INVOKED_DIR" "install_codex_hook.sh")")"
 
 if [[ ( "$SCRIPT_NAME" == "install_codex_hook.sh" && "$TOOL" == "codex" ) || ( "$SCRIPT_NAME" == "install_claude_hook.sh" && "$TOOL" == "claude" ) ]]; then
@@ -202,7 +201,7 @@ EOF
   if [[ "$TOOL" != "trae" ]]; then
     /bin/cat <<EOF
   # 指定其他工具（如 Trae）
-  ${CLAUDE_CMD} --tool trae --apply
+  ${DISPLAY_CMD} --tool trae --apply
 EOF
   fi
   /bin/cat <<EOF
@@ -592,7 +591,10 @@ except OSError as exc:
 action_done = "安装完成" if mode == "install" else "卸载完成"
 print(f"[{tag}] {action_done}：{settings_path}")
 if backup_path:
-    print(f"[{tag}] 原配置已备份至：{backup_path}")
+    if mode == "uninstall":
+        print(f"[{tag}] 卸载前配置已备份至：{backup_path}（仅含本次移除前状态；手动恢复原始配置请选时间最早的备份）")
+    else:
+        print(f"[{tag}] 原配置已备份至：{backup_path}")
 if mode == "install":
     if tool == "codex":
         print(f"[{tag}] 还差一步：打开 Codex，输入 /hooks，把这几条设为信任（桌面版在 设置 → Hooks）。不点信任不会生效；升级或改过配置后也要重新信任一次。")

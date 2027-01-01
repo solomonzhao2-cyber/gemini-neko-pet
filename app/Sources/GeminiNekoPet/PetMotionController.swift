@@ -36,13 +36,30 @@ final class PetMotionController {
     var fallStartHeightAboveFloor: CGFloat = 0.0
     var hopChase = ChibiHopChase()
     /// 有专用图的角色用这一套；没有的还用上面的蹦跳
-    var playfulChase: any ToyChase = PetPlayfulChase()
+    var playfulChase: (any ToyChase)? = PetPlayfulChase()
     var chasePersona: PersonaVoice = .neko
-    var usesPlayfulChase: Bool { !viewModel.chaseFrames.isEmpty }
+    /// 动画版按需预解码帧槽归属，彻底防止散步与思考的同名 front.webp 串槽或加载死锁
+    enum StrollFrameSlot: Equatable {
+        case empty
+        case idleStroll(PersonaVoice)
+        case thinkingPace(PersonaVoice)
+    }
+
+    /// 动画版空闲小范围自主散步与 AI 思考慢踱步状态机
+    var idleStroll = ChibiIdleStroll()
+    var thinkingPace = ChibiThinkingPace()
+    var strollFrameSlot: StrollFrameSlot = .empty
+    var strollLoadGeneration: UInt64 = 0
+    var isLoadingIdleStrollFrames = false
+    var isLoadingThinkingPaceFrames = false
+    var onMotionFramesReady: (() -> Void)?
+    var isIdleStrollAllowedProvider: (() -> Bool)?
+    var isThinkingPaceAllowedProvider: (() -> Bool)?
+    var usesPlayfulChase: Bool { !viewModel.chaseFrames.isEmpty && playfulChase != nil }
     /// 羽毛在她手里
-    var isHoldingFeather: Bool { usesPlayfulChase && playfulChase.isHolding }
+    var isHoldingFeather: Bool { usesPlayfulChase && (playfulChase?.isHolding ?? false) }
     /// 这一帧她碰到羽毛的力道
-    var featherPush: CGVector? { usesPlayfulChase ? playfulChase.featherPush : nil }
+    var featherPush: CGVector? { usesPlayfulChase ? playfulChase?.featherPush : nil }
 
     var isSittingOnWindow: Bool {
         windowSittingTracker.isAttached

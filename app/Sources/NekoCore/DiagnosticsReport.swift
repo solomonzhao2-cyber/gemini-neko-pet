@@ -285,12 +285,10 @@ public enum DiagnosticsReportBuilder {
         .claudeCode, .codex, .antigravity, .workBuddy, .trae, .codeBuddy, .qoder
     ]
 
-    /// 三个随包内置 VRM 文件名；第三方自定义模型统一折叠为 custom，防止暴露私人文件名
-    public static let builtInVRMFilenames: Set<String> = [
-        "gemini_tripo.vrm",
-        "claude_lady.vrm",
-        "gpt_bailong.vrm",
-    ]
+    /// 四个随包内置 VRM 文件名（复用 VRMModelCatalog 单一真值源）；第三方自定义模型统一折叠为 custom，防止暴露私人文件名
+    public static var builtInVRMFilenames: Set<String> {
+        VRMModelCatalog.builtInCharacterModelFilenames
+    }
 
     /// 内置工具白名单；其余（尤其 mcp__ 开头）统一折叠，避免暴露公司内部 MCP 服务名
     private static let builtInToolNames: Set<String> = [

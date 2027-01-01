@@ -1,8 +1,8 @@
 双子猫娘 · 致谢与许可
 ====================================
 
-这是免费的非官方同人作品，与 Google、Anthropic、OpenAI 没有任何关系，未获其授权或认可。
-“Gemini” 是 Google LLC 的商标，“Claude” 是 Anthropic 的商标，“GPT” 是 OpenAI 的商标。请勿售卖本软件或其中的角色素材。
+这是免费的非官方同人作品，与 Google、Anthropic、OpenAI、DeepSeek 没有任何关系，未获其授权或认可。
+“Gemini” 是 Google LLC 的商标，“Claude” 是 Anthropic 的商标，“GPT” 是 OpenAI 的商标，“DeepSeek” 是深度求索的商标。请勿售卖本软件或其中的角色素材。
 
 
 一、角色模型与立绘（CC BY-NC-SA 4.0）
@@ -14,7 +14,7 @@ Gemini 的骨骼、权重与脸部：iswhater
 
 Gemini 改动说明：把 AI 生成的身体网格对齐到 iswhater 的模型，移植其骨骼、权重与脸部，
 精简面数，转换为 VRM 1.0，并调整了头发、尾巴和裙摆的物理参数。
-2D 立绘由 AI 生成，形象参照上述角色设计。
+2D 立绘由 AI 生成，形象参照上述角色设计；2D 透明动画（含通用日常、惊醒、小鱼干与大米饭投喂过场及道具）均基于上述同人立绘由本项目程序与 AI 衍生制作。
 Claude 的 3D 模型：身体网格使用 Tripo AI 生成，形象参照 ZipZipPipe 的设计；
   双手取自 pixiv 官方样例模型 VRM1_Constraint_Twist_Sample（(c) 2022 pixiv Inc.，
   VRM Public License 1.0，允许修改和再分发，https://vrm.dev/licenses/1.0/），并收细了手指。
@@ -22,7 +22,11 @@ GPT 的 3D 模型改自「白龙娘 / Bailong 3D」经典版 v1.0.0，作者 nan
   https://github.com/nanf4679-NAV/bailong-3d
   美术按 CC BY 4.0 授权（https://creativecommons.org/licenses/by/4.0/），角色原设 ZipZipPipe。
   改动：精简面数、调整配色与描边、加口型表情、重做骨骼和头发尾巴裙子的摆动，转换为 VRM 1.0。
-「敬请期待」的人影由 ZipZipPipe 的原画涂黑而成。
+大肥鱼（DeepSeek 鲸娘）的 3D 模型改自「DeepSeek-chan VRM」，作者 ニケ（tegnike）：
+  https://github.com/tegnike/deepseek-chan-vrm
+  角色原设「溟月」上善无形（https://www.bilibili.com/opus/1231977657712771073）→ 女仆形态设计 ZipZipPipe（https://t.bilibili.com/1231980045693616162）→ 3D VRM 制作 ニケ，均按 CC BY-NC-SA 4.0 共享。
+  改动：整体按 0.87 等比缩放对齐身高、整链 Z 轴归零对齐坐姿锚点、鲸尾根部顶点重绑与弹簧移除、移除坐姿冲突裙折约束、规范睡衣换装材质名，并压缩 4K/PNG 贴图为 2K JPEG 以适配桌宠低内存渲染。
+「敬请期待」的人影由 ZipZipPipe 的原画涂黑而成（预留占位素材，当前界面暂未展示）。
 
 以上模型与立绘按 CC BY-NC-SA 4.0 共享：须署名、不得商用、改编后须采用相同协议。
   https://creativecommons.org/licenses/by-nc-sa/4.0/
@@ -120,7 +124,7 @@ SOFTWARE.
 
 四、角色语音与提示音
 ------------------------------------
-角色预录语音（Gemini / Claude / GPT 各 10 条，共 30 条）：
+角色预录语音（Gemini / Claude / GPT / 大肥鱼（DeepSeek 鲸娘）各 13 条：10 条日常报信互动 + 3 条招牌动作，共 52 条）：
   使用开源模型 Qwen3-TTS（Qwen3-TTS-12Hz-1.7B-VoiceDesign 与 1.7B-Base，Apache License 2.0）
   纯文字描述原创生成并锁定角色声线，未模仿任何真人或已有角色。
   项目主页：https://github.com/QwenLM/Qwen3-TTS

@@ -158,6 +158,15 @@ const KEYBOARD_THEMES = {
     keyAccent: 'rgba(150, 126, 214, 0.95)',
     space: 'rgba(180, 162, 228, 0.95)',
     ring: 0xb9a4f0
+  },
+  // 深海蓝白：大肥鱼
+  ocean: {
+    board: ['rgba(20, 52, 112, 0.86)', 'rgba(30, 82, 164, 0.88)', 'rgba(42, 118, 206, 0.86)'],
+    border: 'rgba(148, 224, 255, 0.98)',
+    key: 'rgba(220, 244, 255, 0.88)',
+    keyAccent: 'rgba(104, 196, 255, 0.95)',
+    space: 'rgba(180, 232, 255, 0.92)',
+    ring: 0x66cfff
   }
 };
 

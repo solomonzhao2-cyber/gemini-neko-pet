@@ -1,6 +1,6 @@
 {
   "name": "gemini-neko-pet",
   "displayName": "双子猫娘联动",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "将 Antigravity 的思考、工具调用与完成事件毫秒级转发至本地 双子猫娘；并支持在设置中按需开启桌宠离线提示音兜底。"
 }

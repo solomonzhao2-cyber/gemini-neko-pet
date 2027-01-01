@@ -34,6 +34,16 @@ final class PetTrackingCoordinator {
     private var trackingTimer: Timer?
     /// 简洁模式的动作导演；非 nil 即处于简洁模式，此时没有固定频率的计时器，每次按需定下一次
     private var liteDirector: LitePetDirector?
+    private var lastStrollTickAt: TimeInterval?
+    private var lastThinkingPaceTickAt: TimeInterval?
+    private var voicePosePolicy = VoicePoseOverridePolicy()
+    /// 打盹被通知/干活/摸头叫醒时的 0.90s 惊醒过场截止时刻与重播令牌
+    private var wakeStartleUntil: TimeInterval?
+    private var wakeStartleToken: UInt64 = 0
+    /// 递增令牌：确保大肥鱼每次自动触发 4 口吃光收碗都能从第 0 帧满碗起播
+    private var signaturePlayToken: UInt64 = 0
+    private var isSteppingLite = false
+    private var needsRestepLite = false
     /// 动画版刚开始放招牌动作
     var onSignatureMove: ((LitePose) -> Void)?
     private var isStarted = false
@@ -188,6 +198,12 @@ final class PetTrackingCoordinator {
         guard appliedSuspended != next else { return }
         appliedSuspended = next
         if next {
+            motionController.cancelIdleStroll()
+            motionController.clearThinkingPaceCooldown()
+            lastStrollTickAt = nil
+            lastThinkingPaceTickAt = nil
+            _ = voicePosePolicy.clear(force: true)
+            resetLiteIdleState()
             resetContinuousPettingStroke()
             isReadingDodging = false
             dodgeMouseLeftAt = nil
@@ -219,9 +235,135 @@ final class PetTrackingCoordinator {
 
     /// 进出简洁模式：切换计时方式
     func setLiteMode(_ enabled: Bool) {
+        if !enabled {
+            motionController.cancelIdleStroll()
+            motionController.clearThinkingPaceCooldown()
+            lastStrollTickAt = nil
+            lastThinkingPaceTickAt = nil
+            _ = voicePosePolicy.clear(force: true)
+        }
         guard (liteDirector != nil) != enabled else { return }
         liteDirector = enabled ? LitePetDirector(now: Date().timeIntervalSinceReferenceDate) : nil
         if isStarted { start() }
+    }
+
+    /// 切角色、切动画版/简洁模式或挂起恢复时重置空闲节拍，防止立刻起跑或播旧动作
+    func resetLiteIdleState() {
+        wakeStartleUntil = nil
+        liteDirector?.resetIdleState(now: Date().timeIntervalSinceReferenceDate)
+    }
+
+    /// 检测此刻大肥鱼在 2D 动画版画面上是否正捧着碗（含自己偷吃、刚加完饭或顶锅干饭），用于决定是否触发「光速炫完旧碗 → 接新满碗」
+    func currentWhaleBowlState() -> (holding: Bool, wearingPot: Bool) {
+        guard liteDirector != nil,
+              viewModel.animatesChibi,
+              !appliedSuspended,
+              !motionController.isDraggingPet,
+              viewModel.activeSeat == .none,
+              motionController.toyChaseState == nil,
+              !viewModel.isHuggingToy,
+              viewModel.renderState.chaseFrame == nil else {
+            return (false, false)
+        }
+        switch viewModel.renderState.pose {
+        case .special:
+            return (true, false)
+        case .special2:
+            return (true, true)
+        default:
+            return (false, false)
+        }
+    }
+
+    /// 检测此刻双子猫娘在 2D 动画版画面上是否正啃着小鱼干（含接鱼干/续投/啃普通鱼干/抱大鱼干）
+    func currentNekoFishState() -> (holding: Bool, holdingBigFish: Bool) {
+        guard liteDirector != nil,
+              viewModel.animatesChibi,
+              !appliedSuspended,
+              !motionController.isDraggingPet,
+              viewModel.activeSeat == .none,
+              motionController.toyChaseState == nil,
+              !viewModel.isHuggingToy,
+              viewModel.renderState.chaseFrame == nil,
+              let clip = viewModel.renderState.oneShotClipName else {
+            return (false, false)
+        }
+        switch clip {
+        case "fish_serve", "fish_refill", "fish_eat":
+            return (true, false)
+        case "fish_serve_big", "fish_refill_upgrade", "fish_refill_big", "fish_eat_big":
+            return (true, true)
+        default:
+            return (false, false)
+        }
+    }
+
+    /// 报信语音联动或用户主动投喂时临时切到对应招牌姿势；主动投喂不被后台普通工作态/完成音反杀，对审批与新报错立刻让位
+    func triggerVoicePoseOverride(
+        _ pose: LitePose,
+        duration: TimeInterval = 7.0,
+        allowInStaticLite: Bool = false,
+        isUserTreat: Bool = false,
+        allowDuringWaiting: Bool = false,
+        introClipName: String? = nil,
+        introDuration: TimeInterval = 0,
+        mainClipName: String? = nil,
+        mainClipLoops: Bool = true
+    ) {
+        guard liteDirector != nil else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        let snap = viewModel.snapshot
+        let basePose: LitePose = {
+            if motionController.isDraggingPet { return .dragged }
+            if snap.isWaitingForUser { return .waiting }
+            if snap.mood == .coding { return .working }
+            if snap.mood == .apologizing { return .apologizing }
+            if snap.hasBlockingErrorOrWaitingForAutonomy { return .apologizing }
+            return .idle
+        }()
+        let ctx = VoicePoseOverridePolicy.Context(
+            now: now,
+            animatesChibi: viewModel.animatesChibi,
+            isSuspended: appliedSuspended,
+            isDragging: motionController.isDraggingPet,
+            hasSeat: viewModel.activeSeat != .none,
+            hasToy: motionController.toyChaseState != nil || viewModel.isHuggingToy,
+            basePose: basePose,
+            isWaiting: snap.isWaitingForUser,
+            hasFreshError: snap.hasFreshError
+        )
+        guard voicePosePolicy.trigger(
+            pose,
+            duration: duration,
+            allowInStaticLite: allowInStaticLite,
+            isUserTreat: isUserTreat,
+            allowDuringWaiting: allowDuringWaiting,
+            introClipName: introClipName,
+            introDuration: introDuration,
+            mainClipName: mainClipName,
+            mainClipLoops: mainClipLoops,
+            context: ctx
+        ) else {
+            return
+        }
+        wakeStartleUntil = nil
+        motionController.cancelIdleStroll()
+        lastStrollTickAt = nil
+        lastThinkingPaceTickAt = nil
+        kickLite()
+    }
+
+    func clearVoicePoseOverride(force: Bool = false) {
+        if voicePosePolicy.clear(force: force) {
+            kickLite()
+        }
+    }
+
+    /// 退出动画版切静态简洁模式时，仅清掉动画版自动联动，保留用户主动点的静态投喂展示
+    func clearNonStaticVoicePoseOverride() {
+        if voicePosePolicy.clearNonStatic() {
+            kickLite()
+        }
     }
 
     /// 状态变了（来提醒、被摸头、被拎起），马上更新一次，不等下次醒来
@@ -231,13 +373,26 @@ final class PetTrackingCoordinator {
     }
 
     private func stepLite() {
+        if isSteppingLite {
+            needsRestepLite = true
+            return
+        }
+        isSteppingLite = true
+        defer { isSteppingLite = false }
+        repeat {
+            needsRestepLite = false
+            performStepLite()
+        } while needsRestepLite && liteDirector != nil && !appliedSuspended
+    }
+
+    private func performStepLite() {
         trackingTimer?.invalidate()
         // 看不见时彻底停表，恢复可见由 syncEffectiveSuspension 再叫醒
         guard liteDirector != nil, !appliedSuspended else { return }
 
         let mouse = NSEvent.mouseLocation
         let frame = petPanel.frame
-        // 命中判断里触发摸头会绕回来再调一次 stepLite，所以导演状态放在它后面取
+        // 命中判断里触发摸头会绕回来再调一次 stepLite，由 isSteppingLite 合并成下一次循环
         stepDesktopHitTest(mouse: mouse, frame: frame)
         guard var director = liteDirector else { return }
 
@@ -246,29 +401,166 @@ final class PetTrackingCoordinator {
         let patted = viewModel.lastHeadpatDate.map { date.timeIntervalSince($0) < 1.35 } ?? false
         if !patted, viewModel.lastHeadpatDate != nil { viewModel.lastHeadpatDate = nil }
         let seat = viewModel.activeSeat
-        director.playsSignature = viewModel.animatesChibi && seat == .none && motionController.toyChaseState == nil
+        let hasToy = motionController.toyChaseState != nil || viewModel.isHuggingToy
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        director.persona = motionController.config.personaVoice
+        director.playsSignature = viewModel.animatesChibi && seat == .none && !hasToy
+        director.releasesCelebratingUnread = viewModel.animatesChibi
+        director.allowsIdleStroll = viewModel.animatesChibi
+            && seat == .none
+            && !hasToy
+            && !interactionLocked
+            && viewModel.snapshot.bubble == nil
+
         let pose = director.step(
             LiteInputs(snapshot: viewModel.snapshot, isDragged: motionController.isDraggingPet, isHeadpatted: patted),
             now: now,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            reduceMotion: reduceMotion,
+            isStrolling: motionController.isIdleStrolling
         )
         liteDirector = director
-        var next = SpriteRenderState(lite: pose)
-        // 坐着、玩着时：平常和干活照旧坐着玩；完成、出错、等确认、被拎起来才换姿势
-        let isRelaxed = [LitePose.idle, .blink, .sleepy, .working, .thinking].contains(pose.pose)
-        if viewModel.isHuggingToy, isRelaxed || pose.pose == .celebrating || pose.pose == .headpat {
-            next = SpriteRenderState(pose: .hug)
-        } else if motionController.isHoldingFeather, isRelaxed || pose.pose == .headpat, let chase = motionController.toyChaseState {
-            // 抓到时的开心反应会带出摸头图，别让它盖住她手里的羽毛
-            next = chase
-        } else if isRelaxed, seat != .none {
-            next = SpriteRenderState(pose: seat == .crescentMoon ? .moon : .swing)
-        } else if isRelaxed, let chase = motionController.toyChaseState {
-            next = chase
+
+        if pose.wantsWakeStartle, viewModel.animatesChibi, !reduceMotion, seat == .none, !hasToy {
+            wakeStartleUntil = now + 0.90
+            wakeStartleToken &+= 1
         }
-        let signatureBegan = LitePose.signatures.contains(pose.pose) && next.pose != viewModel.renderState.pose
-        if next != viewModel.renderState { viewModel.renderState = next }
-        if signatureBegan { onSignatureMove?(pose.pose) }
+        if let end = wakeStartleUntil,
+           now >= end || !viewModel.animatesChibi || reduceMotion || motionController.isDraggingPet || seat != .none || hasToy {
+            wakeStartleUntil = nil
+        }
+
+        let monoNow = ProcessInfo.processInfo.systemUptime
+        let activeVoice = voicePosePolicy.resolveDetailed(
+            context: VoicePoseOverridePolicy.Context(
+                now: now,
+                animatesChibi: viewModel.animatesChibi,
+                isSuspended: appliedSuspended,
+                isDragging: motionController.isDraggingPet,
+                hasSeat: seat != .none,
+                hasToy: hasToy,
+                basePose: pose.pose,
+                isWaiting: viewModel.snapshot.isWaitingForUser,
+                hasFreshError: viewModel.snapshot.hasFreshError
+            )
+        )
+        let activeVoicePose = activeVoice?.pose
+        let canContinueStroll = pose.pose == .idle
+            && activeVoicePose == nil
+            && director.allowsIdleStroll
+            && !reduceMotion
+            && !motionController.isDraggingPet
+            && !patted
+        let canThinkingPace = viewModel.animatesChibi
+            && pose.pose == .thinking
+            && activeVoicePose == nil
+            && seat == .none
+            && !hasToy
+            && !interactionLocked
+            && viewModel.snapshot.bubble == nil
+            && !viewModel.snapshot.hasBlockingErrorOrWaitingForAutonomy
+            && !reduceMotion
+            && !motionController.isDraggingPet
+            && !patted
+            && PetAssetLoader.hasThinkingPaceFrames(for: motionController.config.personaVoice)
+        if !canThinkingPace {
+            motionController.resetThinkingPace(now: monoNow)
+            lastThinkingPaceTickAt = nil
+        }
+        if !canContinueStroll || activeVoicePose != nil {
+            if !canThinkingPace {
+                motionController.cancelIdleStroll(now: monoNow)
+            } else if motionController.isIdleStrolling || motionController.isLoadingIdleStrollFrames {
+                // 切入思考踱步时只取消空闲散步及其异步预解码，不重置思考计时或思考冷却
+                motionController.cancelIdleStrollOnly()
+            }
+            lastStrollTickAt = nil
+        } else if pose.wantsStroll && !motionController.isIdleStrolling {
+            _ = motionController.beginIdleStroll()
+        }
+
+        var isActivelyThinkingPacing = false
+        if canThinkingPace {
+            let paceDt: TimeInterval?
+            if let prev = lastThinkingPaceTickAt {
+                let elapsed = monoNow - prev
+                paceDt = elapsed >= 0.004 ? elapsed : nil
+            } else {
+                paceDt = 0.016
+            }
+            if let dt = paceDt {
+                lastThinkingPaceTickAt = monoNow
+                isActivelyThinkingPacing = motionController.stepThinkingPace(now: monoNow, dt: dt)
+            } else {
+                isActivelyThinkingPacing = motionController.isThinkingPacing
+            }
+        }
+
+        if canContinueStroll && activeVoicePose == nil && motionController.isIdleStrolling {
+            let stepDt: TimeInterval?
+            if let prev = lastStrollTickAt {
+                let elapsed = now - prev
+                stepDt = elapsed >= 0.004 ? elapsed : nil
+            } else {
+                stepDt = LitePetDirector.animationInterval
+            }
+            if let dt = stepDt {
+                lastStrollTickAt = now
+                if !motionController.stepIdleStroll(dt: dt) {
+                    lastStrollTickAt = nil
+                    needsRestepLite = true
+                }
+            }
+        } else if !isActivelyThinkingPacing {
+            var displayPose = pose
+            if let matched = activeVoice {
+                displayPose.pose = matched.pose
+                // 端碗/顶锅/抱尾巴期间压掉通知弹跳，避免 -16pt 上蹦把大肥鱼不锈钢锅顶削出画框
+                displayPose.offsetY = 0
+                displayPose.scaleX = 1
+                displayPose.scaleY = 1
+            }
+            var next = SpriteRenderState(lite: displayPose)
+            if let matched = activeVoice {
+                let effectiveClip = matched.oneShotClipName ?? matched.mainClipName
+                next.oneShotClipName = effectiveClip
+                next.clipPlayToken = matched.playToken
+                next.clipLoops = (effectiveClip == nil) ? matched.mainClipLoops : false
+            } else if let wakeEnd = wakeStartleUntil, now < wakeEnd {
+                // 打盹被通知/干活/摸头叫醒：先播 0.90s 惊醒小动作再无缝落回目标表情
+                next.oneShotClipName = "wake_startle"
+                next.clipPlayToken = wakeStartleToken
+                next.clipLoops = false
+                next.offsetY = 0
+                next.scaleX = 1
+                next.scaleY = 1
+            }
+            // 坐着、玩着时：平常和干活照旧坐着玩；完成、出错、等确认、被拎起来才换姿势
+            let isRelaxed = [LitePose.idle, .blink, .sleepy, .working, .thinking].contains(pose.pose)
+            if viewModel.isHuggingToy, isRelaxed || pose.pose == .celebrating || pose.pose == .headpat {
+                next = SpriteRenderState(pose: .hug)
+            } else if motionController.isHoldingFeather, isRelaxed || pose.pose == .headpat, let chase = motionController.toyChaseState {
+                // 抓到时的开心反应会带出摸头图，别让它盖住她手里的羽毛
+                next = chase
+            } else if isRelaxed, seat != .none {
+                next = SpriteRenderState(pose: seat == .crescentMoon ? .moon : .swing)
+            } else if isRelaxed, let chase = motionController.toyChaseState {
+                next = chase
+            }
+            // 仅空闲导演主动触发的招牌动作才走 onSignatureMove；报信语音联动切出的姿势绝不反向套娃
+            let signatureBegan = activeVoicePose == nil && LitePose.signatures.contains(pose.pose) && next.pose != viewModel.renderState.pose
+            // 大肥鱼空闲自动触发吃米饭（special / special2）也强制单次播完 4 口收碗，杜绝无限续杯
+            if activeVoicePose == nil,
+               next.oneShotClipName == nil,
+               motionController.config.personaVoice == .whale,
+               (next.pose == .special || next.pose == .special2) {
+                if signatureBegan { signaturePlayToken &+= 1 }
+                next.clipLoops = false
+                next.clipPlayToken = signaturePlayToken
+            }
+            if next != viewModel.renderState { viewModel.renderState = next }
+            if signatureBegan { onSignatureMove?(pose.pose) }
+        }
         if patted { viewModel.fxClock = now }
 
         if mouse != liteLastMouse {
@@ -282,12 +574,18 @@ final class PetTrackingCoordinator {
         } else {
             mouseDelay = date.timeIntervalSince(liteMouseMovedAt) < 5 ? 0.25 : 0.5
         }
-        let delay = min(mouseDelay, director.delayUntilNextStep(now: now))
+        let fastTick = motionController.isIdleStrolling || isActivelyThinkingPacing || motionController.isThinkingPacing
+        let thinkingPollDelay: TimeInterval = canThinkingPace ? 0.25 : .infinity
+        let overrideDelay = voicePosePolicy.delayUntilExpiry(now: now)
+        let wakeDelay: TimeInterval = wakeStartleUntil.map { max(LitePetDirector.animationInterval, $0 - now) } ?? .infinity
+        let delay = fastTick
+            ? LitePetDirector.animationInterval
+            : min(mouseDelay, min(thinkingPollDelay, min(wakeDelay, min(overrideDelay, director.delayUntilNextStep(now: now, isStrolling: false)))))
         trackingTimer?.invalidate()
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.stepLite() }
         }
-        timer.tolerance = delay * 0.2
+        timer.tolerance = fastTick ? 0.004 : delay * 0.2
         RunLoop.main.add(timer, forMode: .common)
         trackingTimer = timer
     }

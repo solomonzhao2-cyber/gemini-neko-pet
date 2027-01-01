@@ -311,7 +311,7 @@ struct AgentConnectorTests {
         #expect(trickyConnector.status(of: .claudeCode) == .disconnected)
     }
 
-    @Test("全 7 个工具：原生 Swift 与 install_claude_hook.sh 产出的 JSON 语义完全一致")
+    @Test("全 7 个工具：原生 Swift 与 install_claude_hook.sh 全周期（冷启动/混合安装/幂等/卸载/特殊路径）JSON 100% 一致")
     func swiftAndShellScriptProduceIdenticalHookJSON() throws {
         let fm = FileManager.default
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -319,37 +319,97 @@ struct AgentConnectorTests {
         let scriptPath = repo.appendingPathComponent("scripts/install_claude_hook.sh").path
         let dispatchURL = repo.appendingPathComponent("plugin/hooks/dispatch.sh")
 
-        let allTools = ["claude", "codex", "workbuddy", "trae", "codebuddy", "qoder", "qoder-cn"]
+        // 从 AgentKind.allCases 动态推导全量工具，新增接入工具时自动纳入对拍防漂移
+        let allTools = AgentKind.allCases.flatMap { AgentConnector.hookTargets(of: $0) }.map(\.tool)
+        #expect(allTools.count == 7)
+
         let tmp = fm.temporaryDirectory.appendingPathComponent("neko-parity-\(UUID().uuidString)")
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
 
-        for tool in allTools {
-            let swiftFile = tmp.appendingPathComponent("\(tool)-swift.json")
-            let shellFile = tmp.appendingPathComponent("\(tool)-shell.json")
-            let seed = #"{"keep":"中文/path"}"#
-            try Data(seed.utf8).write(to: swiftFile)
-            try Data(seed.utf8).write(to: shellFile)
-
-            try HookConfigEditor.applyBatch(
-                targets: [(tool: tool, settingsURL: swiftFile)],
-                dispatchScriptURL: dispatchURL,
-                install: true
-            )
-
+        func runShell(script: String, tool: String, settings: URL, action: String) throws {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-            proc.arguments = [scriptPath, "--tool", tool, "--settings", shellFile.path, "--apply"]
+            proc.arguments = [script, "--tool", tool, "--settings", settings.path, action]
             proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
             try proc.run()
             proc.waitUntilExit()
-            #expect(proc.terminationStatus == 0, "shell 脚本对工具 \(tool) 应当成功")
+            #expect(proc.terminationStatus == 0, "shell 脚本对工具 \(tool) 执行 \(action) 应当成功")
+        }
 
-            let swiftObj = try JSONSerialization.jsonObject(with: Data(contentsOf: swiftFile)) as? NSDictionary
-            let shellObj = try JSONSerialization.jsonObject(with: Data(contentsOf: shellFile)) as? NSDictionary
-            #expect(swiftObj == shellObj, "工具 \(tool) 的 Swift 与 Shell 产出不一致")
+        func readJSON(_ url: URL) throws -> NSDictionary {
+            try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? NSDictionary)
+        }
+
+        for tool in allTools {
+            // 沙箱 A：纯冷启动（文件尚不存在）→ 安装 → 卸载（校验空 hooks 整块清理与 Trae version 保留）
+            let coldSwift = tmp.appendingPathComponent("\(tool)-cold-swift.json")
+            let coldShell = tmp.appendingPathComponent("\(tool)-cold-shell.json")
+
+            try HookConfigEditor.applyBatch(targets: [(tool: tool, settingsURL: coldSwift)], dispatchScriptURL: dispatchURL, install: true)
+            try runShell(script: scriptPath, tool: tool, settings: coldShell, action: "--apply")
+            #expect(try readJSON(coldSwift) == readJSON(coldShell), "工具 \(tool) 冷启动安装产出不一致")
+
+            try HookConfigEditor.applyBatch(targets: [(tool: tool, settingsURL: coldSwift)], dispatchScriptURL: dispatchURL, install: false)
+            try runShell(script: scriptPath, tool: tool, settings: coldShell, action: "--uninstall")
+            let coldAfterSwift = try readJSON(coldSwift)
+            let coldAfterShell = try readJSON(coldShell)
+            #expect(coldAfterSwift == coldAfterShell, "工具 \(tool) 冷启动卸载产出不一致")
+            #expect(coldAfterSwift["hooks"] == nil, "工具 \(tool) 纯冷启动卸载后应彻底清理空 hooks 键")
+            if tool == "trae" {
+                #expect(coldAfterSwift["version"] as? Int == 1, "Trae 卸载后应保留 version 字段")
+            } else {
+                #expect(coldAfterSwift.count == 0, "工具 \(tool) 纯冷启动卸载后应回到空对象")
+            }
+
+            // 沙箱 B：预置同事件第三方 Hook → 首次安装 → 幂等重装 → 卸载（保留第三方、清理仅含己方的事件）
+            let mixSwift = tmp.appendingPathComponent("\(tool)-mix-swift.json")
+            let mixShell = tmp.appendingPathComponent("\(tool)-mix-shell.json")
+            let seed = #"{"keep":"中文/path","hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}"#
+            try Data(seed.utf8).write(to: mixSwift)
+            try Data(seed.utf8).write(to: mixShell)
+
+            try HookConfigEditor.applyBatch(targets: [(tool: tool, settingsURL: mixSwift)], dispatchScriptURL: dispatchURL, install: true)
+            try runShell(script: scriptPath, tool: tool, settings: mixShell, action: "--apply")
+            let firstInstall = try readJSON(mixSwift)
+            #expect(firstInstall == (try readJSON(mixShell)), "工具 \(tool) 混合首次安装产出不一致")
+
+            // 幂等二次安装：两端结果彼此一致且与首次安装完全一致
+            try HookConfigEditor.applyBatch(targets: [(tool: tool, settingsURL: mixSwift)], dispatchScriptURL: dispatchURL, install: true)
+            try runShell(script: scriptPath, tool: tool, settings: mixShell, action: "--apply")
+            let secondInstall = try readJSON(mixSwift)
+            #expect(secondInstall == (try readJSON(mixShell)), "工具 \(tool) 幂等二次安装两端不一致")
+            #expect(secondInstall == firstInstall, "工具 \(tool) 二次安装不应重复追加 Hook")
+
+            // 卸载：保留第三方 Stop Hook 与 keep 字段，移除仅含己方的其他事件
+            try HookConfigEditor.applyBatch(targets: [(tool: tool, settingsURL: mixSwift)], dispatchScriptURL: dispatchURL, install: false)
+            try runShell(script: scriptPath, tool: tool, settings: mixShell, action: "--uninstall")
+            let mixAfterSwift = try readJSON(mixSwift)
+            let mixAfterShell = try readJSON(mixShell)
+            #expect(mixAfterSwift == mixAfterShell, "工具 \(tool) 混合卸载产出不一致")
+            #expect(mixAfterSwift["keep"] as? String == "中文/path")
+            let remainingHooks = try #require(mixAfterSwift["hooks"] as? [String: Any])
+            #expect(Set(remainingHooks.keys) == ["Stop"], "工具 \(tool) 卸载后应仅保留含第三方 Hook 的 Stop 事件")
+        }
+
+        // 沙箱 C：含空格、单引号与 $ 的特殊脚本路径下，quoteDispatchPath 与 shlex.quote 跨端对拍
+        let trickyRoot = tmp.appendingPathComponent("neko O'Brien$1", isDirectory: true)
+        let trickyScripts = trickyRoot.appendingPathComponent("scripts", isDirectory: true)
+        let trickyPlugin = trickyRoot.appendingPathComponent("plugin", isDirectory: true)
+        try fm.createDirectory(at: trickyScripts, withIntermediateDirectories: true)
+        try fm.copyItem(at: repo.appendingPathComponent("scripts/install_claude_hook.sh"), to: trickyScripts.appendingPathComponent("install_claude_hook.sh"))
+        try fm.copyItem(at: repo.appendingPathComponent("plugin"), to: trickyPlugin)
+        let trickyScript = trickyScripts.appendingPathComponent("install_claude_hook.sh").path
+        let trickyDispatch = trickyPlugin.appendingPathComponent("hooks/dispatch.sh")
+
+        for tool in ["claude", "codex", "trae"] {
+            let swiftFile = tmp.appendingPathComponent("tricky-\(tool)-swift.json")
+            let shellFile = tmp.appendingPathComponent("tricky-\(tool)-shell.json")
+            try HookConfigEditor.applyBatch(targets: [(tool: tool, settingsURL: swiftFile)], dispatchScriptURL: trickyDispatch, install: true)
+            try runShell(script: trickyScript, tool: tool, settings: shellFile, action: "--apply")
+            #expect(try readJSON(swiftFile) == readJSON(shellFile), "特殊路径下工具 \(tool) 的引号转义跨端不一致")
         }
     }
 

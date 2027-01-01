@@ -85,6 +85,27 @@ struct QuickActionPanelView: View {
             }
         }
 
+        let treat = viewModel.personaVoice.treatDescriptor
+        let treatBlocked = viewModel.snapshot.hasUrgentInterruption
+        let supportsTreatCountHighlight = viewModel.personaVoice == .whale || viewModel.personaVoice == .neko
+        // 猫娘仅 2D 动画版有抱大鱼干剧场（简洁模式静态图无鱼干），大肥鱼简洁模式静态图自带顶锅
+        let treatShows2DSubtitle = (viewModel.personaVoice == .neko) ? viewModel.animatesChibi : !effectiveVRM
+        tile(
+            "character_treat",
+            treat.systemImage,
+            treat.title,
+            treatBlocked
+                ? "先处理待办提醒"
+                : treat.subtitle(
+                    is2D: treatShows2DSubtitle,
+                    dailyCount: viewModel.dailyTreatCount,
+                    persona: viewModel.personaVoice
+                ),
+            highlighted: !treatBlocked && supportsTreatCountHighlight && viewModel.dailyTreatCount > 0,
+            isDisabled: treatBlocked,
+            action: callbacks.onTriggerCharacterTreat
+        )
+
         divider
 
         // 她在哪：客厅 / 卧室 / 桌面，点哪个就去哪个，当前位置高亮
@@ -223,10 +244,10 @@ struct QuickActionPanelView: View {
     }
 
     private func tile(
-        _ id: String, _ icon: String, _ title: String, _ subtitle: String, highlighted: Bool = false, action: @escaping () -> Void
+        _ id: String, _ icon: String, _ title: String, _ subtitle: String, highlighted: Bool = false, isDisabled: Bool = false, action: @escaping () -> Void
     ) -> some View {
         QuickActionTile(
-            id: id, systemImage: icon, title: title, subtitle: subtitle, highlighted: highlighted,
+            id: id, systemImage: icon, title: title, subtitle: subtitle, highlighted: highlighted, isDisabled: isDisabled,
             hoveredID: viewModel.hoveredTileID, onHoverChanged: { updateHover(id, $0) }, action: action
         )
     }
@@ -255,11 +276,13 @@ private struct QuickActionTile: View {
     let title: String
     let subtitle: String
     let highlighted: Bool
+    var isDisabled: Bool = false
     let hoveredID: String?
     let onHoverChanged: (Bool) -> Void
     let action: () -> Void
 
-    private var isHovered: Bool { hoveredID == id }
+    private var effectiveHighlighted: Bool { !isDisabled && highlighted }
+    private var isHovered: Bool { !isDisabled && hoveredID == id }
 
     var body: some View {
         Button(action: action) {
@@ -267,7 +290,7 @@ private struct QuickActionTile: View {
                 Image(systemName: systemImage)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(
-                        highlighted
+                        effectiveHighlighted
                             ? NekoTheme.overlayGold
                             : Color(red: 0.86, green: 0.83, blue: 1.0).opacity(isHovered ? 1.0 : 0.85)
                     )
@@ -280,7 +303,7 @@ private struct QuickActionTile: View {
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 9.8))
-                        .foregroundStyle(.white.opacity(highlighted ? 0.82 : 0.60))
+                        .foregroundStyle(.white.opacity(effectiveHighlighted ? 0.82 : 0.60))
                         .lineLimit(1)
                         .monospacedDigit()
                 }
@@ -295,7 +318,7 @@ private struct QuickActionTile: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .stroke(
-                        highlighted
+                        effectiveHighlighted
                             ? NekoTheme.overlayBorderStrong
                             : (isHovered ? Color.white.opacity(0.22) : NekoTheme.overlayTileBorder),
                         lineWidth: 0.9
@@ -303,12 +326,16 @@ private struct QuickActionTile: View {
             )
         }
         .buttonStyle(NekoPressButtonStyle())
-        .onHover(perform: onHoverChanged)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.55 : 1.0)
+        .onHover { hovering in
+            onHoverChanged(!isDisabled && hovering)
+        }
         .accessibilityLabel("\(title)，\(subtitle)")
     }
 
     private var tileBackground: AnyShapeStyle {
-        if highlighted {
+        if effectiveHighlighted {
             return AnyShapeStyle(
                 LinearGradient(
                     colors: [

@@ -12,7 +12,7 @@ const BLANK_UV = [0.004, 0.004];
 const HIDE_BONE = /skirt|ribbon|sleeve/i;
 const KEEP_BONE = /hair|tail|ear|ahoge|bang/i;
 const HIDE_MAT = /_CLOTH|Shoes|Tops|Onepiece|Bottoms|Accessory_.*CLOTH/i;
-const SKIP_MAT = /Face|Eye|Lids|Mouth|Hair|Horn|Dragon|CatEar|Neck/i;
+const SKIP_MAT = /Face|Eye|Lids|Mouth|Hair|Horn|Dragon|WhaleTail|CatEar|Neck/i;
 const BONES = ['hips', 'spine', 'chest', 'upperChest', 'neck', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightUpperArm', 'rightLowerArm', 'rightHand',
   'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg', 'rightLowerLeg', 'rightFoot'];
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
@@ -291,7 +291,14 @@ function limbFrames(points, count, ref) {
 
 /** 取手部贴图的平均肤色（偏亮的一半），补出来的手臂和小腿才接得上 */
 function sampleSkin(info) {
-  const m = info.meshes.find((q) => !q.cloth && q.mesh === info.body);
+  // 优先从独立皮肤网格（材质名含 Skin 且含手部顶点，如大肥鱼 Material_skin_unified）采肤色，
+  // 避免 info.body 为鞋袜/衣物网格时采出灰蓝色
+  const skinMeshEntry = info.meshes.find((q) => {
+    if (q.cloth) return false;
+    const mat = Array.isArray(q.mesh.material) ? q.mesh.material[0] : q.mesh.material;
+    return mat && /skin/i.test(mat.name || '') && q.region.some((r) => r === 'leftHand' || r === 'rightHand');
+  });
+  const m = skinMeshEntry || info.meshes.find((q) => !q.cloth && q.mesh === info.body);
   const src = Array.isArray(m.mesh.material) ? m.mesh.material[0] : m.mesh.material;
   // 没有贴图、颜色画在顶点上的模型（白龙娘）：直接取手上顶点的平均色，本来就是线性值
   if (!src.map) {
@@ -685,9 +692,13 @@ function build(vrm) {
     }
     swaps.push({ geo, before: geo.index, after: coveredIndex(m, garment), groups: geo.groups.map((q) => ({ ...q })) });
   }
-  // 龙尾和翅膀盖不进被子，躺下时收起
+  // 龙尾、翅膀、大鲸鱼尾盖不进被子，躺下时收起
   const dragon = [];
-  vrm.scene.traverse((o) => { if (o.isMesh && [].concat(o.material)[0].name === 'Dragon') dragon.push(o); });
+  vrm.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const mname = ([].concat(o.material)[0] || {}).name || '';
+    if (mname === 'Dragon' || /WhaleTail/i.test(mname)) dragon.push(o);
+  });
   // 若该模型启用顶点色受光曝光保护（如白龙娘），把睡衣皮肤补件纳入同一动态压光队列，消除手腕明暗接缝
   if (skinMesh && skinMesh.material && skinMesh.material.userData && skinMesh.material.userData.__nekoOrigColor
       && vrm.userData && Array.isArray(vrm.userData.__nekoVCExposedMats)) {
