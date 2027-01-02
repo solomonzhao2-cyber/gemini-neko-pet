@@ -41,7 +41,7 @@
 
 需要 macOS 14 或更新。
 
-1. 到 [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases) 下载 `双子猫娘-版本号-mac.zip`（**别点页面绿色的 `Code → Download ZIP`**，那是源代码），解压后把里面的「双子猫娘.app」（带猫娘图标的程序，不是外层文件夹）拖进「应用程序」。
+1. 到 [Releases](https://github.com/solomonzhao2-cyber/gemini-neko-pet/releases) 下载名字带 `mac.zip` 的安装包（例如 `gemini-neko-pet-0.4.0-mac.zip`，**别点页面绿色的 `Code → Download ZIP`**，那是源代码），解压后把里面的「双子猫娘.app」（带猫娘图标的程序，不是外层文件夹）拖进「应用程序」。
 2. 双击打开。第一次系统会说「Apple 无法验证」，因为没有办苹果的付费认证。点「完成」（有的系统上叫「取消」，总之别点「移到废纸篓」），再去「系统设置 → 隐私与安全性」拉到底，点「仍要打开」。只需要做一次。
    - 如果系统直接弹「已损坏，无法打开，应移到废纸篓」：这同样是因为未公证包被浏览器加了下载隔离标记，不是没下完整。按 `⌘空格` 搜「终端」回车打开，粘贴下面这行回车就会自动放行并打开（若提示 `No such file`，说明还没把 `双子猫娘.app` 拖进「应用程序」）：
      ```bash
